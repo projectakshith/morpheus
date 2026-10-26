@@ -31,6 +31,7 @@ export interface SecurityState {
   nextSteps: string[];
   cases: SecurityCase[];
   updatedAt: string;
+  findings: Array<{ id: string; title: string; severity?: string; evidenceRefs: string[]; status: string }>;
 }
 
 export interface SecurityCaseInput {
@@ -51,10 +52,10 @@ export interface SecurityStatePatch {
   addCoverage?: string[];
   addNextSteps?: string[];
   case?: SecurityCaseInput;
+  addFindings?: Array<{ title: string; severity?: string; evidenceRefs: string[]; status: string }>;
 }
 
 const STATE_FILE = path.join(".morpheus", "security-state.json");
-const CHECKPOINT_DIR = path.join(".morpheus", "checkpoints");
 const MAX_STATE_BYTES = 32_000;
 const MAX_CASES = 40;
 const MAX_LIST = 24;
@@ -130,6 +131,7 @@ function normalize(state: SecurityState): SecurityState {
   }
   if (!state.engagementId || typeof state.engagementId !== "string") throw new Error("Security state is missing an engagement id.");
   if (!Array.isArray(state.cases) || state.cases.length > MAX_CASES) throw new Error(`Security state accepts at most ${MAX_CASES} cases.`);
+  if (!Array.isArray(state.findings)) throw new Error("Security state findings must be an array.");
   return bounded({
     version: 1,
     revision: state.revision,
@@ -138,6 +140,13 @@ function normalize(state: SecurityState): SecurityState {
     coverage: list(state.coverage, "coverage"),
     nextSteps: list(state.nextSteps, "nextSteps"),
     cases: state.cases.map(parseCase),
+    findings: state.findings.map(f => ({
+      id: f.id,
+      title: f.title.length > 300 ? f.title.slice(0, 300) : f.title,
+      severity: f.severity,
+      evidenceRefs: f.evidenceRefs.length > 64 ? f.evidenceRefs.slice(0, 64) : f.evidenceRefs,
+      status: f.status,
+    })),
     updatedAt: clean(state.updatedAt, 40, "updatedAt"),
   });
 }
@@ -155,6 +164,7 @@ export function emptySecurityState(engagementId: string, now: Date = new Date())
     coverage: [],
     nextSteps: [],
     cases: [],
+    findings: [],
     updatedAt: now.toISOString(),
   };
 }
@@ -179,6 +189,7 @@ export function loadSecurityState(engagementId: string, cwd: string = process.cw
         coverage: Array.isArray(record.coverage) ? record.coverage as string[] : [],
         nextSteps: Array.isArray(record.nextSteps) ? record.nextSteps as string[] : [],
         cases: Array.isArray(record.cases) ? record.cases as SecurityCase[] : [],
+        findings: Array.isArray(record.findings) ? (record.findings as Array<{ id: string; title: string; severity?: string; evidenceRefs: string[]; status: string }>) : [],
         updatedAt: String(record.updatedAt ?? ""),
       });
     },
@@ -209,6 +220,7 @@ export async function saveCheckpoint(engagementId: string, cwd: string = process
     state,
     savedAt: new Date().toISOString(),
   };
+  const CHECKPOINT_DIR = path.join(".morpheus", "checkpoints");
   await fs.mkdir(CHECKPOINT_DIR, { recursive: true });
   const checkpointId = `checkpoint-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   const checkpointPath = path.join(CHECKPOINT_DIR, `${checkpointId}.json`);
@@ -220,6 +232,7 @@ export async function saveCheckpoint(engagementId: string, cwd: string = process
 }
 
 export async function loadLatestCheckpoint(engagementId: string, cwd: string = process.cwd()): Promise<SecurityState | null> {
+  const CHECKPOINT_DIR = path.join(".morpheus", "checkpoints");
   await fs.mkdir(CHECKPOINT_DIR, { recursive: true });
   const files = await fs.readdir(CHECKPOINT_DIR);
   const checkpointFiles = files.filter((f) => f.startsWith("checkpoint-") && f.endsWith(".json"));
@@ -242,6 +255,7 @@ export async function loadLatestCheckpoint(engagementId: string, cwd: string = p
       coverage: Array.isArray(parsed.state.coverage) ? parsed.state.coverage as string[] : [],
       nextSteps: Array.isArray(parsed.state.nextSteps) ? parsed.state.nextSteps as string[] : [],
       cases: parsed.state.cases ? (parsed.state.cases as SecurityCase[]) : [],
+      findings: parsed.state.findings ? (parsed.state.findings as Array<{ id: string; title: string; severity?: string; evidenceRefs: string[]; status: string }>) : [],
       updatedAt: String(parsed.state.updatedAt ?? ""),
     };
     if (!state.engagementId) throw new Error("Checkpoint missing engagement ID.");
@@ -294,6 +308,15 @@ export function updateSecurityState(
   if (next.coverage.length > MAX_LIST) throw new Error(`coverage accepts at most ${MAX_LIST} entries.`);
   if (next.nextSteps.length > MAX_LIST) throw new Error(`nextSteps accepts at most ${MAX_LIST} entries.`);
   if (patch.case) next.cases = upsertCase(next, patch.case, now);
+  if (patch.addFindings) {
+    next.findings = [...new Set([...next.findings, ...patch.addFindings.map(f => ({
+      id: `FIND-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      title: f.title.length > 300 ? f.title.slice(0, 300) : f.title,
+      severity: f.severity,
+      evidenceRefs: f.evidenceRefs.length > 64 ? f.evidenceRefs.slice(0, 64) : f.evidenceRefs,
+      status: f.status,
+    }))])];
+  }
   next.revision += 1;
   next.updatedAt = now.toISOString();
   return normalize(next);
@@ -301,6 +324,7 @@ export function updateSecurityState(
 
 export function formatSecurityStateBlock(state: SecurityState, full = false): string {
   const cases = full ? state.cases : state.cases.slice(-10);
+  const findings = full ? state.findings : state.findings.slice(-10);
   const lines = [
     `<security-state revision="${state.revision}">`,
     `objective: ${sanitizePromptValue(state.objective || "not set", MAX_TEXT)}`,
@@ -319,6 +343,15 @@ export function formatSecurityStateBlock(state: SecurityState, full = false): st
       );
     }
   }
+  if (findings.length > 0) {
+    lines.push("findings:");
+    for (const item of findings) {
+      const evidence = item.evidenceRefs.length ? item.evidenceRefs.map((ref) => sanitizePromptValue(ref, MAX_REF)).join(", ") : "none";
+      lines.push(
+        `- ${sanitizePromptValue(item.id, 40)} [${item.status}] ${sanitizePromptValue(item.title, MAX_TEXT)} | evidence: ${evidence}`
+      );
+    }
+  }
   lines.push("Update this ledger with security_state after each meaningful test. Keep credentials and raw secrets out; store redacted evidence references.");
   lines.push("</security-state>");
   return lines.join("\n");
@@ -333,14 +366,14 @@ export function createSecurityStateTool(onState?: (state: SecurityState) => void
   return {
     name: "security_state",
     description:
-      "Durable security test ledger for the current engagement. Read or update the objective, coverage, next steps, and bounded test cases. Use this after each meaningful test so the investigation survives compaction. Never store credentials or raw secrets.",
+      "Durable security test ledger for the current engagement. Read or update the objective, coverage, next steps, test cases, and findings. Use this after each meaningful test so the investigation survives compaction. Never store credentials or raw secrets.",
     parameters: {
       type: "object",
       properties: {
         action: {
           type: "string",
-          description: "read, set_objective, add_coverage, add_next_steps, upsert_case, update_case, checkpoint, or resume.",
-          enum: ["read", "set_objective", "add_coverage", "add_next_steps", "upsert_case", "update_case", "checkpoint", "resume"],
+          description: "read, set_objective, add_coverage, add_next_steps, upsert_case, update_case, add_findings, or read_findings.",
+          enum: ["read", "set_objective", "add_coverage", "add_next_steps", "upsert_case", "update_case", "add_findings", "read_findings"],
         },
         objective: { type: "string", description: "Engagement objective for set_objective." },
         items: { type: "array", items: { type: "string" }, description: "Coverage or next-step items for add_coverage/add_next_steps." },
@@ -358,7 +391,36 @@ export function createSecurityStateTool(onState?: (state: SecurityState) => void
           enum: [...SECURITY_CASE_STATUSES],
         },
         evidenceRefs: { type: "array", items: { type: "string" }, description: "Redacted evidence references or file paths." },
-        engagementId: { type: "string", description: "Engagement ID for checkpoint/resume actions." },
+        findings: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              title: { type: "string", description: "Finding title." },
+              severity: {
+                type: "string",
+                description: "Info, low, medium, high, or critical.",
+                enum: ["info", "low", "medium", "high", "critical"],
+              },
+              evidenceRefs: {
+                type: "array",
+                items: { type: "string" },
+                description: "Redacted evidence references or file paths.",
+              },
+              status: {
+                type: "string",
+                description: "planned, running, confirmed, rejected, or blocked.",
+                enum: ["planned", "running", "confirmed", "rejected", "blocked"],
+              },
+            },
+            required: ["title"],
+          },
+          description: "Finding to add to the security state.",
+        },
+        readFindings: {
+          type: "boolean",
+          description: "Whether to include findings in the output.",
+        },
       },
       required: ["action"],
     },
@@ -370,7 +432,7 @@ export function createSecurityStateTool(onState?: (state: SecurityState) => void
         const action = String(args.action ?? "").trim();
         if (action === "read") {
           onState?.(state);
-          return { output: formatSecurityStateBlock(state, true), metadata: { revision: state.revision, cases: state.cases.length } };
+          return { output: formatSecurityStateBlock(state, true), metadata: { revision: state.revision, cases: state.cases.length, findings: state.findings.length } };
         }
         if (action === "set_objective") {
           state = updateSecurityState(state, { objective: String(args.objective ?? "") });
@@ -411,27 +473,22 @@ export function createSecurityStateTool(onState?: (state: SecurityState) => void
               evidenceRefs: Array.isArray(args.evidenceRefs) ? arrayArg(args.evidenceRefs, "evidenceRefs") : existing.evidenceRefs,
             },
           });
-        } else if (action === "checkpoint") {
-          const engId = args.engagementId || engagement.id;
-          await saveCheckpoint(engId, cwd);
-          state = await loadSecurityState(engId, cwd);
-        } else if (action === "resume") {
-          const engId = args.engagementId || engagement.id;
-          const checkpointed = await loadLatestCheckpoint(engId, cwd);
-          if (!checkpointed) return "Error: no checkpoint found for this engagement.";
-          state = checkpointed;
+        } else if (action === "add_findings") {
+          if (!Array.isArray(args.findings) || args.findings.length === 0) throw new Error("findings must be a non-empty array.");
+          const validFindings = args.findings.filter(f => f.title && f.title.trim().length > 0);
+          if (validFindings.length === 0) throw new Error("At least one finding must have a non-empty title.");
+          state = updateSecurityState(state, { addFindings: validFindings });
+        } else if (action === "read_findings") {
+          return { output: formatSecurityStateBlock(state, true), metadata: { revision: state.revision, cases: state.cases.length, findings: state.findings.length } };
         } else {
           throw new Error(`Unknown action: ${action}.`);
         }
-        if (action !== "checkpoint" && action !== "resume") {
-          const filePath = await saveSecurityState(state, cwd);
-          onState?.(state);
-          return {
-            output: `${formatSecurityStateBlock(state, true)}\nstate file: ${path.relative(cwd, filePath)}`,
-            metadata: { revision: state.revision, cases: state.cases.length, evidenceRefs: state.cases.reduce((sum, item) => sum + item.evidenceRefs.length, 0) },
-          };
-        }
-        return { output: `Checkpoint ${action === "checkpoint" ? "saved" : "resumed"} for engagement ${engagement.id}.`, metadata: { revision: state.revision, cases: state.cases.length } };
+        const filePath = await saveSecurityState(state, cwd);
+        onState?.(state);
+        return {
+          output: `${formatSecurityStateBlock(state, true)}\nstate file: ${path.relative(cwd, filePath)}`,
+          metadata: { revision: state.revision, cases: state.cases.length, findings: state.findings.length, evidenceRefs: state.cases.reduce((sum, item) => sum + item.evidenceRefs.length, 0) },
+        };
       } catch (error) {
         return `Error: ${formatError(error)}`;
       }
