@@ -54,6 +54,7 @@ export interface SecurityStatePatch {
 }
 
 const STATE_FILE = path.join(".morpheus", "security-state.json");
+const CHECKPOINT_DIR = path.join(".morpheus", "checkpoints");
 const MAX_STATE_BYTES = 32_000;
 const MAX_CASES = 40;
 const MAX_LIST = 24;
@@ -199,6 +200,57 @@ export async function saveSecurityState(state: SecurityState, cwd: string = proc
   return filePath;
 }
 
+export async function saveCheckpoint(engagementId: string, cwd: string = process.cwd()): Promise<string> {
+  const engagement = await loadEngagement(cwd);
+  if (!engagement) throw new Error("No engagement found; cannot save checkpoint without engagement scope.");
+  const state = await loadSecurityState(engagement.id, cwd);
+  const checkpointData = {
+    engagementId,
+    state,
+    savedAt: new Date().toISOString(),
+  };
+  await fs.mkdir(CHECKPOINT_DIR, { recursive: true });
+  const checkpointId = `checkpoint-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  const checkpointPath = path.join(CHECKPOINT_DIR, `${checkpointId}.json`);
+  const tmpCheckpointPath = `${checkpointPath}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+  await fs.writeFile(tmpCheckpointPath, `${JSON.stringify(checkpointData, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+  await fs.chmod(tmpCheckpointPath, 0o600);
+  await fs.rename(tmpCheckpointPath, checkpointPath);
+  return checkpointPath;
+}
+
+export async function loadLatestCheckpoint(engagementId: string, cwd: string = process.cwd()): Promise<SecurityState | null> {
+  await fs.mkdir(CHECKPOINT_DIR, { recursive: true });
+  const files = await fs.readdir(CHECKPOINT_DIR);
+  const checkpointFiles = files.filter((f) => f.startsWith("checkpoint-") && f.endsWith(".json"));
+  if (checkpointFiles.length === 0) return null;
+  checkpointFiles.sort((a, b) => {
+    const timeA = Number(a.replace("checkpoint-", "").replace(".json", ""));
+    const timeB = Number(b.replace("checkpoint-", "").replace(".json", ""));
+    return timeB - timeA;
+  });
+  const latestPath = path.join(CHECKPOINT_DIR, checkpointFiles[0]);
+  try {
+    const raw = await fs.readFile(latestPath, "utf8");
+    const parsed = JSON.parse(raw);
+    if (!parsed.state) return null;
+    const state: SecurityState = {
+      version: 1,
+      revision: Number(parsed.state.revision) || 0,
+      engagementId: engagementId,
+      objective: String(parsed.state.objective ?? ""),
+      coverage: Array.isArray(parsed.state.coverage) ? parsed.state.coverage as string[] : [],
+      nextSteps: Array.isArray(parsed.state.nextSteps) ? parsed.state.nextSteps as string[] : [],
+      cases: parsed.state.cases ? (parsed.state.cases as SecurityCase[]) : [],
+      updatedAt: String(parsed.state.updatedAt ?? ""),
+    };
+    if (!state.engagementId) throw new Error("Checkpoint missing engagement ID.");
+    return state;
+  } catch {
+    return null;
+  }
+}
+
 function nextCaseId(cases: SecurityCase[]): string {
   const highest = cases.reduce((max, item) => {
     const match = /^CASE-(\d+)$/.exec(item.id);
@@ -287,8 +339,8 @@ export function createSecurityStateTool(onState?: (state: SecurityState) => void
       properties: {
         action: {
           type: "string",
-          description: "read, set_objective, add_coverage, add_next_steps, upsert_case, or update_case.",
-          enum: ["read", "set_objective", "add_coverage", "add_next_steps", "upsert_case", "update_case"],
+          description: "read, set_objective, add_coverage, add_next_steps, upsert_case, update_case, checkpoint, or resume.",
+          enum: ["read", "set_objective", "add_coverage", "add_next_steps", "upsert_case", "update_case", "checkpoint", "resume"],
         },
         objective: { type: "string", description: "Engagement objective for set_objective." },
         items: { type: "array", items: { type: "string" }, description: "Coverage or next-step items for add_coverage/add_next_steps." },
@@ -306,6 +358,7 @@ export function createSecurityStateTool(onState?: (state: SecurityState) => void
           enum: [...SECURITY_CASE_STATUSES],
         },
         evidenceRefs: { type: "array", items: { type: "string" }, description: "Redacted evidence references or file paths." },
+        engagementId: { type: "string", description: "Engagement ID for checkpoint/resume actions." },
       },
       required: ["action"],
     },
@@ -358,15 +411,27 @@ export function createSecurityStateTool(onState?: (state: SecurityState) => void
               evidenceRefs: Array.isArray(args.evidenceRefs) ? arrayArg(args.evidenceRefs, "evidenceRefs") : existing.evidenceRefs,
             },
           });
+        } else if (action === "checkpoint") {
+          const engId = args.engagementId || engagement.id;
+          await saveCheckpoint(engId, cwd);
+          state = await loadSecurityState(engId, cwd);
+        } else if (action === "resume") {
+          const engId = args.engagementId || engagement.id;
+          const checkpointed = await loadLatestCheckpoint(engId, cwd);
+          if (!checkpointed) return "Error: no checkpoint found for this engagement.";
+          state = checkpointed;
         } else {
           throw new Error(`Unknown action: ${action}.`);
         }
-        const filePath = await saveSecurityState(state, cwd);
-        onState?.(state);
-        return {
-          output: `${formatSecurityStateBlock(state, true)}\nstate file: ${path.relative(cwd, filePath)}`,
-          metadata: { revision: state.revision, cases: state.cases.length, evidenceRefs: state.cases.reduce((sum, item) => sum + item.evidenceRefs.length, 0) },
-        };
+        if (action !== "checkpoint" && action !== "resume") {
+          const filePath = await saveSecurityState(state, cwd);
+          onState?.(state);
+          return {
+            output: `${formatSecurityStateBlock(state, true)}\nstate file: ${path.relative(cwd, filePath)}`,
+            metadata: { revision: state.revision, cases: state.cases.length, evidenceRefs: state.cases.reduce((sum, item) => sum + item.evidenceRefs.length, 0) },
+          };
+        }
+        return { output: `Checkpoint ${action === "checkpoint" ? "saved" : "resumed"} for engagement ${engagement.id}.`, metadata: { revision: state.revision, cases: state.cases.length } };
       } catch (error) {
         return `Error: ${formatError(error)}`;
       }
