@@ -30,6 +30,7 @@ describe("CommandRegistry", () => {
     assert.ok(threadCreated);
     assert.ok((threadCreated as Thread).response.includes("/model"));
     assert.ok((threadCreated as Thread).response.includes("/login"));
+    assert.ok((threadCreated as Thread).response.includes("/style"));
   });
 
   it("dispatches /morpheus command and renders TrueColor avatar", async () => {
@@ -79,6 +80,31 @@ describe("CommandRegistry", () => {
     assert.equal(switchedModel, "space-bunny");
     assert.ok(threadCreated);
     assert.ok((threadCreated as Thread).response.includes("space-bunny"));
+  });
+
+  it("dispatches /style status and rejects invalid styles", async () => {
+    const responses: string[] = [];
+    const ctx: CommandContext = {
+      taskText: "/style",
+      baseURL: "http://127.0.0.1:8787/v1",
+      currentModel: "flash",
+      setCurrentModel: () => {},
+      setIsModelSelectorOpen: () => {},
+      setThreads: (updater) => {
+        const next = typeof updater === "function" ? updater([]) : updater;
+        responses.push(next[0].response);
+      },
+      setPromptHistory: () => {},
+      threadsCount: 0,
+    };
+
+    assert.equal(await commandRegistry.dispatch("/style", ctx), true);
+    assert.match(responses[0], /Representation style/);
+    assert.match(responses[0], /\/style ste80/);
+
+    ctx.taskText = "/style invalid";
+    assert.equal(await commandRegistry.dispatch("/style invalid", ctx), true);
+    assert.match(responses[1], /Invalid style/);
   });
 
   it("returns false for regular prompt text", async () => {

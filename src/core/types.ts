@@ -1,4 +1,5 @@
 import type { Engagement } from "./engagement";
+import type { RepresentationStyle } from "./representation";
 
 export type MessageRole = "system" | "user" | "assistant" | "tool";
 
@@ -137,6 +138,7 @@ export interface AgentContext {
   skills?: Skill[];
   rules?: Rule[];
   activeSkills?: Skill[];
+  representation?: RepresentationStyle;
 }
 
 export interface AgentOptions {

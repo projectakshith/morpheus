@@ -57,6 +57,17 @@ describe("Autocomplete Engine & Providers", () => {
     assert.strictEqual(res.ghostText, "ude-sonnet-4-6");
   });
 
+  it("suggests representation styles for /style", () => {
+    const res = computeAutocomplete({
+      input: "/style st",
+      cursorPos: 9,
+    });
+
+    assert.ok(res.suggestions.length > 0);
+    assert.strictEqual(res.suggestions[0].insertText, "/style ste80");
+    assert.strictEqual(res.suggestions[0].category, "subcommand");
+  });
+
   it("suggests workspace files for @ mentions", () => {
     const res = computeAutocomplete({
       input: "@src/cli/i",

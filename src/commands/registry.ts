@@ -6,6 +6,7 @@ import { modelCommand } from "./model";
 import { loginCommand } from "./login";
 import { authCommand } from "./auth";
 import { settingsCommand } from "./settings";
+import { styleCommand } from "./style";
 import { stopCommand } from "./stop";
 import { queueCommand } from "./queue";
 import { skillsCommand } from "./skills";
@@ -30,6 +31,7 @@ export class CommandRegistry {
     this.register(loginCommand);
     this.register(authCommand);
     this.register(settingsCommand);
+    this.register(styleCommand);
     this.register(stopCommand);
     this.register(queueCommand);
     this.register(skillsCommand);

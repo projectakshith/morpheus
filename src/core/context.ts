@@ -1,6 +1,8 @@
 import { execSync } from "node:child_process";
 import type { AgentContext } from "./types";
 import { getSecuritySession } from "./securitySession";
+import { loadRepresentationStyle } from "./userSettings";
+import { formatRepresentationBlock, resolveRepresentationStyle } from "./representation";
 import { generateRepoMap } from "./repomap";
 import {
   loadSkills,
@@ -58,6 +60,7 @@ export function gatherContext(cwd: string = process.cwd()): AgentContext {
   const security = securitySkillsEnabled(cwd);
   const skills = loadSkills(cwd).filter((skill) => security || skill.category !== "security");
   const rules = loadRules(cwd);
+  const representation = resolveRepresentationStyle(security, loadRepresentationStyle());
 
   return {
     cwd,
@@ -69,6 +72,7 @@ export function gatherContext(cwd: string = process.cwd()): AgentContext {
     repoMap,
     skills,
     rules,
+    representation,
   };
 }
 
@@ -88,6 +92,9 @@ export function buildCanonicalSystemPrompt(ctx: AgentContext): string {
 
   const rulesBlock = ctx.rules && ctx.rules.length > 0 ? formatRules(ctx.rules) : "";
   const skillsManifest = ctx.skills && ctx.skills.length > 0 ? formatSkillsManifest(ctx.skills) : "";
+  const representationBlock = formatRepresentationBlock(
+    ctx.representation ?? (ctx.mode === "security" ? "hybrid" : "off")
+  );
 
   const primary =
     ctx.mode === "security"
@@ -97,6 +104,7 @@ export function buildCanonicalSystemPrompt(ctx: AgentContext): string {
   return [
     primary,
     "",
+    ...(representationBlock ? [representationBlock, ""] : []),
     ...(rulesBlock ? [rulesBlock] : []),
     ...(skillsManifest
       ? [

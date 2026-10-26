@@ -4,6 +4,7 @@
 
 import type { CommandHandler, CommandContext } from "./types";
 import type { Thread } from "../core/thread";
+import { loadRepresentationStyle } from "../core/userSettings";
 
 export class SettingsCommand implements CommandHandler {
   public readonly name = "settings";
@@ -24,7 +25,7 @@ export class SettingsCommand implements CommandHandler {
       id: `thread_${Date.now()}`,
       index: ctx.threadsCount + 1,
       prompt: ctx.taskText,
-      response: `## Settings Overview\n- Active Model: \`${ctx.currentModel}\`\n- Session: \`${ctx.sessionId || "active"}\`\n- Router: \`${ctx.baseURL}\``,
+      response: `## Settings Overview\n- Active Model: \`${ctx.currentModel}\`\n- Session: \`${ctx.sessionId || "active"}\`\n- Router: \`${ctx.baseURL}\`\n- Representation: \`${loadRepresentationStyle() ?? "auto"}\``,
       isStreaming: false,
       steps: [],
       isExpanded: false,

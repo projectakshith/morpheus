@@ -18,6 +18,7 @@ export class HelpCommand implements CommandHandler {
 • \`/auth\` or \`/whoami\` - view active provider credentials & connection health
 • \`/neo\` or \`/status\` - open neo proxy router inspector and status window
 • \`/usage\` or \`/tokens\` - open dedicated token usage, quotas, and pricing dashboard
+• \`/style [off|ste80|hybrid]\` - set the representation and output style
 • \`/diff\` - view current git working tree modifications against head
 • \`/session\` - view active session details and token metrics
 • \`/sessions\` - list recent persistent sessions in this repository

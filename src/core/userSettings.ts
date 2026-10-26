@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { PermissionMode, SubagentRole } from "./types";
+import type { RepresentationStyle } from "./representation";
 
 export type SubagentModelMap = Partial<Record<SubagentRole | string, string>>;
 
@@ -53,6 +54,46 @@ export async function savePermissionMode(mode: PermissionMode, filePath = settin
   const tmpPath = `${filePath}.${process.pid}.tmp`;
   await fsp.mkdir(path.dirname(filePath), { recursive: true });
   await fsp.writeFile(tmpPath, `${JSON.stringify({ ...existing, permissionMode: mode }, null, 2)}\n`, "utf8");
+  await fsp.chmod(tmpPath, 0o600);
+  await fsp.rename(tmpPath, filePath);
+}
+
+export function loadRepresentationStyle(
+  filePath = settingsPath()
+): RepresentationStyle | undefined {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as {
+      representationStyle?: unknown;
+    };
+    return parsed.representationStyle === "off" ||
+      parsed.representationStyle === "ste80" ||
+      parsed.representationStyle === "hybrid"
+      ? parsed.representationStyle
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export async function saveRepresentationStyle(
+  style: RepresentationStyle,
+  filePath = settingsPath()
+): Promise<void> {
+  let existing: Record<string, unknown> = {};
+  try {
+    const value = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    if (value && typeof value === "object" && !Array.isArray(value)) {
+      existing = value as Record<string, unknown>;
+    }
+  } catch {
+  }
+  const tmpPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
+  await fsp.mkdir(path.dirname(filePath), { recursive: true });
+  await fsp.writeFile(
+    tmpPath,
+    `${JSON.stringify({ ...existing, representationStyle: style }, null, 2)}\n`,
+    "utf8"
+  );
   await fsp.chmod(tmpPath, 0o600);
   await fsp.rename(tmpPath, filePath);
 }

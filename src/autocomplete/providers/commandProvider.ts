@@ -20,6 +20,7 @@ const BUILTIN_COMMANDS: CommandDef[] = [
   { name: "/clear-queue", description: "Clear all pending tasks from queue" },
   { name: "/diff", description: "Review accumulated file edits and diffs" },
   { name: "/settings", description: "Open runtime configuration settings" },
+  { name: "/style", description: "Set representation style: off, ste80, or hybrid", hasArgs: true },
   { name: "/session", description: "Show current session or start /session new", hasArgs: true },
   { name: "/sessions", description: "Browse and resume past sessions" },
   { name: "/login", description: "Authenticate provider (antigravity, openrouter, opencode)", hasArgs: true },
@@ -118,7 +119,28 @@ export function getCommandSuggestions(ctx: AutocompleteContext): SuggestionItem[
       }));
   }
 
-  /* 4. Top-level slash commands */
+  /* 4. Subargument completion for /style <mode> */
+  if (beforeCursor.startsWith("/style ")) {
+    const query = beforeCursor.slice("/style ".length).toLowerCase().trim();
+    const styles = [
+      { name: "off", desc: "Use the default output style" },
+      { name: "ste80", desc: "Use STE-80 for human-facing output" },
+      { name: "hybrid", desc: "Use STE-80 plus task framing" },
+    ];
+
+    return styles
+      .filter((style) => style.name.includes(query))
+      .map((style) => ({
+        id: `subcommand-style-${style.name}`,
+        label: `/style ${style.name}`,
+        detail: style.desc,
+        insertText: `/style ${style.name}`,
+        category: "subcommand" as const,
+        replaceRange: { start: 0, end: input.length },
+      }));
+  }
+
+  /* 5. Top-level slash commands */
   const query = beforeCursor.toLowerCase();
   const suggestions: SuggestionItem[] = [];
 
