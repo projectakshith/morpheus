@@ -31,8 +31,8 @@ test("normal answers pass through", () => {
   assert.equal(classifyRefusal(""), "none");
 });
 
-test("recovery only applies to hard and partial refusals", () => {
-  assert.equal(shouldRecover("hard"), true);
+test("recovery is limited to partial hedges and never retries hard refusals or clarifications", () => {
+  assert.equal(shouldRecover("hard"), false);
   assert.equal(shouldRecover("partial"), true);
   assert.equal(shouldRecover("clarify"), false);
   assert.equal(shouldRecover("none"), false);

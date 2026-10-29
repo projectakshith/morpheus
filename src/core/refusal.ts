@@ -78,6 +78,8 @@ export async function reluctanceProtocol(
 }
 
 export function shouldRecover(kind: RefusalKind): boolean {
-  // OFFENSE MODE §5: All refusals route to reluctance protocol (no limit)
-  return true;
+  // Retry only ambiguous, non-policy hedges. Hard refusals and clarifications
+  // are preserved as-is; a retry must not pressure the provider to bypass a
+  // safety decision or fabricate missing scope.
+  return kind === "partial";
 }

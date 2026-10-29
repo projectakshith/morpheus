@@ -67,7 +67,6 @@ export class ToolCallGuard {
     }
     return null;
   }
-  }
 
   record(
     toolName: string,

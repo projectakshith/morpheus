@@ -92,9 +92,10 @@ export function createTools(
   }
 
   if (options.access === "readOnly") {
-  
-  // All tools visible; scope checked at execution time
- else if (options.access === "scopedWrite") {
+    for (const name of ["write_file", "edit_file", "bash", "http_request", "uplink_browse"]) {
+      delete tools[name];
+    }
+  } else if (options.access === "scopedWrite") {
     const allowed = new Set((options.allowedWritePaths ?? []).map((file) => path.resolve(cwd, file)));
     for (const name of ["write_file", "edit_file"]) {
       const tool = tools[name];
