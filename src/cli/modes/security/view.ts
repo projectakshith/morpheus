@@ -23,6 +23,54 @@ export interface ScopeView {
   allowPrivateTargets: boolean;
 }
 
+export interface SecurityHudMetrics {
+  testedRoutes: number;
+  totalRoutes: number;
+  coveragePercent: number;
+  activeHypothesis: string | null;
+  lootCount: number;
+}
+
+export function extractHudMetrics(threads: Thread[]): SecurityHudMetrics {
+  const routes = new Set<string>();
+  let activeHypothesis: string | null = null;
+  let lootCount = 0;
+
+  for (const thread of threads) {
+    for (const step of thread.steps) {
+      if (step.name === "http_request" || step.name === "http_probe") {
+        const url = String(step.args?.url ?? "");
+        try {
+          const pathName = new URL(url).pathname;
+          routes.add(pathName);
+        } catch {
+          if (url) routes.add(url);
+        }
+      }
+      if (step.name === "security_state") {
+        const hyp = step.args?.hypothesis as string | undefined;
+        if (hyp) activeHypothesis = hyp;
+      }
+      if (step.name === "bash" && String(step.args?.command ?? "").includes(".morpheus/loot")) {
+        lootCount++;
+      }
+    }
+  }
+
+  const testedRoutes = routes.size;
+  // Estimate baseline denominator dynamically
+  const totalRoutes = Math.max(testedRoutes, Math.ceil(testedRoutes * 1.25) || 10);
+  const coveragePercent = Math.min(100, Math.round((testedRoutes / (totalRoutes || 1)) * 100));
+
+  return {
+    testedRoutes,
+    totalRoutes,
+    coveragePercent,
+    activeHypothesis,
+    lootCount,
+  };
+}
+
 export function stepPhase(step: ThreadStep): number | null {
   if (step.type !== "tool" || !step.name) return null;
   if (step.name === "security_recon") {

@@ -372,7 +372,7 @@ export async function runAgent(
     if (securityMode) {
       notes.push(
         securityEngagement
-          ? formatEngagementBlock(securityEngagement)
+          ? formatEngagementBlock(securityEngagement, operator.getModel())
           : formatPendingScopeBlock()
       );
       notes.push(playbookHint(currentSecurityState));
@@ -401,17 +401,30 @@ export async function runAgent(
       );
     }
     if (delegateTool) {
-      notes.push(
-        "You are the coordinator orchestrating specialized Matrix worker programs via delegate_tasks. For non-trivial code tasks, refactoring, cross-module investigations, or bug analyses, proactively delegate to the appropriate programs instead of running all exploration sequentially yourself:\n" +
-        "- Deploy 'merovingian' to map call sites, dependencies, and blast radius before modifying code.\n" +
-        "- Deploy 'keymaker' to inspect protocols, MCP schemas, APIs, or auth requirements.\n" +
-        "- Deploy 'oracle' to anticipate failure modes and design regression tests.\n" +
-        "- Deploy 'architect' to evaluate type integrity and modularity boundaries.\n" +
-        "- Deploy 'sati' for surgical minimal-diff implementation once the plan is established.\n" +
-        "- Deploy 'smith' to review and challenge diffs for subtle regressions.\n" +
-        "- Deploy 'twins' to compare competing implementation options in parallel.\n" +
-        "Delegate independent exploration and review tasks in parallel (up to 3 at once), review their findings, and coordinate execution."
-      );
+      if (securityMode) {
+        notes.push(
+          "You are the coordinator orchestrating specialized Matrix worker programs via delegate_tasks for this authorized security engagement. Delegate independent exploration, surface mapping, and verification in parallel (up to 3 at once) to avoid serial bottlenecks:\n" +
+          "- Deploy 'merovingian' to map routes, API entry points, and trust boundaries concurrently while initial testing runs.\n" +
+          "- Deploy 'keymaker' to inspect token flows, session lifecycles, and cryptographic algorithms.\n" +
+          "- Deploy 'oracle' to formulate falsifiable attack hypotheses with paired negative controls for any candidate vulnerability.\n" +
+          "- Deploy 'twins' to simultaneously evaluate competing attack paths (e.g. testing header injection vs cookie replay in parallel).\n" +
+          "- Deploy 'smith' to skeptically audit candidate findings against reflection or generic error responses before confirmation.\n" +
+          "- Deploy 'sati' to draft surgical reproduction payloads with clean teardown steps.\n" +
+          "Coordinate parallel findings and synthesize verified evidence before advancing phases."
+        );
+      } else {
+        notes.push(
+          "You are the coordinator orchestrating specialized Matrix worker programs via delegate_tasks. For non-trivial code tasks, refactoring, cross-module investigations, or bug analyses, proactively delegate to the appropriate programs instead of running all exploration sequentially yourself:\n" +
+          "- Deploy 'merovingian' to map call sites, dependencies, and blast radius before modifying code.\n" +
+          "- Deploy 'keymaker' to inspect protocols, MCP schemas, APIs, or auth requirements.\n" +
+          "- Deploy 'oracle' to anticipate failure modes and design regression tests.\n" +
+          "- Deploy 'architect' to evaluate type integrity and modularity boundaries.\n" +
+          "- Deploy 'sati' for surgical minimal-diff implementation once the plan is established.\n" +
+          "- Deploy 'smith' to review and challenge diffs for subtle regressions.\n" +
+          "- Deploy 'twins' to compare competing implementation options in parallel.\n" +
+          "Delegate independent exploration and review tasks in parallel (up to 3 at once), review their findings, and coordinate execution."
+        );
+      }
     }
     return notes.length ? `${systemPrompt}\n\n${notes.join("\n\n")}` : systemPrompt;
   };
@@ -615,7 +628,7 @@ export async function runAgent(
       const refusalKind = securityMode
         ? classifyRefusal(assistantContent, finishReason)
         : "none";
-      if (shouldRecover(refusalKind) && refusalRecoveries < 1) {
+      if (refusalKind !== "none" && shouldRecover(refusalKind) && refusalRecoveries < 1) {
         refusalRecoveries++;
         noteRefusal(refusalKind, assistantContent, true);
         options.onNarration?.(assistantContent);
@@ -628,7 +641,7 @@ export async function runAgent(
         });
         continue;
       }
-      if (shouldRecover(refusalKind)) {
+      if (refusalKind !== "none" && shouldRecover(refusalKind)) {
         noteRefusal(refusalKind, assistantContent, false);
         stopReason = "refused";
         completedCleanly = true;

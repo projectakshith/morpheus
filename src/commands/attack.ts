@@ -1,4 +1,5 @@
 import path from "node:path";
+import fs from "node:fs/promises";
 import type { CommandHandler, CommandContext } from "./types";
 import type { Thread } from "../core/thread";
 import {
@@ -14,10 +15,17 @@ import {
   getSecuritySession,
   setSecuritySession,
 } from "../core/securitySession";
+import { loadSecurityState } from "../core/securityState";
+import { readPlaybook, chapters, domains } from "../security/playbooks/index";
 import { formatError } from "../utils/errors";
 
 const USAGE = [
   "usage: `/attack <host|url> [--auth <reference>] [--methods GET,HEAD] [--rps 5] [--days 30] [--allow-private] [--model <id>]`",
+  "       `/attack status` — display active session scope",
+  "       `/attack resume` — resume an existing saved engagement from disk for this session",
+  "       `/attack reset`  — clear saved engagement scope from workspace",
+  "       `/attack loot`   — view captured unredacted credentials and sensitive tokens",
+  "       `/attack report` — generate structured executive report with findings",
   "",
   "Only name hosts you own or are authorized to test. The scope is written to `.morpheus/engagement.json` and every recon call checks it.",
 ].join("\n");
@@ -42,21 +50,49 @@ function addThread(ctx: CommandContext, response: string): void {
 
 interface AttackArgs {
   target: string;
+  subcommand: "status" | "loot" | "report" | "probe" | "drill" | "resume" | "reset" | "none";
+  goal?: string;
+  depth?: string;
   auth: string;
   methods: string[];
   rps: number;
   days: number;
   allowPrivate: boolean;
   model: string;
-  status: boolean;
 }
 
 function parseArgs(tokens: string[]): AttackArgs {
-  const parsed: AttackArgs = { target: "", auth: "", methods: ["GET", "HEAD"], rps: 5, days: 30, allowPrivate: false, model: "", status: false };
+  const parsed: AttackArgs = {
+    target: "",
+    subcommand: "none",
+    auth: "",
+    methods: ["GET", "HEAD"],
+    rps: 5,
+    days: 30,
+    allowPrivate: false,
+    model: "",
+  };
+
   for (let index = 0; index < tokens.length; index++) {
     const token = tokens[index];
     if (token === "status") {
-      parsed.status = true;
+      parsed.subcommand = "status";
+    } else if (token === "loot" || token === "secrets" || token === "vault") {
+      parsed.subcommand = "loot";
+    } else if (token === "report" || token === "summary") {
+      parsed.subcommand = "report";
+    } else if (token === "probe") {
+      parsed.subcommand = "probe";
+    } else if (token === "drill") {
+      parsed.subcommand = "drill";
+    } else if (token === "resume" || token === "rearm") {
+      parsed.subcommand = "resume";
+    } else if (token === "reset" || token === "clear") {
+      parsed.subcommand = "reset";
+    } else if (token === "--goal") {
+      parsed.goal = tokens[++index] ?? "";
+    } else if (token === "--depth") {
+      parsed.depth = tokens[++index] ?? "";
     } else if (token === "--auth" || token === "--authorized-by") {
       parsed.auth = tokens[++index] ?? "";
     } else if (token === "--methods") {
@@ -96,8 +132,180 @@ export class AttackCommand implements CommandHandler {
       setSecuritySession({ model: args.model, previousModel });
     }
 
-    if (args.status) {
+    if (args.subcommand === "loot") {
+      const lootDir = path.join(cwd, ".morpheus", "loot", "credentials");
+      try {
+        const files = await fs.readdir(lootDir);
+        if (files.length === 0) {
+          addThread(ctx, "### Captured Loot & Operator Vault\nNo credentials or tokens captured yet.");
+          return true;
+        }
+        const entries: string[] = [];
+        for (const file of files) {
+          const content = await fs.readFile(path.join(lootDir, file), "utf8");
+          entries.push(`#### ${file}\n\`\`\`\n${content.trim()}\n\`\`\``);
+        }
+        addThread(ctx, `### Captured Loot & Operator Vault (${files.length} records)\n\n${entries.join("\n\n")}`);
+      } catch {
+        addThread(ctx, "### Captured Loot & Operator Vault\nNo credentials or tokens recorded in `.morpheus/loot/credentials/`.");
+      }
+      return true;
+    }
+
+    if (args.subcommand === "report") {
       const engagement = await loadEngagement(cwd);
+      if (!engagement) {
+        addThread(ctx, "No active engagement. Run `/attack <host>` first to declare scope.");
+        return true;
+      }
+      const state = await loadSecurityState(engagement.id, cwd);
+      const lines = [
+        `# Security Assessment Report: ${engagement.target}`,
+        `**Authorization:** ${engagement.authorizedBy} | **Generated:** ${new Date().toISOString()}`,
+        `**Allowed Scope:** ${engagement.allowedHosts.join(", ")} (${engagement.allowedMethods.join(", ")})`,
+        "",
+        "## Executive Summary",
+        `Objective: ${state.objective || "General attack surface assessment and vulnerability discovery"}`,
+        `Coverage: ${state.coverage.length} routes/operations tested.`,
+        `Findings: ${state.findings.length} confirmed issues.`,
+        "",
+        "## Findings Ledger",
+      ];
+      if (state.findings.length === 0) {
+        lines.push("- No confirmed findings recorded in the active ledger.");
+      } else {
+        for (const f of state.findings) {
+          lines.push(`- **[${f.severity ?? "UNKNOWN"}] ${f.title}** (${f.status})`);
+          if (f.evidenceRefs.length) lines.push(`  - Evidence: ${f.evidenceRefs.join(", ")}`);
+        }
+      }
+      lines.push("", "## Test Cases Evaluated");
+      for (const c of state.cases) {
+        lines.push(`- **${c.id} [${c.status}]**: ${c.hypothesis} on \`${c.method} ${c.path || c.asset}\` (observed: ${c.observed || "inconclusive"})`);
+      }
+      addThread(ctx, lines.join("\n"));
+      return true;
+    }
+
+    if (args.subcommand === "probe") {
+      const engagement = await loadEngagement(cwd);
+      if (!engagement) {
+        addThread(ctx, "No active engagement. Run `/attack <host>` first to declare scope.");
+        return true;
+      }
+      activateSecuritySession(engagement);
+      addThread(
+        ctx,
+        [
+          `### Autonomous Probe Workflow Initiated: **${engagement.target}**`,
+          `**Scope:** ${engagement.allowedHosts.join(", ")} | **Methods:** ${engagement.allowedMethods.join(", ")}`,
+          `**Workflow Plan:**`,
+          `1. Execute Layer 1 reconnaissance mapping using \`field_guide("web/map")\` and \`security_recon\`.`,
+          `2. Inspect open ports, TLS certificates, reverse-proxy headers, and route catalogs.`,
+          `3. Parallelize surface discovery via Matrix worker \`merovingian\` and protocol analysis via \`keymaker\`.`,
+          `4. Record attributed findings and candidates into \`security_state\`.`,
+          "",
+          `To execute immediately, instruct the agent: *"Probe ${engagement.target} following Layer 1 web map and record the attributed asset inventory."*`,
+        ].join("\n")
+      );
+      return true;
+    }
+
+    if (args.subcommand === "drill") {
+      const engagement = await loadEngagement(cwd);
+      if (!engagement) {
+        addThread(ctx, "No active engagement. Run `/attack <host>` first to declare scope.");
+        return true;
+      }
+      activateSecuritySession(engagement);
+      const goal = args.goal || "Demonstrate verified access or objective completion with controls";
+      addThread(
+        ctx,
+        [
+          `### Autonomous Drill Workflow Initiated: **${engagement.target}**`,
+          `**Goal:** ${goal}`,
+          `**Scope:** ${engagement.allowedHosts.join(", ")}`,
+          `**Workflow Plan:**`,
+          `1. Formulate falsifiable attack hypothesis using Matrix worker \`oracle\`.`,
+          `2. Schedule primary probe alongside mandatory negative control to eliminate reflection/caching artifacts.`,
+          `3. Audit candidate findings using Matrix worker \`smith\` before confirming.`,
+          `4. Persist verbatim evidence and update \`security_state\` ledger.`,
+          "",
+          `To execute immediately, instruct the agent: *"Drill ${engagement.target} toward goal '${goal}' with falsifiable hypotheses and negative controls."*`,
+        ].join("\n")
+      );
+      return true;
+    }
+
+    if (args.subcommand === "reset") {
+      deactivateSecuritySession();
+      try {
+        await fs.unlink(engagementPath(cwd));
+        addThread(ctx, "Cleared saved engagement scope from `.morpheus/engagement.json`. This workspace is now fresh.");
+      } catch {
+        addThread(ctx, "No saved engagement scope found on disk to reset.");
+      }
+      return true;
+    }
+
+    if (args.subcommand === "resume") {
+      const engagement = await loadEngagement(cwd);
+      if (!engagement) {
+        addThread(ctx, "No saved engagement found on disk. Run `/attack <host>` to declare a new scope.");
+        return true;
+      }
+      if (new Date(engagement.expiresAt).getTime() <= Date.now()) {
+        beginSecuritySession();
+        addThread(
+          ctx,
+          `Saved scope for **${engagement.target}** expired on ${engagement.expiresAt.slice(0, 10)}. Re-arm with \`/attack <host>\`.\n\n${USAGE}`
+        );
+        return true;
+      }
+      activateSecuritySession(engagement);
+      addThread(
+        ctx,
+        [
+          `Resumed saved engagement for this session: **${engagement.target}**`,
+          `Authorized by: ${engagement.authorizedBy}`,
+          `Allowed hosts: ${engagement.allowedHosts.join(", ")}`,
+          `Methods: ${engagement.allowedMethods.join(", ")} · ${engagement.maxRequestsPerSecond} rps`,
+          `Expires: ${engagement.expiresAt.slice(0, 10)}`,
+        ].join("\n")
+      );
+      return true;
+    }
+
+    if (args.subcommand === "status") {
+      const activeSession = getSecuritySession();
+      const engagementOnDisk = await loadEngagement(cwd);
+
+      // If this session has not armed an engagement yet, do NOT auto-activate a past session's file!
+      if (!activeSession.engagementId) {
+        beginSecuritySession();
+        if (engagementOnDisk && new Date(engagementOnDisk.expiresAt).getTime() > Date.now()) {
+          addThread(
+            ctx,
+            [
+              "attack mode active, but no network scope is armed for this active session.",
+              `Found saved workspace engagement on disk for **${engagementOnDisk.target}** (authorized by ${engagementOnDisk.authorizedBy}, expires ${engagementOnDisk.expiresAt.slice(0, 10)}).`,
+              "Run `/attack resume` to arm that target for this session, or `/attack <host>` to declare a new target.",
+            ].join("\n")
+          );
+        } else {
+          addThread(
+            ctx,
+            `attack mode active, but no scope is published. Name a target in chat or run \`/attack <host>\` to declare the scope.`
+          );
+        }
+        return true;
+      }
+
+      // If active session has an engagementId, load and show it
+      const engagement = engagementOnDisk && engagementOnDisk.id === activeSession.engagementId
+        ? engagementOnDisk
+        : await loadEngagement(cwd);
+
       if (!engagement) {
         beginSecuritySession();
         addThread(
@@ -114,7 +322,6 @@ export class AttackCommand implements CommandHandler {
         );
         return true;
       }
-      activateSecuritySession(engagement);
       addThread(
         ctx,
         [
@@ -197,5 +404,72 @@ export class NormalCommand implements CommandHandler {
   }
 }
 
+export class OffenseSpecCommand implements CommandHandler {
+  public readonly name = "offensespec";
+  public readonly description = "Load the offense specification or focused playbooks into view: /offensespec [full|<chapter>|<domain>]";
+  public readonly aliases = ["/offensespec", "/spec", "/playbook"];
+
+  public matches(trimmed: string): boolean {
+    return /^\/(?:offensespec|spec|playbook)(?:\s|$)/i.test(trimmed);
+  }
+
+  public async execute(trimmed: string, ctx: CommandContext): Promise<boolean> {
+    const tokens = trimmed.trim().split(/\s+/).slice(1);
+    const requested = (tokens[0] || "full").toLowerCase();
+
+    try {
+      const content = await readPlaybook(requested);
+
+      // 1. Inject into the agent's active context and session state
+      setSecuritySession({ activeSpec: requested });
+      const specSystemMessage = `<offense-specification target="${requested}">\n${content}\n</offense-specification>`;
+      ctx.setHistory?.((prev) => [...prev, { role: "system", content: specSystemMessage }]);
+
+      // 2. If an agent turn is actively running, steer it directly
+      if (ctx.isAgentRunning && ctx.steer) {
+        ctx.steer(`Loaded offense specification '${requested}'. Follow these directives strictly.`);
+      }
+
+      // 3. Compact UI card in the chat thread with expandable content
+      const thread: Thread = {
+        id: `thread_${Date.now()}`,
+        index: ctx.threadsCount + 1,
+        prompt: ctx.taskText,
+        response: `⚡ **Offense Specification Loaded: \`${requested}\`** (${content.length.toLocaleString()} characters)\nInjected into agent context and displayed in Security HUD on the right. Expand the step below to inspect full markdown.`,
+        isStreaming: false,
+        steps: [
+          {
+            id: `step_spec_${Date.now()}`,
+            type: "note",
+            name: "offense_specification",
+            args: { target: requested, characters: content.length },
+            outputSummary: `Specification document: ${requested} (${content.length.toLocaleString()} chars)`,
+            output: content,
+            isOutputExpanded: false,
+          },
+        ],
+        isExpanded: false,
+        status: "completed",
+        stepCount: 1,
+        startTime: Date.now(),
+        durationMs: 0,
+      };
+      ctx.setPromptHistory((prev) => [...prev, ctx.taskText]);
+      ctx.setThreads((prev) => [...prev, thread]);
+    } catch (error) {
+      addThread(
+        ctx,
+        `Error loading specification: ${formatError(error)}\n\n` +
+        `**Available targets:**\n` +
+        `- \`full\` (Complete master field guide)\n` +
+        `- Core chapters: ${chapters.map((c: string) => `\`${c}\``).join(", ")}\n` +
+        `- Domain guides: ${domains.map((d: string) => `\`${d}\``).join(", ")}`
+      );
+    }
+    return true;
+  }
+}
+
 export const attackCommand = new AttackCommand();
 export const normalCommand = new NormalCommand();
+export const offenseSpecCommand = new OffenseSpecCommand();

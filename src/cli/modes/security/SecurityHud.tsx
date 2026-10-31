@@ -7,6 +7,7 @@ import type { Engagement } from "../../../core/engagement";
 import type { Finding } from "../../../core/types";
 import {
   SECURITY_PHASES,
+  extractHudMetrics,
   latestRefusal,
   probeRows,
   scopeView,
@@ -14,6 +15,7 @@ import {
   severityCounts,
   type ProbeRow,
 } from "./view";
+import { getSecuritySession } from "../../../core/securitySession";
 
 export interface SecurityHudProps {
   width: number;
@@ -59,6 +61,7 @@ export function SecurityHud({ width, height, threads, findings, engagement, targ
   const phase = securityPhase(threads);
   const counts = severityCounts(findings);
   const scope = scopeView(engagement);
+  const metrics = extractHudMetrics(threads);
   const refusal = latestRefusal(threads);
   const rows = probeRows(threads, 5);
   const lines: React.ReactNode[] = [];
@@ -99,6 +102,10 @@ export function SecurityHud({ width, height, threads, findings, engagement, targ
     lines.push(padded(target ?? "no scope", inner, theme.muted));
     lines.push(padded("/attack <host> --auth <ref>", inner, theme.warning));
   }
+  const activeSpec = getSecuritySession().activeSpec;
+  if (activeSpec) {
+    lines.push(padded(`spec: ${activeSpec}`, inner, theme.accentBright, true));
+  }
   lines.push(spacer(inner));
 
   lines.push(label("PHASE", inner));
@@ -130,6 +137,23 @@ export function SecurityHud({ width, height, threads, findings, engagement, targ
       {phaseNodes}
     </Text>
   );
+  lines.push(spacer(inner));
+
+  lines.push(label("COVERAGE", inner));
+  const barWidth = Math.max(8, inner - 16);
+  const filled = Math.min(barWidth, Math.round((metrics.coveragePercent / 100) * barWidth));
+  const bar = `[${"#".repeat(filled)}${"-".repeat(Math.max(0, barWidth - filled))}]`;
+  lines.push(
+    padded(
+      `${bar} ${metrics.coveragePercent}% (${metrics.testedRoutes}/${metrics.totalRoutes})`,
+      inner,
+      metrics.coveragePercent >= 80 ? theme.success : metrics.coveragePercent >= 40 ? theme.accentBright : theme.warning,
+      true
+    )
+  );
+  if (metrics.activeHypothesis) {
+    lines.push(padded(`case: ${metrics.activeHypothesis}`, inner, theme.accent));
+  }
   lines.push(spacer(inner));
 
   if (refusal) {

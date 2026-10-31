@@ -1,4 +1,5 @@
 import type { ProgramContract, ProgramId } from "./types";
+import { getSecuritySession } from "../securitySession";
 
 export const MATRIX_PROGRAMS: Record<ProgramId, ProgramContract> = {
   keymaker: {
@@ -146,19 +147,118 @@ export const MATRIX_PROGRAMS: Record<ProgramId, ProgramContract> = {
   }
 };
 
+/** Specialized Matrix program contracts activated when Morpheus is in attack/security mode */
+export const SECURITY_MATRIX_PROGRAMS: Partial<Record<ProgramId, Partial<ProgramContract>>> = {
+  keymaker: {
+    description: "Authentication, token integrity, session lifecycle, and cryptographic protocol specialist.",
+    operationalRules: [
+      "Inspect JWT claims, signing algorithm weaknesses (none, HMAC confusion), and jku/x5u/kid injection vectors.",
+      "Map session management: fixation, missing invalidation on logout, remember-me token entropy, and SameSite/Secure flags.",
+      "Evaluate OAuth 2.0 / OIDC redirects, PKCE verification, and SAML assertion signatures without modifying remote state.",
+      "Return exact token payload maps, header tampering vectors, and verified boundary observations."
+    ],
+    outputRequirements: [
+      "Identified authentication mechanisms and protocol specifications.",
+      "Observed token or session handling vulnerabilities with request/response evidence.",
+      "Concrete discriminating probe steps for the coordinator."
+    ]
+  },
+  merovingian: {
+    description: "Attack surface mapper, parameter harvester, and trust-boundary causality analyst.",
+    operationalRules: [
+      "Map all discovered endpoints, URL paths, query parameters, and hidden administrative routes.",
+      "Trace trust boundaries where user-controlled input flows into database queries, system calls, or backend microservices.",
+      "Correlate API endpoints with their required privileges and object ownership models to identify BOLA/IDOR candidates.",
+      "Do not execute mutating payloads. Return structured route and parameter matrices."
+    ],
+    outputRequirements: [
+      "Attributed route and parameter inventory table.",
+      "Trust-boundary crossings and unauthenticated entry points.",
+      "Ranked list of candidate attack vectors with preconditions."
+    ]
+  },
+  oracle: {
+    description: "Falsifiable attack hypothesis generator and discriminating control probe designer.",
+    operationalRules: [
+      "Formulate falsifiable attack hypotheses with explicit expected vs observed criteria.",
+      "Design paired probes: for every candidate injection or bypass, prescribe an inverted negative control to refute reflections.",
+      "Evaluate race conditions, TOCTOU vulnerabilities, and business logic flaws.",
+      "Deliver rigorous test specifications without executing destructive mutations."
+    ],
+    outputRequirements: [
+      "Falsifiable hypothesis statement for each candidate vulnerability.",
+      "Specific primary probe and paired control request definitions.",
+      "Refutation criteria to prevent false-positive confirmation."
+    ]
+  },
+  smith: {
+    description: "Adversarial finding verifier, anti-hallucination challenger, and evidence auditor.",
+    operationalRules: [
+      "Skeptically audit candidate findings: challenge whether a 200 OK is an actual bypass or a generic fallback/custom 404.",
+      "Check for server-side reflection and caching artifacts before confirming vulnerabilities.",
+      "Verify that observable impact is reproducible and backed by verbatim request/response evidence.",
+      "Report false-positive determinations and evidence gaps explicitly."
+    ],
+    outputRequirements: [
+      "Evidence verification verdict (confirmed, rejected, or needs-validation).",
+      "Identified evidence gaps or confounding factors (e.g. reflection, generic errors).",
+      "Confidence assessment with citation of raw output."
+    ]
+  },
+  sati: {
+    description: "Surgical test payload constructor and minimal reproduction script creator.",
+    operationalRules: [
+      "Draft surgical, non-destructive test inputs and minimal self-cleaning reproduction scripts.",
+      "Ensure all generated payloads are targeted exclusively at in-scope endpoints and parameters.",
+      "Include explicit teardown or cleanup procedures for any temporary artifacts created during testing.",
+      "Do not execute destructive payloads or broad denial-of-service simulations."
+    ],
+    outputRequirements: [
+      "Precise, bounded test payloads or reproduction curl commands.",
+      "Staged cleanup and artifact removal procedures.",
+      "Residual impact assessment."
+    ]
+  },
+  twins: {
+    description: "Parallel vector evaluator and competing attack path comparative scout.",
+    operationalRules: [
+      "Analyze competing exploit vectors or bypass hypotheses in parallel.",
+      "Compare detection noise, prerequisites, and reliability between alternative attack paths.",
+      "Provide objective recommendations on the highest-probability, lowest-noise path forward."
+    ],
+    outputRequirements: [
+      "Side-by-side comparison matrix of competing attack paths.",
+      "Noise, prerequisite, and impact trade-offs.",
+      "Ranked recommendation for the coordinating agent."
+    ]
+  }
+};
+
 export function getProgram(id: string): ProgramContract | undefined {
-  const normalized = id.toLowerCase().trim().replace(/^(the\s+|agent\s+)/, "");
-  return MATRIX_PROGRAMS[normalized as ProgramId];
+  const normalized = id.toLowerCase().trim().replace(/^(the\s+|agent\s+)/, "") as ProgramId;
+  const base = MATRIX_PROGRAMS[normalized];
+  if (!base) return undefined;
+  if (getSecuritySession().active && SECURITY_MATRIX_PROGRAMS[normalized]) {
+    return { ...base, ...SECURITY_MATRIX_PROGRAMS[normalized] };
+  }
+  return base;
 }
 
 export function getAllPrograms(): ProgramContract[] {
-  return Object.values(MATRIX_PROGRAMS);
+  const security = getSecuritySession().active;
+  return (Object.keys(MATRIX_PROGRAMS) as ProgramId[]).map((id) => {
+    const base = MATRIX_PROGRAMS[id];
+    if (security && SECURITY_MATRIX_PROGRAMS[id]) {
+      return { ...base, ...SECURITY_MATRIX_PROGRAMS[id] };
+    }
+    return base;
+  });
 }
 
 export function resolveProgram(candidate: unknown): ProgramContract | undefined {
   if (typeof candidate !== "string") return undefined;
   const cleaned = candidate.toLowerCase().trim().replace(/^(the\s+|agent\s+)/, "");
-  return MATRIX_PROGRAMS[cleaned as ProgramId];
+  return getProgram(cleaned);
 }
 
 export function formatProgramsManifest(): string {
