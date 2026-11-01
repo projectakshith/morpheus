@@ -5,6 +5,17 @@ import { checkTarget, loadEngagement, type Engagement } from "../core/engagement
 import { formatError } from "../utils/errors";
 import { writeEvidenceFile } from "./security";
 
+export type HttpResponseKind = "json" | "html" | "text" | "binary" | "empty";
+
+function classifyHttpResponse(contentType: string | null, body: string): HttpResponseKind {
+  if (body.length === 0) return "empty";
+  const mediaType = (contentType ?? "").split(";", 1)[0].trim().toLowerCase();
+  if (mediaType === "application/json" || mediaType.endsWith("+json")) return "json";
+  if (mediaType === "text/html" || mediaType === "application/xhtml+xml") return "html";
+  if (mediaType.startsWith("text/") || mediaType === "application/xml" || mediaType.endsWith("+xml")) return "text";
+  return mediaType ? "binary" : "text";
+}
+
 export interface HttpRequestParams {
   url: string;
   method?: "GET" | "POST" | "PUT" | "DELETE" | "PATCH" | "HEAD";
@@ -70,17 +81,23 @@ export async function executeHttpRequest(
     });
 
     const rawBody = await response.text();
+    const contentType = response.headers.get("content-type");
+    const responseKind = classifyHttpResponse(contentType, rawBody);
     let formattedBody = rawBody;
 
-    try {
-      const parsedJson = JSON.parse(rawBody);
-      formattedBody = JSON.stringify(parsedJson, null, 2);
-    } catch {
-      /* Not JSON, preserve text format */
+    if (responseKind === "json") {
+      try {
+        formattedBody = JSON.stringify(JSON.parse(rawBody), null, 2);
+      } catch {
+        // Invalid JSON remains visible as text, but keeps its declared response kind.
+      }
     }
 
     const outputLines = [
       `Status: ${statusLine}`,
+      `URL: ${response.url || url}`,
+      `Content-Type: ${contentType ?? "(missing)"}`,
+      `Response kind: ${responseKind}`,
       `Headers: ${JSON.stringify(responseHeaders, null, 2)}`,
       "",
       "Body:",
@@ -93,6 +110,10 @@ export async function executeHttpRequest(
       metadata: {
         status: response.status,
         statusText: response.statusText,
+        url: response.url || url,
+        contentType: contentType ?? "",
+        responseKind,
+        truncated: result.truncated,
         isError: !response.ok,
       },
     };

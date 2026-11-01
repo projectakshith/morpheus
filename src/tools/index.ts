@@ -14,6 +14,7 @@ import { createSkillTool } from "./skill";
 import { createSecurityReconTool } from "./security";
 import { createSecurityStateTool } from "../core/securityState";
 import { createFieldGuideTool } from "../security/playbooks/index";
+import { createQueryCveTool } from "./cve";
 import { createArmEngagementTool } from "./armEngagement";
 import { createAskQuestionsTool } from "./askQuestions";
 import type { QuestionSpec } from "../core/questions";
@@ -89,6 +90,7 @@ export function createTools(
     tools.security_recon = createSecurityReconTool();
     tools.security_state = createSecurityStateTool(options.onSecurityState);
     tools.field_guide = createFieldGuideTool();
+    tools.query_cve = createQueryCveTool();
   }
 
   if (options.access === "readOnly") {

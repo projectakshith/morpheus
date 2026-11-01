@@ -40,6 +40,26 @@ test("http_request performs GET request and parses JSON body", async () => {
   }
 });
 
+test("http_request reports response provenance and classifies HTML instead of implying source content", async () => {
+  const server = http.createServer((_req, res) => {
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    res.end("<!doctype html><html><body>Sign in</body></html>");
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address() as import("node:net").AddressInfo;
+  const url = `http://127.0.0.1:${address.port}/source.ts`;
+  try {
+    const result = await executeHttpRequest({ url });
+    assert.equal(result.metadata?.url, url);
+    assert.equal(result.metadata?.contentType, "text/html; charset=utf-8");
+    assert.equal(result.metadata?.responseKind, "html");
+    assert.equal(result.metadata?.truncated, false);
+    assert.match(result.output, /Response kind: html/);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
 test("http_request handles connection refused gracefully", async () => {
   await assert.rejects(
     () => executeHttpRequest({ url: "http://127.0.0.1:49999/does-not-exist" }),
