@@ -1,0 +1,17 @@
+{
+  "name": "@morpheus/cyber-mcp",
+  "version": "1.0.0",
+  "description": "Universal MCP Server & Skill Package for Autonomous Security Assessment",
+  "type": "module",
+  "main": "./dist/index.js",
+  "bin": {
+    "morpheus-cyber-mcp": "./dist/index.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/index.js"
+  },
+  "keywords": ["mcp", "security", "offensive", "harness", "agent"],
+  "author": "Akshith Rajesh",
+  "license": "MIT"
+}
