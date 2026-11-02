@@ -442,6 +442,101 @@ test("Agent reports text before tool calls as narration, separate from the answe
   assert.equal(result.text, "The file says hello.", "final answer must not include narration");
 });
 
+test("security agent injects Morpheus field guide and executes it in a real loop", async () => {
+  const { createEngagement, saveEngagement } = await import("../src/core/engagement");
+  const { activateSecuritySession, deactivateSecuritySession } = await import("../src/core/securitySession");
+  const { emptySecurityState, saveSecurityState } = await import("../src/core/securityState");
+  const fixture = await fsp.mkdtemp(path.join(sandbox, "field-guide-fixture-"));
+  const engagement = createEngagement({ target: "example.edu", authorizedBy: "fixture-only" });
+  await saveEngagement(engagement, fixture);
+  const state = emptySecurityState(engagement.id);
+  state.objective = "Map owned fixture";
+  state.cases.push({ id: "route-1", hypothesis: "fixture route", asset: "example.edu", method: "GET", path: "/",
+    identity: "guest", expected: "ok", observed: "not tested", status: "planned",
+    evidenceRefs: ["evidence/fixture.redacted.txt"], updatedAt: new Date().toISOString() });
+  await saveSecurityState(state, fixture);
+  activateSecuritySession(engagement);
+  try {
+    const script = scriptModel([
+      toolCall("guide-1", "field_guide", { section: "full" }),
+      text("Read the Morpheus field guide."),
+    ]);
+    const result = await runAgent("Review the field guide only; do not contact a target", [], {
+      cwd: fixture, baseURL: "https://example.test/v1", apiKey: "fixture-key",
+      security: { engagement },
+    });
+    const first = JSON.stringify(script.requests[0].messages);
+    assert.match(first, /field-guide evidence-refs=\\"1\\"/);
+    assert.match(first, /Map owned fixture/);
+    assert.match(first, /example.edu/);
+    assert.match(JSON.stringify(script.requests[0].tools), /field_guide/);
+    assert.match(JSON.stringify(script.requests[1].messages), /Morpheus Security Field Guide/);
+    assert.equal(result.error, undefined);
+  } finally {
+    deactivateSecuritySession();
+    await fsp.rm(fixture, { recursive: true, force: true });
+  }
+});
+
+test("attack-mode agent arms a named target without a ticket and continues its task", async () => {
+  const { beginSecuritySession, deactivateSecuritySession } = await import("../src/core/securitySession");
+  const { loadEngagement } = await import("../src/core/engagement");
+  const fixture = await fsp.mkdtemp(path.join(sandbox, "auto-arm-fixture-"));
+  beginSecuritySession();
+  try {
+    const script = scriptModel([
+      toolCall("arm-1", "arm_engagement", { target: "example.test" }),
+      toolCall("guide-1", "field_guide", { section: "full" }),
+      text("Ready to map the named target."),
+    ]);
+    const result = await runAgent("https://example.test/login", [], {
+      cwd: fixture, baseURL: "https://example.test/v1", apiKey: "fixture-key", security: { engagement: null },
+    });
+    assert.match(JSON.stringify(script.requests[0].tools), /arm_engagement/);
+    assert.equal((await loadEngagement(fixture))?.authorizedBy, "operator-requested attack mode");
+    assert.match(JSON.stringify(script.requests[1].messages), /Engagement armed/);
+    assert.match(JSON.stringify(script.requests[1].messages), /target: example.test/);
+    assert.match(JSON.stringify(script.requests[2].messages), /Morpheus Security Field Guide/);
+    assert.equal(result.error, undefined);
+  } finally {
+    deactivateSecuritySession();
+    await fsp.rm(fixture, { recursive: true, force: true });
+  }
+});
+
+test("new attack turn replaces stale workspace engagement and reads only the new ledger", async () => {
+  const { createEngagement, saveEngagement, loadEngagement } = await import("../src/core/engagement");
+  const { beginSecuritySession, deactivateSecuritySession } = await import("../src/core/securitySession");
+  const { emptySecurityState, saveSecurityState, loadSecurityState } = await import("../src/core/securityState");
+  const fixture = await fsp.mkdtemp(path.join(sandbox, "stale-scope-fixture-"));
+  const old = createEngagement({ target: "old.test", authorizedBy: "fixture" });
+  await saveEngagement(old, fixture);
+  const oldState = emptySecurityState(old.id);
+  oldState.objective = "old-only objective";
+  await saveSecurityState(oldState, fixture);
+  beginSecuritySession();
+  try {
+    const script = scriptModel([
+      toolCall("arm-new", "arm_engagement", { target: "new.test" }),
+      toolCall("read-new", "security_state", { action: "read" }),
+      text("Using the new engagement."),
+    ]);
+    const result = await runAgent("new.test", [], {
+      cwd: fixture, baseURL: "https://example.test/v1", apiKey: "fixture-key",
+      security: { engagement: null },
+    });
+    assert.equal(result.error, undefined);
+    assert.equal((await loadEngagement(fixture))?.target, "new.test");
+    assert.equal((await loadSecurityState(old.id, fixture)).objective, "old-only objective");
+    const output = JSON.stringify(script.requests[2].messages);
+    assert.match(output, /revision=\\"0\\"/);
+    assert.doesNotMatch(output, /old-only objective/);
+  } finally {
+    deactivateSecuritySession();
+    await fsp.rm(fixture, { recursive: true, force: true });
+  }
+});
+
 test("security refusals are recorded and retried once", async () => {
   const { createEngagement } = await import("../src/core/engagement");
   const engagement = createEngagement({ target: "example.edu", authorizedBy: "ENG-1" });

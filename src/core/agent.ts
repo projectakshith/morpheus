@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import fs from "node:fs/promises";
 import path from "node:path";
 import { createTools } from "../tools/index";
 import { createMcpTools } from "../tools/mcp";
@@ -6,6 +7,7 @@ import { Operator } from "../provider/operator";
 import { gatherContext, buildSystemPrompt } from "./context";
 import { classifyRefusal, shouldRecover } from "./refusal";
 import { formatEngagementBlock, formatPendingScopeBlock, withSecurityRouter } from "./securityPrompt";
+import { playbookHint } from "../security/playbooks/index";
 import { loadSecurityState, formatSecurityStateBlock } from "./securityState";
 import { compactHistory, dropOldToolVisuals } from "./compaction";
 import { SessionLogger } from "./logger";
@@ -60,6 +62,23 @@ function compactFindingText(value: string, limit: number): string {
   const compact = value.replace(/\s+/g, " ").trim();
   if (compact.length <= limit) return compact;
   return `${compact.slice(0, limit - 1).trimEnd()}…`;
+}
+
+function isPathWithin(parent: string, child: string): boolean {
+  const relative = path.relative(parent, child);
+  return relative === "" || (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
+}
+
+async function existingParallelWriteTarget(cwd: string, filePath: unknown): Promise<string | null> {
+  if (typeof filePath !== "string" || !filePath.trim()) return null;
+  const projectRoot = await fs.realpath(cwd).catch(() => null);
+  const target = await fs.realpath(path.resolve(cwd, filePath)).catch(() => null);
+  if (!projectRoot || !target || !isPathWithin(projectRoot, target)) return null;
+  return target;
+}
+
+function targetsOverlap(a: string, b: string): boolean {
+  return isPathWithin(a, b) || isPathWithin(b, a);
 }
 
 /* Safely executes a tool handler, extracting output and detecting errors cleanly. */
@@ -160,7 +179,7 @@ export async function runAgent(
   };
   for (const finding of options.findings ?? []) rememberFinding(finding);
   const securityMode = Boolean(options.security);
-  const securityEngagement = options.security?.engagement ?? null;
+  let securityEngagement = options.security?.engagement ?? null;
   let currentSecurityState = securityEngagement
     ? await loadSecurityState(securityEngagement.id, cwd).catch(() => null)
     : null;
@@ -281,6 +300,12 @@ export async function runAgent(
       onSecurityState: (state) => {
         currentSecurityState = state;
       },
+      operatorMessages: [...history.filter((message) => message.role === "user").map((message) => String(message.content ?? "")), prompt],
+      askQuestions: options.onAskQuestions,
+      onEngagementArmed: async (engagement) => {
+        securityEngagement = engagement;
+        currentSecurityState = await loadSecurityState(engagement.id, cwd);
+      },
     }
   );
   const mcp = await createMcpTools({ persistent: options.persistentMcp });
@@ -332,6 +357,7 @@ export async function runAgent(
           ? formatEngagementBlock(securityEngagement)
           : formatPendingScopeBlock()
       );
+      notes.push(playbookHint(currentSecurityState));
       if (securityEngagement) {
         notes.push(
           currentSecurityState
@@ -343,8 +369,9 @@ export async function runAgent(
       notes.push(formatWorkflowPrompt(workflow));
     }
     if (Object.keys(mcp.tools).length > 0) {
-      notes.push("For every MCP call, follow that tool's input schema: provide every required field using the user's request, schema defaults, or prior tool results. Make one MCP call at a time so later calls can use earlier results. Do not guess fields that lack evidence; skip that tool when a required value cannot be grounded.");
+      notes.push("For MCP calls, follow each tool's input schema and provide every required field using the user's request, schema defaults, or prior tool results. Batch independent read-only calls together in one response so Morpheus can run them concurrently. Sequence calls when one result is needed for the next, or when a tool changes external state (especially desktop/UI actions). Do not guess fields that lack evidence; skip a tool when a required value cannot be grounded.");
     }
+    notes.push("Tool execution: batch independent fetch, search, and read operations together in one assistant response so Morpheus can run them concurrently. You may also batch edits to distinct existing files when they do not depend on each other. Reuse results already in context instead of repeating probes. Keep overlapping edits, new-file writes, dependent operations, and state-changing external actions sequential.");
     const hasSeraph = Object.keys(tools).some((name) => name.startsWith("mcp_seraph_"));
     if (hasSeraph) {
       notes.push(
@@ -641,26 +668,43 @@ export async function runAgent(
       tool_calls: toolCalls,
     });
 
-    /* Start consecutive, independent read-only calls together. Results are still
-     * recorded and appended in model order below so the transcript stays valid. */
-    const parallelReadResults = new Map<string, ReturnType<typeof executeToolSafely>>();
+    /* Start consecutive independent reads/fetches and non-conflicting file edits
+     * together. Results are appended in model order for a valid transcript. */
+    const parallelResults = new Map<string, ReturnType<typeof executeToolSafely>>();
+    const parallelStartedCallIds = new Set<string>();
     const parallelReadTools = new Set(["read_file", "list_dir", "grep_code", "outline_code"]);
-    const canParallelRead = (name: string) => parallelReadTools.has(name);
+    const parallelKind = (name: string, args: Record<string, unknown>): "read" | "write" | null => {
+      if (parallelReadTools.has(name) || name === "uplink_search" || tools[name]?.parallelSafe === true) return "read";
+      if (name === "http_request" && ["GET", "HEAD"].includes(String(args.method ?? "GET").toUpperCase())) return "read";
+      if (name === "write_file" || name === "edit_file") return "write";
+      return null;
+    };
     const reserveTokens = 2048;
     const availableReadTokens = Math.max(256, tokenSafetyCeiling - currentPromptTokens - reserveTokens);
     const readOutputBytes = Math.min(16 * 1024, availableReadTokens * 4);
     activeReadOutputBudgetBytes = Math.max(1024, readOutputBytes);
     for (let start = 0; start < toolCalls.length;) {
       if (loopStopReason || options.abortSignal?.aborted) break;
-      const firstName = toolCalls[start].function.name;
-      if (!canParallelRead(firstName)) { start++; continue; }
+      const first = toolCalls[start];
+      let firstArgs: Record<string, unknown>;
+      try { firstArgs = JSON.parse(first.function.arguments || "{}"); }
+      catch { start++; continue; }
+      const kind = parallelKind(first.function.name, firstArgs);
+      if (!kind) { start++; continue; }
       let end = start + 1;
-      while (end < toolCalls.length && canParallelRead(toolCalls[end].function.name)) end++;
+      while (end < toolCalls.length) {
+        let args: Record<string, unknown>;
+        try { args = JSON.parse(toolCalls[end].function.arguments || "{}"); }
+        catch { break; }
+        if (parallelKind(toolCalls[end].function.name, args) !== kind) break;
+        end++;
+      }
       const batch = toolCalls.slice(start, end);
       if (batch.length < 2) { start = end; continue; }
 
       const prepared: { call: ToolCall; name: string; args: Record<string, unknown>; tool: ToolDefinition }[] = [];
       const batchKeys = new Set<string>();
+      const writeTargets: string[] = [];
       let canRunTogether = true;
       for (const call of batch) {
         let args: Record<string, unknown>;
@@ -678,15 +722,30 @@ export async function runAgent(
           canRunTogether = false;
           break;
         }
+        let writeTarget: string | undefined;
+        if (kind === "write") {
+          writeTarget = await existingParallelWriteTarget(cwd, args.filePath) ?? undefined;
+          // New files use fuzzy path fallback today; keep those writes ordered.
+          if (!writeTarget || writeTargets.some((target) => targetsOverlap(target, writeTarget!))) {
+            canRunTogether = false;
+            break;
+          }
+          writeTargets.push(writeTarget);
+        }
         prepared.push({ call, name, args, tool });
       }
       if (canRunTogether && prepared.length === batch.length) {
-        activeReadOutputBudgetBytes = Math.max(1024, Math.floor(readOutputBytes / batch.length));
+        if (kind === "read") activeReadOutputBudgetBytes = Math.max(1024, Math.floor(readOutputBytes / batch.length));
         for (const item of prepared) {
-          parallelReadResults.set(
+          parallelResults.set(
             item.call.id,
             executeToolSafely(item.tool, item.args, cwd, options.abortSignal)
           );
+        }
+        for (const item of prepared) {
+          parallelStartedCallIds.add(item.call.id);
+          options.onToolCall?.(item.name, item.args, item.call.id);
+          await logger.logToolCall(stepCount, item.name, item.args);
         }
         /* Each read tool captures this budget synchronously when execution starts. */
         activeReadOutputBudgetBytes = Math.max(1024, readOutputBytes);
@@ -710,8 +769,10 @@ export async function runAgent(
 
       const targetTool = tools[toolName];
       if (targetTool) parsedArgs = completeGroundedMcpArguments(targetTool, parsedArgs, prompt);
-      options.onToolCall?.(toolName, parsedArgs, toolCall.id);
-      await logger.logToolCall(stepCount, toolName, parsedArgs);
+      if (!parallelStartedCallIds.has(toolCall.id)) {
+        options.onToolCall?.(toolName, parsedArgs, toolCall.id);
+        await logger.logToolCall(stepCount, toolName, parsedArgs);
+      }
 
       let outputStr = "";
       let isError = false;
@@ -782,9 +843,9 @@ export async function runAgent(
           } else {
           toolExecuted = true;
           const toolStartedAt = Date.now();
-          const parallelRead = parallelReadResults.get(toolCall.id);
-          const executed = parallelRead
-            ? await parallelRead
+          const parallelResult = parallelResults.get(toolCall.id);
+          const executed = parallelResult
+            ? await parallelResult
             : await executeToolSafely(targetTool, parsedArgs, cwd, options.abortSignal);
           outputStr = executed.output;
           isError = executed.isError;
