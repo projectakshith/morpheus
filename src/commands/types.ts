@@ -26,13 +26,22 @@ export interface CommandContext {
   usage?: TokenUsage;
   loadSessionById?: (id: string) => Promise<boolean>;
   resetSession?: () => void;
-  openModal?: (modal: "model" | "session" | "settings" | "diff" | "neo" | "usage" | "programs") => void;
+  openModal?: (modal: "model" | "session" | "settings" | "diff" | "neo" | "usage" | "programs" | "diagram") => void;
   closeModal?: () => void;
   abort?: () => void;
   getQueue?: () => string[];
   clearQueue?: () => void;
   isAgentRunning?: boolean;
   steer?: (instruction: string) => boolean;
+  autopilot?: {
+    enabled: boolean;
+    closedLidReady: boolean;
+    setEnabled(enabled: boolean): Promise<void>;
+    setup(): Promise<string>;
+    uninstall(): Promise<string>;
+    powerStatus(): Promise<string>;
+    startGoal(goal: string): void;
+  };
 }
 
 export interface CommandHandler {

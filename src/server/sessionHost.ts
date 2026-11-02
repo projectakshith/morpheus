@@ -1,5 +1,5 @@
 import type { runAgent as RunAgent } from "../core/agent";
-import type { ChatMessage, PermissionMode, SubagentRole, ToolResult } from "../core/types";
+import type { AgentOptions, AgentRunResult, ChatMessage, PermissionMode, SubagentRole, ToolResult } from "../core/types";
 import type { Thread } from "../core/thread";
 import type { SessionData } from "../core/session";
 import { generateSessionId } from "../core/session";
@@ -18,6 +18,8 @@ import { savePreferredModel } from "../core/userSettings";
 import { loadEngagement } from "../core/engagement";
 import { deactivateSecuritySession, getSecuritySession } from "../core/securitySession";
 import { validateAnswers, type QuestionSpec } from "../core/questions";
+import { acquireClosedLid, setupClosedLid, uninstallClosedLid, closedLidStatus, type PowerLease } from "../autopilot/closedLid";
+import { executeAutopilot, DEFAULT_AUTOPILOT_POLICY } from "../autopilot/runner";
 
 const REPLAY_BUFFER_SIZE = 20_000;
 
@@ -37,6 +39,11 @@ export interface SessionHostDeps {
     open(id: string): Promise<SessionHost | null>;
   };
   onUnobservedEvent?: (event: MorpheusEvent, snapshot: SessionSnapshot) => void;
+  autopilotPower?: {
+    acquire(onLost: (reason: string) => void): Promise<PowerLease>;
+    setup(): Promise<string>;
+    status(): Promise<string>;
+  };
 }
 
 export type CommandUi = Partial<Pick<CommandContext, "openModal" | "closeModal" | "setIsModelSelectorOpen" | "setPromptHistory">>;
@@ -66,6 +73,11 @@ export class SessionHost {
   private questionWaiters = new Map<string, { questions: QuestionSpec[]; resolve: (answers: Record<string, string>) => void; reject: (reason: Error) => void }>();
   private persistQueue: Promise<void> = Promise.resolve();
   private steeringQueue: string[] = [];
+  private powerLease: PowerLease | null = null;
+  private powerRelease: Promise<void> = Promise.resolve();
+  private autopilotChanging = false;
+  private powerGeneration = 0;
+  private autopilotDeadline?: ReturnType<typeof setTimeout>;
 
   constructor(
     private deps: SessionHostDeps,
@@ -157,6 +169,50 @@ export class SessionHost {
     if (this.running) {
       this.emit({ type: "status", status: "aborted", queued: 0 });
     }
+    void this.disableAutopilot().catch(() => {});
+  }
+
+  async setAutopilot(enabled: boolean): Promise<void> {
+    if (!enabled) { this.abort(); await this.powerRelease; return; }
+    if (this.state.autopilot && this.powerLease) return;
+    if (this.autopilotChanging) throw new Error("Autopilot is already being configured");
+    if (this.running) throw new Error("Stop the current task before enabling autopilot");
+    this.autopilotChanging = true;
+    const generation = ++this.powerGeneration;
+    try {
+      await this.powerRelease;
+      const acquire = this.deps.autopilotPower?.acquire ?? acquireClosedLid;
+      const lease = await acquire((reason) => {
+        this.abort();
+        this.writeThreads((threads) => [...threads, {
+          id: uid("power"), index: threads.length + 1, prompt: "Autopilot power protection lost",
+          response: `Autopilot stopped: ${reason}`, status: "error", isExpanded: false, steps: [], stepCount: 0, startTime: Date.now(),
+        }]);
+      });
+      if (this.disposed || generation !== this.powerGeneration) { await lease.release(); throw new Error("Autopilot activation was cancelled"); }
+      this.powerLease = lease;
+      this.emit({ type: "session.updated", autopilot: true, closedLidReady: true });
+      this.autopilotDeadline = setTimeout(() => this.abort(), 8 * 3_600_000);
+      this.autopilotDeadline.unref();
+    } finally { this.autopilotChanging = false; }
+  }
+
+  private disableAutopilot(): Promise<void> {
+    this.powerGeneration++;
+    if (this.autopilotDeadline) clearTimeout(this.autopilotDeadline);
+    this.autopilotDeadline = undefined;
+    if (this.state.autopilot || this.state.closedLidReady) this.emit({ type: "session.updated", autopilot: false, closedLidReady: false });
+    const lease = this.powerLease;
+    this.powerLease = null;
+    if (lease) this.powerRelease = lease.release().catch((error) => {
+      // The native watchdog restores sleep after the 45-second lease expires.
+      this.writeThreads((threads) => [...threads, {
+        id: uid("power"), index: threads.length + 1, prompt: "Autopilot sleep restoration",
+        response: `Power helper did not acknowledge release. Its watchdog restores the previous setting when the lease expires (within 45 seconds). ${String(error)}`,
+        status: "error", isExpanded: false, steps: [], stepCount: 0, startTime: Date.now(),
+      }]);
+    });
+    return this.powerRelease;
   }
 
   steer(instruction: string): boolean {
@@ -230,6 +286,15 @@ export class SessionHost {
       clearQueue: () => target.clearQueue(),
       isAgentRunning: this.running,
       steer: (instruction: string) => target.steer(instruction),
+      autopilot: {
+        enabled: Boolean(this.state.autopilot),
+        closedLidReady: Boolean(this.state.closedLidReady),
+        setEnabled: (enabled) => target.setAutopilot(enabled),
+        setup: this.deps.autopilotPower?.setup ?? setupClosedLid,
+        uninstall: uninstallClosedLid,
+        powerStatus: this.deps.autopilotPower?.status ?? closedLidStatus,
+        startGoal: (goal) => { target.startTurn(goal); },
+      },
       ...ui,
     };
     const handled = await commandRegistry.dispatch(text, ctx);
@@ -256,6 +321,7 @@ export class SessionHost {
   async shutdown(): Promise<void> {
     this.abort();
     while (this.running) await new Promise((r) => setTimeout(r, 20));
+    await this.disableAutopilot();
     await this.persist();
   }
 
@@ -334,6 +400,7 @@ export class SessionHost {
       this.emit({ type: "turn.finished", threadId, outcome: "error", response: authProblem });
       this.abortController = null;
       this.running = false;
+      await this.disableAutopilot();
       await this.persist();
       this.drainQueue("idle");
       return;
@@ -382,7 +449,7 @@ export class SessionHost {
     // A bare /attack is pending scope, not permission to inherit the workspace's old target.
     const securityScope = savedScope?.id === securitySession.engagementId ? savedScope : null;
     try {
-      const result = await this.deps.runAgent(prompt, this.history, {
+      const agentOptions: AgentOptions = {
         cwd: this.state.cwd,
         model,
         promptCacheKey: this.promptCacheKey,
@@ -447,7 +514,30 @@ export class SessionHost {
         onToolResult: (name, res, callId) => finishTool(name, res, callId),
         onPermissionResult: (name, res, callId) => finishTool(name, res, callId, true),
         onRefusal: (refusal) => this.emit({ type: "refusal", threadId, refusal }),
-      });
+      };
+      let result: AgentRunResult;
+      if (this.state.autopilot) {
+        const progress = await executeAutopilot(prompt, agentOptions, {
+          ...DEFAULT_AUTOPILOT_POLICY,
+          maxSteps: this.state.maxSteps ?? this.deps.maxSteps ?? DEFAULT_AUTOPILOT_POLICY.maxSteps,
+        }, {
+          runAgent: this.deps.runAgent,
+          history: this.history,
+          checkpoint: async (checkpoint) => {
+            this.history = checkpoint.history;
+            await this.persist();
+          },
+        });
+        result = {
+          text: progress.response, messages: progress.history,
+          steps: this.state.threads.find((thread) => thread.id === threadId)?.stepCount ?? 0,
+          usage: progress.usage ?? { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+          aborted: progress.status === "stopped",
+          findings: progress.findings,
+          error: ["completed", "stopped"].includes(progress.status) ? undefined : `Autopilot ${progress.status}: ${progress.reason ?? "See saved progress"}`,
+          stopReason: progress.status === "completed" ? "completed" : progress.status === "stopped" ? "aborted" : "error",
+        };
+      } else result = await this.deps.runAgent(prompt, this.history, agentOptions);
 
       endThinking();
       this.history = result.messages;
@@ -489,6 +579,8 @@ export class SessionHost {
     }
 
     this.refreshWorkspace();
+    // Autopilot covers the current goal and queued work, then restores normal sleep.
+    if (this.queue.length === 0) await this.disableAutopilot();
     await this.persist();
     this.drainQueue(outcome === "completed" || outcome === "refused" ? "idle" : outcome);
   }

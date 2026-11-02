@@ -17,6 +17,8 @@ export function applyEvent(state: SessionSnapshot, event: MorpheusEvent): Sessio
       if (event.title !== undefined) next.title = event.title;
       if (event.model !== undefined) next.model = event.model;
       if (event.maxSteps !== undefined) next.maxSteps = event.maxSteps ?? undefined;
+      if (event.autopilot !== undefined) next.autopilot = event.autopilot;
+      if (event.closedLidReady !== undefined) next.closedLidReady = event.closedLidReady;
       return next;
 
     case "session.switched":

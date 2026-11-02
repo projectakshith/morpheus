@@ -15,10 +15,12 @@ import { morpheusCommand } from "./morpheus";
 import { neoCommand } from "./neo";
 import { usageCommand } from "./usage";
 import { cuaCommand } from "./cua";
-import { attackCommand, normalCommand } from "./attack";
+import { attackCommand, normalCommand, offenseSpecCommand } from "./attack";
 import { programsCommand } from "./programs";
 import { rewindCommand } from "./rewind";
 import { steerCommand } from "./steer";
+import { autopilotCommand } from "./autopilot";
+import { awakeCommand } from "./awake";
 
 export class CommandRegistry {
   private handlers: CommandHandler[] = [];
@@ -42,9 +44,12 @@ export class CommandRegistry {
     this.register(cuaCommand);
     this.register(attackCommand);
     this.register(normalCommand);
+    this.register(offenseSpecCommand);
     this.register(programsCommand);
     this.register(rewindCommand);
     this.register(steerCommand);
+    this.register(autopilotCommand);
+    this.register(awakeCommand);
   }
 
   public register(handler: CommandHandler): void {

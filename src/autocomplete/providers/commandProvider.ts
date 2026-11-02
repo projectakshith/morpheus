@@ -4,6 +4,7 @@
 
 import type { SuggestionItem, AutocompleteContext } from "../types";
 import { similarity } from "../../utils/levenshtein";
+import { AWAKE_PRESETS } from "../../commands/awake";
 
 interface CommandDef {
   name: string;
@@ -23,6 +24,7 @@ const BUILTIN_COMMANDS: CommandDef[] = [
   { name: "/style", description: "Set representation style: off, ste80, or hybrid", hasArgs: true },
   { name: "/session", description: "Show current session or start /session new", hasArgs: true },
   { name: "/sessions", description: "Browse and resume past sessions" },
+  { name: "/resume", description: "Browse and resume past sessions", hasArgs: true },
   { name: "/login", description: "Authenticate provider (antigravity, openrouter, opencode)", hasArgs: true },
   { name: "/auth", description: "Check authentication status of providers" },
   { name: "/neo", description: "Open Neo proxy router inspector and status window", aliases: ["/neo-status", "/status"] },
@@ -33,7 +35,10 @@ const BUILTIN_COMMANDS: CommandDef[] = [
   { name: "/rewind", description: "Rewind conversation history by N turns", aliases: ["/undo"], hasArgs: true },
   { name: "/steer", description: "Provide mid-turn steering guidance to the active agent run", aliases: ["/intervene", "/guide"], hasArgs: true },
   { name: "/cua", description: "Configure and check Cua Driver computer use", hasArgs: true },
+  { name: "/autopilot", description: "Run unattended with the lid closed", hasArgs: true },
+  { name: "/awake", description: "Keep the Mac awake for 2 hours, a custom duration, or forever", hasArgs: true },
   { name: "/attack", description: "Declare an authorized engagement and switch to attack view", hasArgs: true },
+  { name: "/offensespec", description: "Load offense specification or domain playbooks", aliases: ["/spec", "/playbook"], hasArgs: true },
   { name: "/normal", description: "Leave attack view and return to coding mode" },
   { name: "/exit", description: "Exit Morpheus CLI", aliases: ["/quit"] },
 ];
@@ -60,6 +65,27 @@ export function getCommandSuggestions(ctx: AutocompleteContext): SuggestionItem[
 
   if (!beforeCursor.startsWith("/")) {
     return [];
+  }
+
+  if (beforeCursor.startsWith("/autopilot ")) {
+    const query = beforeCursor.slice("/autopilot ".length).toLowerCase().trim();
+    return [
+      { name: "setup", desc: "One-time closed-lid helper setup (macOS administrator approval)" },
+      { name: "on", desc: "Enable full autopilot and verified closed-lid protection" },
+      { name: "off", desc: "Stop autopilot and restore normal sleep" },
+      { name: "status", desc: "Inspect autopilot and macOS power protection" },
+    ].filter((action) => action.name.includes(query)).map((action) => ({
+      id: `subcommand-autopilot-${action.name}`, label: `/autopilot ${action.name}`, detail: action.desc,
+      insertText: `/autopilot ${action.name}`, category: "subcommand" as const, replaceRange: { start: 0, end: input.length },
+    }));
+  }
+
+  if (beforeCursor.startsWith("/awake ")) {
+    const query = beforeCursor.slice("/awake ".length).toLowerCase().trim();
+    return AWAKE_PRESETS.filter((preset) => preset.name.includes(query)).map((preset) => ({
+      id: `subcommand-awake-${preset.name}`, label: `/awake ${preset.name}`, detail: preset.description,
+      insertText: `/awake ${preset.name}`, category: "subcommand" as const, replaceRange: { start: 0, end: input.length },
+    }));
   }
 
   /* 1. Subargument completion for /model <arg> */
@@ -135,6 +161,48 @@ export function getCommandSuggestions(ctx: AutocompleteContext): SuggestionItem[
         label: `/style ${style.name}`,
         detail: style.desc,
         insertText: `/style ${style.name}`,
+        category: "subcommand" as const,
+        replaceRange: { start: 0, end: input.length },
+      }));
+  }
+
+  /* 5. Subargument completion for /offensespec, /spec, /playbook <target> */
+  const specMatch = beforeCursor.match(/^\/(?:offensespec|spec|playbook)\s+(.*)$/i);
+  if (specMatch) {
+    const query = specMatch[1].toLowerCase().trim();
+    const targets = [
+      { name: "full", desc: "Complete master security field guide & doctrine" },
+      { name: "doors", desc: "Attack surface catalog: auth bypass, tokens, BOLA, injection" },
+      { name: "behavior", desc: "Operational mindset, reluctance protocol, two hard gates" },
+      { name: "contract", desc: "Scope boundary laws, host data immunity, limits" },
+      { name: "doctrine", desc: "6-phase campaign loop: Map -> Hypothesize -> Probe -> Control" },
+      { name: "evidence", desc: "Finding lifecycles (candidate -> confirmed), negative controls" },
+      { name: "exfil", desc: "Data extraction procedures across SQL, NoSQL, Cache, IMDS" },
+      { name: "secrets", desc: "Real-time verbatim disclosure, 0600 operator loot vault" },
+      { name: "backdoor", desc: "Undocumented access paths, quiet profiling, preservation" },
+      { name: "status", desc: "Phase checkpoints, coverage denominators, blocker reports" },
+      { name: "web/map", desc: "Layer 1: Surface discovery, TLS SANs, CDN headers, routes" },
+      { name: "web/express", desc: "Layer 2: Node.js/Express prototype pollution, Mongoose injection" },
+      { name: "web/django-flask", desc: "Layer 2: Python Jinja2 SSTI, pickle/yaml, SECRET_KEY forgery" },
+      { name: "web/spring", desc: "Layer 2: Java Spring unauth actuators, SpEL injection, Jackson" },
+      { name: "auth/jwt", desc: "Layer 3: JWT alg none, RS->HS confusion, kid traversal, jku/x5u" },
+      { name: "auth/oauth-sso", desc: "Layer 3: OAuth redirect_uri, PKCE downgrade, SAML XSW" },
+      { name: "vulns/sqli", desc: "Layer 3: UNION, boolean-blind, time-blind injection with controls" },
+      { name: "vulns/ssrf", desc: "Layer 3: Cloud IMDS harvesting, loopback encodings, DNS rebinding" },
+      { name: "vulns/idor", desc: "Layer 3: BOLA/BFLA cross-tenant substitution with baseline controls" },
+      { name: "network/surface", desc: "Network: Port sweeps, banner grabbing, daemon discovery" },
+      { name: "system/privesc", desc: "System: SUID/SGID binaries, GTFOBins, sudo rules, cron scripts" },
+      { name: "cloud/infra", desc: "Cloud: AWS IMDSv1/v2, GCP metadata, S3 bucket ACLs, K8s tokens" },
+    ];
+
+    const baseCmd = beforeCursor.split(/\s+/)[0];
+    return targets
+      .filter((t) => !query || t.name.toLowerCase().includes(query) || t.desc.toLowerCase().includes(query))
+      .map((t) => ({
+        id: `subcommand-spec-${t.name}`,
+        label: `${baseCmd} ${t.name}`,
+        detail: t.desc,
+        insertText: `${baseCmd} ${t.name}`,
         category: "subcommand" as const,
         replaceRange: { start: 0, end: input.length },
       }));

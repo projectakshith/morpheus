@@ -29,6 +29,8 @@ export class HelpCommand implements CommandHandler {
 • \`/new\` - start a fresh conversation session
 • \`/help\` - show this overview
 • \`/cua setup|status|enable|disable\` - configure and check Cua Driver computer use
+• \`/autopilot setup|on|off|status\` - work unattended with the MacBook lid closed
+• \`/awake [30m|1h|2h|4h|8h|forever|status|off]\` - keep the Mac awake independently; default is 2 hours
 
 type any instruction or question to run an agentic task.`;
 

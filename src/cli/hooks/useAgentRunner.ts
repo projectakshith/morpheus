@@ -28,7 +28,7 @@ export interface AgentRunnerOptions {
   isRightUserScrolledRef: MutableRefObject<boolean>;
   setRightScrollTop: React.Dispatch<React.SetStateAction<number>>;
   setPromptHistory: React.Dispatch<React.SetStateAction<string[]>>;
-  openModal?: (modal: "model" | "session" | "settings" | "diff" | "neo" | "usage" | "programs") => void;
+  openModal?: (modal: "model" | "session" | "settings" | "diff" | "neo" | "usage" | "programs" | "diagram") => void;
   closeModal?: () => void;
 }
 
@@ -97,6 +97,10 @@ export function useAgentRunner({
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [pendingPermissions, setPendingPermissions] = useState<Array<{ sessionId: string; requestId: string; tool: string; args: Record<string, unknown>; reason: string }>>([]);
   const [pendingQuestions, setPendingQuestions] = useState<Array<{ sessionId: string; requestId: string; questions: QuestionSpec[] }>>([]);
+
+  useEffect(() => () => {
+    for (const session of hostsRef.current.values()) session.dispose();
+  }, []);
 
   useEffect(() => {
     if (!resumeSessionId) return;
@@ -198,6 +202,8 @@ export function useAgentRunner({
   const pendingPermission = pendingPermissions[0] ?? null;
 
   return {
+    autopilot: Boolean(snapshot.autopilot),
+    closedLidReady: Boolean(snapshot.closedLidReady),
     status: snapshot.status,
     stepCount: current?.stepCount ?? 0,
     elapsedSeconds,
