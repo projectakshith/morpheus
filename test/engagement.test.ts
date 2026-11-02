@@ -53,6 +53,24 @@ test("scope denies unlisted methods and expired engagements", () => {
   assert.equal(checkTarget(engagement, "example.edu", "GET", later).allowed, false);
 });
 
+test("validation rejects expired, inverted, over-rate, and out-of-scope host records", () => {
+  const base = {
+    id: "engagement-1",
+    target: "example.edu",
+    authorizedBy: "ENG-1",
+    allowedHosts: ["example.edu"],
+    allowedMethods: ["GET"],
+    maxRequestsPerSecond: 5,
+    allowPrivateTargets: false,
+    createdAt: NOW.toISOString(),
+    expiresAt: "2026-01-02T00:00:00.000Z",
+  };
+  assert.equal(validateEngagement({ ...base, expiresAt: NOW.toISOString() }), null);
+  assert.equal(validateEngagement({ ...base, expiresAt: "2025-12-31T00:00:00.000Z" }), null);
+  assert.equal(validateEngagement({ ...base, maxRequestsPerSecond: 51 }), null);
+  assert.equal(validateEngagement({ ...base, allowedHosts: ["example.edu", "evil.com"] }), null);
+});
+
 test("invalid records are rejected", () => {
   assert.equal(validateEngagement(null), null);
   assert.equal(validateEngagement({ target: "example.edu" }), null);

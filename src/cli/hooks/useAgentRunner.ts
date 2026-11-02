@@ -7,6 +7,7 @@ import { generateSessionTitle } from "../../core/sessionTitle";
 import { loadSession, loadLatestSession, saveSession } from "../../core/session";
 import { Operator } from "../../provider/operator";
 import { SessionHost, type SessionHostDeps } from "../../server/sessionHost";
+import { deactivateSecuritySession } from "../../core/securitySession";
 import type { QuestionSpec } from "../../core/questions";
 import type { MorpheusEvent, SessionSnapshot } from "../../protocol/types";
 
@@ -187,7 +188,10 @@ export function useAgentRunner({
 
   const resetSession = useCallback(() => {
     const next = deps.sessions?.create(host);
-    if (next) setHost(next);
+    if (next) {
+      deactivateSecuritySession();
+      setHost(next);
+    }
   }, [deps, host]);
 
   const setThreads = useCallback((action: Thread[] | ((prev: Thread[]) => Thread[])) => host.writeThreads(action), [host]);

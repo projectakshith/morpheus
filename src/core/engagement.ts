@@ -127,8 +127,10 @@ export function validateEngagement(value: unknown): Engagement | null {
   const expiresAt = parseDate(record.expiresAt);
   const maxRequestsPerSecond = Number(record.maxRequestsPerSecond);
   if (!target || !authorizedBy || allowedHosts.length === 0 || allowedMethods.length === 0) return null;
-  if (!createdAt || !expiresAt) return null;
+  if (!createdAt || !expiresAt || new Date(expiresAt).getTime() <= new Date(createdAt).getTime()) return null;
   if (!Number.isFinite(maxRequestsPerSecond) || maxRequestsPerSecond < 1) return null;
+  if (maxRequestsPerSecond > MAX_REQUESTS_PER_SECOND) return null;
+  if (allowedHosts.some((host) => host !== target && !isHostWithinScope(host, target))) return null;
   return {
     id: typeof record.id === "string" && record.id ? record.id : randomUUID(),
     target,
@@ -165,6 +167,10 @@ export async function saveEngagement(
   return filePath;
 }
 
+function isHostWithinScope(host: string, allowed: string): boolean {
+  return host === allowed || (!net.isIP(host) && !net.isIP(allowed) && host.endsWith(`.${allowed}`));
+}
+
 export function checkTarget(
   engagement: Engagement,
   target: string,
@@ -176,9 +182,7 @@ export function checkTarget(
   }
   const host = normalizeHost(target);
   if (!host) return { allowed: false, reason: "Target is not a valid host or URL." };
-  const inScope = engagement.allowedHosts.some(
-    (allowed) => host === allowed || (!net.isIP(host) && !net.isIP(allowed) && host.endsWith(`.${allowed}`))
-  );
+  const inScope = engagement.allowedHosts.some((allowed) => isHostWithinScope(host, allowed));
   if (!inScope) return { allowed: false, reason: `Host ${host} is not in scope.` };
   const normalizedMethod = String(method || "").trim().toUpperCase();
   if (!engagement.allowedMethods.includes(normalizedMethod as EngagementMethod)) {

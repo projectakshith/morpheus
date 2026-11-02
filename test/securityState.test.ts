@@ -66,7 +66,7 @@ test("security state saves with owner-only permissions and reloads", async () =>
       addCoverage: ["GET /account"],
     }, NOW);
     const filePath = await saveSecurityState(state, dir);
-    assert.equal(filePath, securityStatePath(dir));
+    assert.equal(filePath, securityStatePath(dir, "eng-1"));
     assert.equal((await fs.stat(filePath)).mode & 0o777, 0o600);
     const loaded = await loadSecurityState("eng-1", dir);
     assert.equal(loaded.revision, 1);
@@ -74,10 +74,16 @@ test("security state saves with owner-only permissions and reloads", async () =>
   });
 });
 
-test("security state refuses another engagement's ledger", async () => {
+test("security state isolates engagements and migrates matching legacy ledgers", async () => {
   await withDir(async (dir) => {
-    await saveSecurityState(emptySecurityState("eng-1", NOW), dir);
-    await assert.rejects(() => loadSecurityState("eng-2", dir), /different engagement/);
+    await saveSecurityState(updateSecurityState(emptySecurityState("eng-1", NOW), { objective: "first" }, NOW), dir);
+    assert.equal((await loadSecurityState("eng-2", dir)).revision, 0);
+    await saveSecurityState(updateSecurityState(emptySecurityState("eng-2", NOW), { objective: "second" }, NOW), dir);
+    assert.equal((await loadSecurityState("eng-1", dir)).objective, "first");
+    assert.equal((await loadSecurityState("eng-2", dir)).objective, "second");
+    await fs.writeFile(securityStatePath(dir), JSON.stringify(emptySecurityState("legacy", NOW)));
+    assert.equal((await loadSecurityState("legacy", dir)).engagementId, "legacy");
+    assert.equal((await loadSecurityState("other", dir)).revision, 0);
   });
 });
 

@@ -151,8 +151,11 @@ function normalize(state: SecurityState): SecurityState {
   });
 }
 
-export function securityStatePath(cwd: string = process.cwd()): string {
-  return path.resolve(cwd, STATE_FILE);
+export function securityStatePath(cwd: string = process.cwd(), engagementId?: string): string {
+  // Keep each engagement's ledger independent; retain the legacy path for migration.
+  return path.resolve(cwd, engagementId
+    ? path.join(".morpheus", "security-states", `${encodeURIComponent(engagementId)}.json`)
+    : STATE_FILE);
 }
 
 export function emptySecurityState(engagementId: string, now: Date = new Date()): SecurityState {
@@ -169,8 +172,24 @@ export function emptySecurityState(engagementId: string, now: Date = new Date())
   };
 }
 
-export function loadSecurityState(engagementId: string, cwd: string = process.cwd()): Promise<SecurityState> {
-  return fs.readFile(securityStatePath(cwd), "utf8").then(
+export async function loadSecurityState(engagementId: string, cwd: string = process.cwd()): Promise<SecurityState> {
+  let raw: string;
+  try {
+    raw = await fs.readFile(securityStatePath(cwd, engagementId), "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    try {
+      // An older ledger may be adopted only by its original engagement.
+      const legacy = await fs.readFile(securityStatePath(cwd), "utf8");
+      const parsed = JSON.parse(legacy) as { engagementId?: string };
+      if (parsed.engagementId !== engagementId) return emptySecurityState(engagementId);
+      raw = legacy;
+    } catch (legacyError) {
+      if ((legacyError as NodeJS.ErrnoException).code === "ENOENT") return emptySecurityState(engagementId);
+      throw legacyError;
+    }
+  }
+  return Promise.resolve(raw).then(
     (raw) => {
       let parsed: unknown;
       try {
@@ -192,17 +211,13 @@ export function loadSecurityState(engagementId: string, cwd: string = process.cw
         findings: Array.isArray(record.findings) ? (record.findings as Array<{ id: string; title: string; severity?: string; evidenceRefs: string[]; status: string }>) : [],
         updatedAt: String(record.updatedAt ?? ""),
       });
-    },
-    (error: NodeJS.ErrnoException) => {
-      if (error.code === "ENOENT") return emptySecurityState(engagementId);
-      throw error;
     }
   );
 }
 
 export async function saveSecurityState(state: SecurityState, cwd: string = process.cwd()): Promise<string> {
   const next = normalize(state);
-  const filePath = securityStatePath(cwd);
+  const filePath = securityStatePath(cwd, next.engagementId);
   await fs.mkdir(path.dirname(filePath), { recursive: true });
   const tmpPath = `${filePath}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`;
   await fs.writeFile(tmpPath, `${JSON.stringify(next, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });

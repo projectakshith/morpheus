@@ -16,7 +16,7 @@ import { applyEvent } from "../protocol/reducer";
 import type { EventBody, MorpheusEvent, SessionSnapshot } from "../protocol/types";
 import { savePreferredModel } from "../core/userSettings";
 import { loadEngagement } from "../core/engagement";
-import { getSecuritySession } from "../core/securitySession";
+import { deactivateSecuritySession, getSecuritySession } from "../core/securitySession";
 import { validateAnswers, type QuestionSpec } from "../core/questions";
 
 const REPLAY_BUFFER_SIZE = 20_000;
@@ -61,8 +61,8 @@ export class SessionHost {
   private disposed = false;
   private permissionWaiters = new Map<string, (decision: "allow" | "deny") => void>();
   private permissionCancels = new Map<string, () => void>();
-  private questionWaiters = new Map<string, { questions: QuestionSpec[]; resolve: (answers: Record<string, string>) => void; reject: (reason: Error) => void }>();
   private permissionHistoryUpdates: ChatMessage[] = [];
+  private questionWaiters = new Map<string, { questions: QuestionSpec[]; resolve: (answers: Record<string, string>) => void; reject: (reason: Error) => void }>();
   private persistQueue: Promise<void> = Promise.resolve();
   private steeringQueue: string[] = [];
 
@@ -219,7 +219,10 @@ export class SessionHost {
       },
       resetSession: () => {
         const next = this.deps.sessions?.create(target);
-        if (next) switchTo(next);
+        if (next) {
+          deactivateSecuritySession();
+          switchTo(next);
+        }
       },
       abort: () => target.abort(),
       getQueue: () => target.queue.map((q) => q.prompt),
@@ -364,8 +367,13 @@ export class SessionHost {
     };
 
     let outcome: "completed" | "aborted" | "error" | "refused" = "completed";
-    const securityActive = getSecuritySession().active;
-    const securityScope = securityActive ? await loadEngagement(this.state.cwd) : null;
+    const securitySession = getSecuritySession();
+    const securityActive = securitySession.active;
+    const savedScope = securityActive && securitySession.engagementId
+      ? await loadEngagement(this.state.cwd)
+      : null;
+    // A bare /attack is pending scope, not permission to inherit the workspace's old target.
+    const securityScope = savedScope?.id === securitySession.engagementId ? savedScope : null;
     try {
       const result = await this.deps.runAgent(prompt, this.history, {
         cwd: this.state.cwd,
