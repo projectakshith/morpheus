@@ -20,13 +20,13 @@ import { PermissionApproval } from "./PermissionApproval";
 import { DiffModal } from "./DiffModal";
 import { ToolOutputModal } from "./ToolOutputModal";
 import { ProgramsModal } from "./ProgramsModal";
+import { QuestionFlow, type Question } from "./questions/QuestionFlow";
+import { attackQuestions, attackCommandFromAnswers } from "./questions/attackQuestions";
 import { gatherContext } from "../../core/context";
 import { MORPHEUS_VERSION } from "../../index";
 import { cancelThemeTransition, getActiveThemeName, theme, transitionTheme } from "../theme";
 import { useThemeTick } from "../hooks/useThemeTick";
-import { SecurityHud } from "../modes/security/SecurityHud";
 import { useSecuritySession } from "../modes/security/useSecuritySession";
-import { loadEngagement, type Engagement } from "../../core/engagement";
 import type { Thread, ThreadStep, AppProps, FeedLine, RightLine } from "../types";
 import { MATRIX_QUOTES, buildFullScreenIntro } from "./MatrixIntro";
 import { buildThreadFeedLines } from "./ThreadFeed";
@@ -52,14 +52,14 @@ export function App({
   const [subagentModels, setSubagentModels] = useState(() => loadSubagentModels());
   const security = useSecuritySession();
   const themeVersion = useThemeTick();
-  const [engagement, setEngagement] = useState<Engagement | null>(null);
   const previousThemeRef = useRef(getActiveThemeName());
   const [permissionMode, setPermissionMode] = useState<PermissionMode>(() => loadPermissionMode());
   const [permissionModeSaveError, setPermissionModeSaveError] = useState(false);
   const [workerModelSaveError, setWorkerModelSaveError] = useState(false);
   const [workerModelRole, setWorkerModelRole] = useState<SubagentRole | null>(null);
-  const [activeModal, setActiveModal] = useState<"none" | "model" | "session" | "settings" | "diff" | "neo" | "usage" | "programs" | "tool-output">("none");
+  const [activeModal, setActiveModal] = useState<"none" | "model" | "session" | "settings" | "diff" | "neo" | "usage" | "programs" | "tool-output" | "questions">("none");
   const [selectedToolOutputId, setSelectedToolOutputId] = useState<string | null>(null);
+  const [questions, setQuestions] = useState<Question[]>(attackQuestions);
   const [selectedDiffFile, setSelectedDiffFile] = useState<string | null>(null);
   const [scrollOffset, setScrollOffset] = useState(0);
   const [promptHistory, setPromptHistory] = useState<string[]>([]);
@@ -106,13 +106,11 @@ export function App({
         previousThemeRef.current = getActiveThemeName();
         transitionTheme("attack", 700);
       }
-      void loadEngagement(process.cwd()).then(setEngagement);
       return;
     }
     if (getActiveThemeName() === "attack") {
       transitionTheme(previousThemeRef.current, 500);
     }
-    setEngagement(null);
   }, [security.active, security.target]);
 
   useEffect(() => () => cancelThemeTransition(), []);
@@ -144,6 +142,8 @@ export function App({
     abort,
     pendingPermission,
     resolvePermission,
+    pendingQuestion,
+    resolveQuestions,
     queuedCount,
   } = useAgentRunner({
     currentModel,
@@ -188,7 +188,13 @@ export function App({
 
   const [isPopupOpen, setIsPopupOpen] = useState(false);
   const popupHeight = isPopupOpen ? POPUP_TOTAL_HEIGHT : 0;
-  const effectiveWorkspaceHeight = Math.max(4, workspaceHeight - popupHeight);
+  const visibleQuestions = pendingQuestion?.questions ?? (activeModal === "questions" ? questions : null);
+  // The question card lives above the composer, not in place of the conversation.
+  // Keep the card bounded so the activity feed remains visible on short terminals.
+  const questionHeight = visibleQuestions
+    ? Math.min(Math.max(5, terminalHeight - 12), 9)
+    : 0;
+  const effectiveWorkspaceHeight = Math.max(4, workspaceHeight - popupHeight - questionHeight);
   const effectiveFeedHeight = effectiveWorkspaceHeight;
 
   useEffect(() => {
@@ -249,7 +255,7 @@ export function App({
       setIsIntroActive(false);
       return;
     }
-    if (activeModal !== "none") {
+    if (activeModal !== "none" || pendingQuestion) {
       return;
     }
     if (key.escape && status === "running") {
@@ -362,6 +368,7 @@ export function App({
       width: rightContentWidth - 1,
       toggledIds: expandedToolIds,
       openedTurnIds: collapsedThreadIds,
+      detailed: true,
     });
   }, [threads, fileEdits, expandedToolIds, collapsedThreadIds, rightContentWidth, elapsedSeconds, themeVersion]);
 
@@ -583,30 +590,19 @@ export function App({
             </Box>
 
             {isSplitLayout && (
-              security.active ? (
-                <SecurityHud
-                  width={rightWidth}
-                  height={effectiveWorkspaceHeight}
-                  threads={threads}
-                  findings={findings}
-                  engagement={engagement}
-                  target={security.target}
-                />
-              ) : (
-                <DiffColumn
-                  width={rightWidth}
-                  height={effectiveWorkspaceHeight}
-                  lines={visibleRightLines}
-                  statusInfo={{
-                    status,
-                    stepCount,
-                    maxSteps: stepBudget,
-                    usage,
-                    elapsedSeconds,
-                    queueCount: queuedCount,
-                  }}
-                />
-              )
+              <DiffColumn
+                width={rightWidth}
+                height={effectiveWorkspaceHeight}
+                lines={visibleRightLines}
+                statusInfo={{
+                  status,
+                  stepCount,
+                  maxSteps: stepBudget,
+                  usage,
+                  elapsedSeconds,
+                  queueCount: queuedCount,
+                }}
+              />
             )}
           </>
         )}
@@ -626,11 +622,31 @@ export function App({
         />
       )}
 
+      {visibleQuestions ? (
+        <QuestionFlow
+          key={pendingQuestion?.requestId ?? "attack-setup"}
+          questions={visibleQuestions}
+          width={terminalWidth}
+          height={questionHeight}
+          onCancel={pendingQuestion ? () => resolveQuestions(null) : closeModal}
+          onComplete={pendingQuestion ? resolveQuestions : (answers) => {
+            closeModal();
+            void executeTask(attackCommandFromAnswers(answers));
+          }}
+        />
+      ) : null}
       <InputBox
-        onSubmit={executeTask}
-        isDisabled={activeModal !== "none"}
+        onSubmit={(value) => {
+          if (/^\/(?:attack|engage)(?:\s*)$/i.test(value.trim())) {
+            setQuestions(attackQuestions);
+            setActiveModal("questions");
+          } else {
+            void executeTask(value);
+          }
+        }}
+        isDisabled={activeModal !== "none" || Boolean(pendingQuestion)}
         disabledMessage={
-          activeModal === "model"
+          pendingQuestion ? "answer the questions above · Esc cancels" : activeModal === "model"
             ? "selecting model... (use [↑/↓] to navigate, [enter] to select, [esc] to cancel)"
             : activeModal === "session"
             ? "browsing sessions... (use [↑/↓] to navigate, [enter] to resume, [esc] to cancel)"
@@ -652,7 +668,7 @@ export function App({
             : security.active
             ? security.target
               ? ` attack · describe the next step against ${security.target}...`
-              : " attack · /attack <host> --auth <reference> to declare a scope..."
+              : " attack · name a target and what you want tested..."
             : undefined
         }
         history={promptHistory}

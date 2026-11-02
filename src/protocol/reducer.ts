@@ -23,6 +23,8 @@ export function applyEvent(state: SessionSnapshot, event: MorpheusEvent): Sessio
     case "ui.request":
     case "permission.requested":
     case "permission.resolved":
+    case "questions.requested":
+    case "questions.resolved":
       return next;
 
     case "workspace":

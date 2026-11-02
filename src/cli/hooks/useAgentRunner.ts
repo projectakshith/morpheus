@@ -7,6 +7,7 @@ import { generateSessionTitle } from "../../core/sessionTitle";
 import { loadSession, loadLatestSession, saveSession } from "../../core/session";
 import { Operator } from "../../provider/operator";
 import { SessionHost, type SessionHostDeps } from "../../server/sessionHost";
+import type { QuestionSpec } from "../../core/questions";
 import type { MorpheusEvent, SessionSnapshot } from "../../protocol/types";
 
 export interface AgentRunnerOptions {
@@ -94,6 +95,7 @@ export function useAgentRunner({
   const [snapshot, setSnapshot] = useState<SessionSnapshot>(() => host.snapshot());
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [pendingPermissions, setPendingPermissions] = useState<Array<{ sessionId: string; requestId: string; tool: string; args: Record<string, unknown>; reason: string }>>([]);
+  const [pendingQuestions, setPendingQuestions] = useState<Array<{ sessionId: string; requestId: string; questions: QuestionSpec[] }>>([]);
 
   useEffect(() => {
     if (!resumeSessionId) return;
@@ -115,6 +117,11 @@ export function useAgentRunner({
         setPendingPermissions((pending) => pending.some((item) => item.requestId === event.requestId)
           ? pending
           : [...pending, { sessionId: event.sessionId, requestId: event.requestId, tool: event.tool, args: event.args, reason: event.reason }]);
+      } else if (event.type === "questions.requested") {
+        setPendingQuestions((pending) => pending.some((item) => item.requestId === event.requestId)
+          ? pending : [...pending, { sessionId: event.sessionId, requestId: event.requestId, questions: event.questions }]);
+      } else if (event.type === "questions.resolved") {
+        setPendingQuestions((pending) => pending.filter((item) => item.requestId !== event.requestId));
       } else if (event.type === "permission.resolved") {
         setPendingPermissions((pending) => pending.filter((item) => item.requestId !== event.requestId));
       } else if (event.type === "turn.started") {
@@ -202,6 +209,12 @@ export function useAgentRunner({
     executeTask,
     abort: () => host.abort(),
     pendingPermission,
+    pendingQuestion: pendingQuestions[0] ?? null,
+    resolveQuestions: (answers: Record<string, string> | null) => {
+      const request = pendingQuestions[0];
+      if (!request) return;
+      hostsRef.current.get(request.sessionId)?.resolveQuestions(request.requestId, answers);
+    },
     resolvePermission: (decision: "allow" | "deny") => {
       const request = pendingPermissions[0];
       if (!request) return;

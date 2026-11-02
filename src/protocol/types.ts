@@ -1,6 +1,7 @@
 import type { Finding, RefusalRecord, TokenUsage } from "../core/types";
 import type { Thread, FileEditRecord } from "../core/thread";
 import type { AutocompleteResult } from "../autocomplete/types";
+import type { QuestionSpec } from "../core/questions";
 
 export const PROTOCOL_VERSION = 1;
 
@@ -49,6 +50,8 @@ export type EventBody =
   | { type: "tool.finished"; threadId: string; stepId: string; output: string; isError: boolean }
   | { type: "permission.requested"; threadId: string; requestId: string; tool: string; args: Record<string, unknown>; reason: string }
   | { type: "permission.resolved"; requestId: string; decision: "allow" | "deny" }
+  | { type: "questions.requested"; requestId: string; questions: QuestionSpec[] }
+  | { type: "questions.resolved"; requestId: string }
   | { type: "file.edited"; record: FileEditRecord }
   | { type: "refusal"; threadId: string; refusal: RefusalRecord }
   | { type: "findings"; findings: Finding[] }
@@ -121,6 +124,10 @@ export interface Methods {
   };
   "permission.resolve": {
     params: { sessionId: string; requestId: string; decision: "allow" | "deny" };
+    result: { ok: true };
+  };
+  "questions.resolve": {
+    params: { sessionId: string; requestId: string; answers: Record<string, string> | null };
     result: { ok: true };
   };
   "commands.list": {

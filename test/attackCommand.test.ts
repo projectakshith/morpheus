@@ -6,7 +6,7 @@ import path from "node:path";
 import type { CommandContext } from "../src/commands/types";
 import type { Thread } from "../src/core/thread";
 import { attackCommand, normalCommand } from "../src/commands/attack";
-import { loadEngagement } from "../src/core/engagement";
+import { createEngagement, loadEngagement, saveEngagement } from "../src/core/engagement";
 import {
   deactivateSecuritySession,
   getSecuritySession,
@@ -63,14 +63,27 @@ test("bare /attack enters attack mode without a scope", async () => {
   });
 });
 
-test("/attack with a target but no authorization stays unarmed", async () => {
+test("bare /attack does not resume a prior workspace engagement", async () => {
+  await withDir(async (dir) => {
+    const { ctx, threads } = makeCtx(dir);
+    await attackCommand.execute("/attack example.edu", ctx);
+    await normalCommand.execute("/normal", ctx);
+    await attackCommand.execute("/attack", ctx);
+    assert.equal(getSecuritySession().active, true);
+    assert.equal(getSecuritySession().target, undefined);
+    assert.doesNotMatch(threads.at(-1)?.response ?? "", /resumed/);
+    assert.ok(await loadEngagement(dir), "workspace scope remains available for explicit status inspection");
+  });
+});
+
+test("/attack with a target records the operator's declaration without a ticket", async () => {
   await withDir(async (dir) => {
     const { ctx, threads } = makeCtx(dir);
     await attackCommand.execute("/attack example.edu", ctx);
     assert.equal(getSecuritySession().active, true);
     assert.equal(getSecuritySession().target, "example.edu");
-    assert.match(threads[0].response, /authorization reference/);
-    assert.equal(await loadEngagement(dir), null);
+    assert.match(threads[0].response, /attack mode armed/);
+    assert.equal((await loadEngagement(dir))?.authorizedBy, "operator-declared via /attack");
   });
 });
 
@@ -85,6 +98,22 @@ test("/attack with a target and authorization writes the scope", async () => {
     assert.deepEqual(scope?.allowedMethods, ["GET", "HEAD"]);
     assert.equal(scope?.maxRequestsPerSecond, 3);
     assert.equal(scope?.allowPrivateTargets, true);
+  });
+});
+
+test("/attack status does not activate an expired saved scope", async () => {
+  await withDir(async (dir) => {
+    const expired = createEngagement(
+      { target: "example.edu", authorizedBy: "ENG-1", days: 1 },
+      new Date("2020-01-01T00:00:00.000Z"),
+    );
+    await saveEngagement(expired, dir);
+    const { ctx, threads } = makeCtx(dir);
+    await attackCommand.execute("/attack status", ctx);
+    assert.equal(getSecuritySession().active, true);
+    assert.equal(getSecuritySession().target, undefined);
+    assert.match(threads[0].response, /expired/);
+    assert.match(threads[0].response, /without network scope/);
   });
 });
 

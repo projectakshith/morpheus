@@ -203,6 +203,22 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       return { ok: true };
     },
 
+    "questions.resolve": async (params) => {
+      const host = await getSession(requireString(params, "sessionId"));
+      if (params.answers !== null && (!params.answers || typeof params.answers !== "object" || Array.isArray(params.answers))) {
+        throw new RpcError(ErrorCodes.InvalidParams, '"answers" must be an object or null');
+      }
+      try {
+        if (!host.resolveQuestions(requireString(params, "requestId"), params.answers)) {
+          throw new RpcError(ErrorCodes.InvalidParams, "question request is no longer pending");
+        }
+      } catch (error) {
+        if (error instanceof RpcError) throw error;
+        throw new RpcError(ErrorCodes.InvalidParams, error instanceof Error ? error.message : String(error));
+      }
+      return { ok: true };
+    },
+
     "permission.resolve": async (params) => {
       const host = await getSession(requireString(params, "sessionId"));
       if (params.decision !== "allow" && params.decision !== "deny") {

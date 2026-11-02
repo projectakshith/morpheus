@@ -172,6 +172,7 @@ export interface AgentOptions {
   onPermissionResult?: (toolName: string, result: ToolResult, callId?: string) => void;
   /** Runs only for actions classified as high impact; callers should deny if no user can decide. */
   onPermissionRequest?: (request: { id: string; tool: string; args: Record<string, unknown>; reason: string; cancel: () => void }) => Promise<"allow" | "deny">;
+  onAskQuestions?: (questions: import("./questions").QuestionSpec[], signal?: AbortSignal) => Promise<Record<string, string>>;
   onRefusal?: (refusal: RefusalRecord) => void;
   onUsage?: (usage: TokenUsage) => void;
   /* Called when a step's streamed text turns out to be narration rather than the final answer. */

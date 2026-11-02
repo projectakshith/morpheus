@@ -17,6 +17,7 @@ import type { EventBody, MorpheusEvent, SessionSnapshot } from "../protocol/type
 import { savePreferredModel } from "../core/userSettings";
 import { loadEngagement } from "../core/engagement";
 import { getSecuritySession } from "../core/securitySession";
+import { validateAnswers, type QuestionSpec } from "../core/questions";
 
 const REPLAY_BUFFER_SIZE = 20_000;
 
@@ -60,6 +61,7 @@ export class SessionHost {
   private disposed = false;
   private permissionWaiters = new Map<string, (decision: "allow" | "deny") => void>();
   private permissionCancels = new Map<string, () => void>();
+  private questionWaiters = new Map<string, { questions: QuestionSpec[]; resolve: (answers: Record<string, string>) => void; reject: (reason: Error) => void }>();
   private permissionHistoryUpdates: ChatMessage[] = [];
   private persistQueue: Promise<void> = Promise.resolve();
   private steeringQueue: string[] = [];
@@ -146,6 +148,11 @@ export class SessionHost {
     }
     this.permissionWaiters.clear();
     this.permissionCancels.clear();
+    for (const [requestId, waiter] of this.questionWaiters) {
+      waiter.reject(new Error("question flow cancelled"));
+      this.emit({ type: "questions.resolved", requestId });
+    }
+    this.questionWaiters.clear();
     if (this.running) {
       this.emit({ type: "status", status: "aborted", queued: 0 });
     }
@@ -376,6 +383,24 @@ export class SessionHost {
         findings: this.state.findings,
         security: securityActive ? { engagement: securityScope } : undefined,
         getSteeringMessages: () => this.steeringQueue.splice(0, this.steeringQueue.length),
+        onAskQuestions: (questions, signal) => new Promise((resolve, reject) => {
+          if (signal?.aborted || this.disposed) { reject(new Error("question flow cancelled")); return; }
+          const requestId = uid("question");
+          const cancel = () => {
+            if (!this.questionWaiters.delete(requestId)) return;
+            this.emit({ type: "questions.resolved", requestId });
+            reject(new Error("question flow cancelled"));
+          };
+          signal?.addEventListener("abort", cancel, { once: true });
+          this.questionWaiters.set(requestId, { questions, resolve: (answers) => {
+            signal?.removeEventListener("abort", cancel);
+            resolve(answers);
+          }, reject: (error) => {
+            signal?.removeEventListener("abort", cancel);
+            reject(error);
+          } });
+          this.emit({ type: "questions.requested", requestId, questions });
+        }),
         onPermissionRequest: (request) => new Promise((resolve) => {
           this.permissionWaiters.set(request.id, resolve);
           this.permissionCancels.set(request.id, request.cancel);
@@ -451,6 +476,17 @@ export class SessionHost {
     this.refreshWorkspace();
     await this.persist();
     this.drainQueue(outcome === "completed" || outcome === "refused" ? "idle" : outcome);
+  }
+
+  resolveQuestions(requestId: string, answers: Record<string, string> | null): boolean {
+    const waiter = this.questionWaiters.get(requestId);
+    if (!waiter) return false;
+    const verified = answers === null ? null : validateAnswers(waiter.questions, answers);
+    this.questionWaiters.delete(requestId);
+    this.emit({ type: "questions.resolved", requestId });
+    if (verified) waiter.resolve(verified);
+    else waiter.reject(new Error("question flow cancelled"));
+    return true;
   }
 
   resolvePermission(requestId: string, decision: "allow" | "deny"): boolean {

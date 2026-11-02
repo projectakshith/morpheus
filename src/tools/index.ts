@@ -15,6 +15,8 @@ import { createSecurityReconTool } from "./security";
 import { createSecurityStateTool } from "../core/securityState";
 import { createFieldGuideTool } from "../security/playbooks/index";
 import { createArmEngagementTool } from "./armEngagement";
+import { createAskQuestionsTool } from "./askQuestions";
+import type { QuestionSpec } from "../core/questions";
 import type { Engagement } from "../core/engagement";
 import type { SecurityState } from "../core/securityState";
 import { getSecuritySession } from "../core/securitySession";
@@ -56,6 +58,7 @@ export function createTools(
     onSecurityState?: (state: SecurityState) => void;
     operatorMessages?: string[];
     onEngagementArmed?: (engagement: Engagement) => Promise<void> | void;
+    askQuestions?: (questions: QuestionSpec[], signal?: AbortSignal) => Promise<Record<string, string>>;
   } = {}
 ): Record<string, ToolDefinition> {
   const uplink = createUplinkTools();
@@ -68,6 +71,7 @@ export function createTools(
     grep_code: createGrepTool(cwd),
     outline_code: createOutlineTool(cwd),
     record_finding: createFindingTool(onRecordFinding),
+    ask_questions: createAskQuestionsTool(options.askQuestions),
     http_request: createHttpTool(),
     uplink_search: uplink.uplink_search,
     uplink_browse: uplink.uplink_browse,
