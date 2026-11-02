@@ -306,20 +306,16 @@ export function buildThreadFeedLines({
         return;
       }
 
-      const isExpanded = expandedThinkingIds
+      const isExpanded = tStep.isRunning || (expandedThinkingIds
         ? expandedThinkingIds.has(tStep.id)
         : collapsedThinkingIds
         ? !collapsedThinkingIds.has(tStep.id)
-        : false;
+        : false);
 
       const rawMs = tStep.isRunning
         ? (tStep.startTime ? Date.now() - tStep.startTime : (tStep.durationMs || 0))
         : (tStep.durationMs || 0);
       const sec = (rawMs / 1000).toFixed(1);
-
-      if (tStep.isRunning) {
-        return;
-      }
 
       if (!isExpanded) {
         let glimpse = "";
@@ -357,7 +353,7 @@ export function buildThreadFeedLines({
           ),
         });
       } else {
-        const tag = `  ◆ thought (${sec}s)`;
+        const tag = `  ◆ thought (${sec}s)${tStep.isRunning ? " · live" : ""}`;
         const togglePart = " [-]";
         const visLen = tag.length + togglePart.length;
         const pad = Math.max(0, leftWidth - visLen);
