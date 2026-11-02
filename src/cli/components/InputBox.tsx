@@ -113,20 +113,10 @@ export function InputBox({
     }
 
     if (key.return) {
-      let submitVal = value;
-      // If user is typing a command or mention with active autocomplete suggestions,
-      // Enter auto-completes the selected suggestion before executing!
-      if (isCommandOrMention && !isPopupDismissed && suggestions.length > 0) {
-        const activeItem = suggestions[autoResult.selectedIndex] || suggestions[0];
-        if (activeItem) {
-          const applied = applySuggestion(value, cursorPos, activeItem);
-          submitVal = applied.newValue;
-        }
-      } else if (value.startsWith("/") && ghostText && cursorPos === value.length) {
-        submitVal = value + ghostText;
-      }
-
-      const trimmed = submitVal.trim();
+      // Enter submits exactly what was typed. Tab is the explicit completion key;
+      // accepting a suggestion here used to replace `/attack host --auth ref`
+      // (or other commands with arguments) with just the command name.
+      const trimmed = value.trim();
       if (!trimmed) return;
       if (
         trimmed === "exit" ||
