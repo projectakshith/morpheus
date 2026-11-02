@@ -470,14 +470,17 @@ export function describeStep(step: ThreadStep, cwd: string, now: number = Date.n
     }
 
     default: {
-      const primary = str(args.filePath) || str(args.command) || str(args.url) || str(args.path);
+      const primary = str(args.filePath) || str(args.command) || str(args.url) || str(args.target) || str(args.path)
+        || str(args.section) || str(args.mode) || str(args.action) || str(args.query);
+      const securityTool = new Set(["arm_engagement", "field_guide", "security_recon", "security_state", "http_probe"])
+        .has(step.name ?? "");
       return {
         kind: "card",
         card: {
           ...base,
           verb: step.name ?? "tool",
-          target: primary ? relativePath(primary, cwd) : "",
-          targetIsPath: Boolean(str(args.filePath) || str(args.path)),
+          target: primary ? (securityTool ? primary : relativePath(primary, cwd)) : "",
+          targetIsPath: !securityTool && Boolean(str(args.filePath) || str(args.path)),
           status: running ? runningStatus : failed ? "failed" : "",
           body: running ? { type: "none" } : { type: "text", lines: plainLines(step.output, failed), keep: "head" },
         },

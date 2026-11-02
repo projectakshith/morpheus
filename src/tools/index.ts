@@ -13,6 +13,9 @@ import { createFindingTool } from "./finding";
 import { createSkillTool } from "./skill";
 import { createSecurityReconTool } from "./security";
 import { createSecurityStateTool } from "../core/securityState";
+import { createFieldGuideTool } from "../security/playbooks/index";
+import { createArmEngagementTool } from "./armEngagement";
+import type { Engagement } from "../core/engagement";
 import type { SecurityState } from "../core/securityState";
 import { getSecuritySession } from "../core/securitySession";
 import {
@@ -51,6 +54,8 @@ export function createTools(
     allowedWritePaths?: string[];
     readOutputBudgetBytes?: () => number;
     onSecurityState?: (state: SecurityState) => void;
+    operatorMessages?: string[];
+    onEngagementArmed?: (engagement: Engagement) => Promise<void> | void;
   } = {}
 ): Record<string, ToolDefinition> {
   const uplink = createUplinkTools();
@@ -73,12 +78,14 @@ export function createTools(
   }
 
   if (getSecuritySession().active) {
+    tools.arm_engagement = createArmEngagementTool(options.operatorMessages ?? [], options.onEngagementArmed);
     delete tools.bash;
     delete tools.http_request;
     delete tools.uplink_browse;
     tools.http_probe = createSecurityHttpTool();
     tools.security_recon = createSecurityReconTool();
     tools.security_state = createSecurityStateTool(options.onSecurityState);
+    tools.field_guide = createFieldGuideTool();
   }
 
   if (options.access === "readOnly") {

@@ -1,0 +1,10 @@
+import { cp, mkdir } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import path from "node:path";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const source = path.join(root, "src/security/playbooks");
+const destination = path.join(root, "dist/src/security/playbooks");
+await mkdir(destination, { recursive: true });
+await cp(path.join(source, "field-guide.md"), path.join(destination, "field-guide.md"));
+await cp(path.join(source, "chapters"), path.join(destination, "chapters"), { recursive: true });

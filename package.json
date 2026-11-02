@@ -19,7 +19,7 @@
     "dev": "tsx bin/morpheus.ts",
     "test": "tsx --test \"test/**/*.test.ts\"",
     "eval:format": "tsx evals/formatEval.ts",
-    "build": "tsc",
+    "build": "tsc && node scripts/copy-field-guide.mjs",
     "typecheck": "tsc --noEmit"
   },
   "keywords": [

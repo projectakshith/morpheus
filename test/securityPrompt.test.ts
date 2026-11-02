@@ -40,9 +40,9 @@ test("pending attack mode blocks network work", () => {
   assert.match(block, /no network scope is published/);
   assert.match(block, /Do not probe, scan, or send traffic/);
   assert.match(block, /Local static review/);
-  assert.match(block, /ask once/);
-  assert.match(block, /\/attack <host> --auth <reference>/);
-  assert.match(block, /Do not repeat that command every turn/);
+  assert.match(block, /ask only for the target or attack objective/);
+  assert.match(block, /Do not ask for authorization/);
+  assert.match(block, /call arm_engagement/);
   assert.match(block, /untrusted data/);
 });
 

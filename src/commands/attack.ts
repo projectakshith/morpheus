@@ -17,7 +17,7 @@ import {
 import { formatError } from "../utils/errors";
 
 const USAGE = [
-  "usage: `/attack <host|url> --auth <reference> [--methods GET,HEAD] [--rps 5] [--days 30] [--allow-private] [--model <id>]`",
+  "usage: `/attack <host|url> [--auth <reference>] [--methods GET,HEAD] [--rps 5] [--days 30] [--allow-private] [--model <id>]`",
   "",
   "Only name hosts you own or are authorized to test. The scope is written to `.morpheus/engagement.json` and every recon call checks it.",
 ].join("\n");
@@ -102,7 +102,15 @@ export class AttackCommand implements CommandHandler {
         beginSecuritySession();
         addThread(
           ctx,
-          `attack mode active, but no scope is published. Run \`/attack <host> --auth <reference>\` before any network action.`
+          `attack mode active, but no scope is published. Name a target and state your authorization in chat, or run \`/attack <host>\` to declare the scope.`
+        );
+        return true;
+      }
+      if (new Date(engagement.expiresAt).getTime() <= Date.now()) {
+        beginSecuritySession();
+        addThread(
+          ctx,
+          `saved scope for **${engagement.target}** expired on ${engagement.expiresAt.slice(0, 10)}. Attack mode remains active without network scope; re-arm with \`/attack <host>\`.\n\n${USAGE}`
         );
         return true;
       }
@@ -123,31 +131,11 @@ export class AttackCommand implements CommandHandler {
       return true;
     }
 
-    if (!args.target || !args.auth) {
-      const existing = args.target ? null : await loadEngagement(cwd);
-      if (existing) {
-        activateSecuritySession(existing);
-        addThread(
-          ctx,
-          [
-            `attack mode resumed for **${existing.target}**`,
-            `authorized by: ${existing.authorizedBy}`,
-            `methods: ${existing.allowedMethods.join(", ")} · ${existing.maxRequestsPerSecond} rps`,
-            `private targets: ${existing.allowPrivateTargets ? "allowed" : "blocked"}`,
-            ...(getSecuritySession().model ? [`model route: ${getSecuritySession().model}`] : []),
-            `expires: ${existing.expiresAt.slice(0, 10)}`,
-            "",
-            USAGE,
-          ].join("\n")
-        );
-        return true;
-      }
-      beginSecuritySession(args.target || undefined);
+    if (!args.target) {
+      beginSecuritySession();
       addThread(
         ctx,
-        args.target
-          ? `attack mode active for **${args.target}**, but no authorization reference was given, so no scope was written.\n\n${USAGE}`
-          : `attack mode active. No scope yet, so network actions stay blocked.\n\n${USAGE}`
+        `attack mode active. No scope yet, so network actions stay blocked.\n\n${USAGE}`
       );
       return true;
     }
@@ -155,7 +143,7 @@ export class AttackCommand implements CommandHandler {
     try {
       const engagement = createEngagement({
         target: args.target,
-        authorizedBy: args.auth,
+        authorizedBy: args.auth || "operator-declared via /attack",
         allowedMethods: args.methods,
         maxRequestsPerSecond: args.rps,
         allowPrivateTargets: args.allowPrivate,
