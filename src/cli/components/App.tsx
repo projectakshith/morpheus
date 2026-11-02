@@ -231,6 +231,7 @@ export function App({
     setExpandedToolIds,
     onOpenFileDiff: openDiffModal,
     onOpenToolOutput: openToolOutput,
+    themeVersion,
   });
 
   useInput((input, key) => {

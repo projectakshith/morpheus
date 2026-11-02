@@ -4,6 +4,7 @@
 
 import { useEffect, useRef, type MutableRefObject, type Dispatch, type SetStateAction } from "react";
 import type { FeedLine, RightLine } from "../types";
+import { theme } from "../theme";
 
 export interface MouseEventsOptions {
   activeModal?: string;
@@ -27,6 +28,7 @@ export interface MouseEventsOptions {
   setExpandedToolIds: Dispatch<SetStateAction<Set<string>>>;
   onOpenFileDiff?: (filePath: string) => void;
   onOpenToolOutput?: (toolId: string) => void;
+  themeVersion?: number;
 }
 
 export function useMouseEvents({
@@ -51,6 +53,7 @@ export function useMouseEvents({
   setExpandedToolIds,
   onOpenFileDiff,
   onOpenToolOutput,
+  themeVersion,
 }: MouseEventsOptions): void {
   const onOpenToolOutputRef = useRef(onOpenToolOutput);
   onOpenToolOutputRef.current = onOpenToolOutput;
@@ -64,7 +67,7 @@ export function useMouseEvents({
     }
 
     try {
-      process.stdout.write("\x1b]11;#161415\x07");
+      process.stdout.write(`\x1b]11;${theme.bg}\x07`);
       process.stdout.write("\x1b[?1000h\x1b[?1006h");
     } catch {}
 
@@ -132,8 +135,9 @@ export function useMouseEvents({
               } else if (clickedLine?.toolId) {
                 const clickedId = clickedLine.toolId;
                 setRightScrollTop(currentRightScrollRef.current);
-                if (onOpenToolOutputRef.current) onOpenToolOutputRef.current(clickedId);
-                else {
+                if (!clickedId.startsWith("inspect_") && onOpenToolOutputRef.current) {
+                  onOpenToolOutputRef.current(clickedId);
+                } else {
                   setExpandedToolIds((prev) => {
                     const next = new Set(prev);
                     if (next.has(clickedId)) next.delete(clickedId);
@@ -195,5 +199,5 @@ export function useMouseEvents({
 
     process.on("exit", cleanup);
     return cleanup;
-  }, [leftWidth, isSplitLayout, isIntroActive, activeModal]);
+  }, [leftWidth, isSplitLayout, isIntroActive, activeModal, themeVersion]);
 }

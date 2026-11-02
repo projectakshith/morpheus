@@ -254,7 +254,7 @@ export function buildThreadFeedLines({
           <Text color={theme.secondary} bold>
             you
           </Text>
-          {" ".repeat(Math.max(0, leftWidth - 6))}
+          {" ".repeat(Math.max(0, leftWidth - visibleLength(glyphs.prompt) - 1 - 3))}
         </Text>
       ),
     });
@@ -513,13 +513,14 @@ export function buildThreadFeedLines({
     }
 
     if (thread.status === "queued") {
+      const queuedText = "  [queued behind active task · waiting for turn]";
       lines.push({
         id: `${thread.id}_queued_line`,
         threadId: thread.id,
         node: (
           <Text backgroundColor={theme.bg} wrap="truncate-end">
-            <Text color={theme.warning}>  [queued behind active task · waiting for turn]</Text>
-            {" ".repeat(Math.max(0, leftWidth - 50))}
+            <Text color={theme.warning}>{queuedText}</Text>
+            {" ".repeat(Math.max(0, leftWidth - visibleLength(queuedText)))}
           </Text>
         ),
       });

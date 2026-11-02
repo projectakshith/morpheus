@@ -158,6 +158,76 @@ test("activity: when idle, the latest result stays folded with a preview", () =>
   assert.ok(lines.some((l) => l.includes("import x from './auth'")));
 });
 
+test("activity: detailed panel segments model input, reasoning, tool IO and response across turns", () => {
+  const first = turn("one", 1, "map local fixture", [
+    { id: "thinking-1", type: "thinking", content: "Inspect the fixture", isRunning: false },
+    tool("list_dir", { dirPath: "." }, "fixture.ts\nnotes.md"),
+    { id: "note-1", type: "note", content: "Now read the fixture" },
+  ]);
+  first.response = "Found the fixture";
+  const second = turn("two", 2, "read fixture", [tool("read_file", { filePath: "fixture.ts" }, "1: export {}")]);
+  const lines = buildActivityLines({ threads: [first, second], edits: [], width: 78, cwd: CWD, detailed: true });
+  const text = plain(lines).join("\n");
+  assert.match(text, /TURN 1.*completed · 1 tools/);
+  assert.match(text, /IN  › map local fixture/);
+  assert.match(text, /THINK  1 reasoning segment/);
+  assert.match(text, /list\s+\.\/\s+0 entries/);
+  assert.doesNotMatch(text, /done · open for input \/ output/, "tool rows show their real result, not a generic placeholder");
+  assert.doesNotMatch(text, /notes\.md/, "raw tool output belongs in the structured detail view");
+  assert.match(text, /NOTE  Now read the fixture/);
+  assert.match(text, /OUT ‹ Found the fixture/);
+  assert.match(text, /TURN 2.*completed · 1 tools/);
+  assert.ok(lines.some((line) => line.toolId === second.steps[0].id), "tool IO opens the full output modal");
+  for (const line of lines) assert.equal(cellWidth(textOf(line.node)), 78);
+});
+
+test("activity: detailed panel groups consecutive quiet calls until clicked, then exposes each by its own id", () => {
+  const steps = [
+    tool("list_dir", { dirPath: "src" }, "src/\n├── auth.ts\n└── crypto.ts"),
+    tool("list_dir", { dirPath: "test" }, "test/\n├── a.ts\n└── b.ts"),
+  ];
+  const t = turn("g", 1, "look around", steps);
+
+  const folded = buildActivityLines({ threads: [t], edits: [], width: 78, cwd: CWD, detailed: true });
+  const foldedText = plain(folded).join("\n");
+  assert.match(foldedText, /list ×2/, "repeated quiet calls collapse into one grouped line");
+  assert.doesNotMatch(foldedText, /auth\.ts/, "raw output stays out of the folded summary");
+  const groupLine = folded.find((l) => (l.toolId ?? "").startsWith("inspect_"));
+  assert.ok(groupLine, "the grouped line carries a synthetic id, not a real step id, so a click unfolds it");
+  assert.ok(!steps.some((s) => s.id === groupLine!.toolId));
+
+  const opened = buildActivityLines({ threads: [t], edits: [], width: 78, cwd: CWD, detailed: true, toggledIds: new Set([groupLine!.toolId!]) });
+  const openedText = plain(opened).join("\n");
+  assert.match(openedText, /list\s+src\//);
+  assert.match(openedText, /list\s+test\//);
+  assert.ok(opened.some((l) => l.toolId === steps[0].id), "unfolded rows open their own tool by real id");
+  assert.ok(opened.some((l) => l.toolId === steps[1].id));
+});
+
+test("activity: detailed panel shows a lone quiet or card call inline, openable by its real id", () => {
+  const read = tool("read_file", { filePath: "fixture.ts" }, "1: export {}");
+  const bash = tool("bash", { command: "npm test" }, "tests: 14 passed");
+  const t = turn("b", 1, "run tests", [read, bash]);
+  const lines = buildActivityLines({ threads: [t], edits: [], width: 78, cwd: CWD, detailed: true });
+  const text = plain(lines).join("\n");
+  assert.match(text, /read\s+fixture\.ts\s+1 line/);
+  assert.match(text, /run\s+npm test\s+exit 0/);
+  assert.ok(lines.some((l) => l.toolId === read.id));
+  assert.ok(lines.some((l) => l.toolId === bash.id));
+});
+
+test("activity: latest turn keeps every tool visible without expanding the turn", () => {
+  const steps = [
+    tool("arm_engagement", { target: "example.test" }, "Engagement armed"),
+    tool("security_recon", { mode: "headers", target: "example.test" }, "HTTP 200"),
+    tool("field_guide", { section: "full" }, "Morpheus Security Field Guide"),
+  ];
+  const lines = plain(buildActivityLines({ threads: [turn("security", 1, "map example.test", steps)], edits: [], width: 72, cwd: CWD }));
+  assert.ok(lines.some((l) => l.includes("arm_engagement") && l.includes("example.test")));
+  assert.ok(lines.some((l) => l.includes("security_recon") && l.includes("example.test")));
+  assert.ok(lines.some((l) => l.includes("field_guide") && l.includes("full")));
+});
+
 test("activity: while running, the running card is open and the rest are folded", () => {
   const steps = richSteps().slice(0, 6);
   steps[5] = { ...steps[5], isRunning: true, output: "", startTime: Date.now() - 3000 };

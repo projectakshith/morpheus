@@ -17,6 +17,7 @@ export interface ActivityOptions {
   toggledIds?: Set<string>;
   openedTurnIds?: Set<string>;
   expandLatestTools?: boolean;
+  detailed?: boolean;
   cwd?: string;
   now?: number;
 }
@@ -773,6 +774,34 @@ function renderTreeBlock(block: Block, open: boolean, width: number, isLast: boo
   });
 }
 
+function indentLines(lines: RightLine[], prefix: string): RightLine[] {
+  return lines.map((line) => ({
+    ...line,
+    node: (
+      <Text backgroundColor={theme.bg} wrap="truncate-end">
+        <Text color={theme.border}>{prefix}</Text>
+        {line.node}
+      </Text>
+    ),
+  }));
+}
+
+function cardStepLines(stepId: string, card: CardModel, width: number, now: number): RightLine[] {
+  const meta: RowMeta = { toolId: stepId };
+  return indentLines(cardLines(card, Math.max(8, width - 2), false, meta, now), "  ");
+}
+
+function quietGroupLines(items: QuietItem[], width: number, toggledIds: Set<string>): RightLine[] {
+  if (items.length === 0) return [];
+  if (items.length === 1) {
+    return indentLines(stripLines(items, Math.max(8, width - 2), true, {}, `tool_${items[0].stepId}`), "  ");
+  }
+  const groupId = `inspect_${items[0].stepId}`;
+  const open = toggledIds.has(groupId);
+  const meta: RowMeta = { toolId: groupId };
+  return indentLines(stripLines(items, Math.max(8, width - 2), open, meta, groupId), "  ");
+}
+
 function promptExcerpt(prompt: string): string {
   return prompt.replace(/\s+/g, " ").trim();
 }
@@ -853,6 +882,62 @@ function focusedBlockId(steps: ThreadStep[], blocks: Block[]): string | undefine
   return blocks[blocks.length - 1]?.id;
 }
 
+function detailedActivityLines(threads: Thread[], width: number, now: number, cwd: string, toggledIds: Set<string>): RightLine[] {
+  const lines: RightLine[] = [];
+  if (threads.length === 0) return [row("activity_wait", [{ text: "  ◌ waiting for a task", color: theme.muted }], width)];
+  for (const thread of threads) {
+    const tools = thread.steps.filter((step) => step.type === "tool");
+    const errors = tools.filter((step) => step.isError).length;
+    lines.push(row(`activity_turn_${thread.id}`, [
+      { text: `  ${thread.status === "running" ? "◉" : "◇"} TURN ${thread.index} `, color: theme.accentBright, bold: true },
+      { text: ` ${thread.status} · ${tools.length} tools${errors ? ` · ${errors} failed` : ""}`, color: errors ? theme.error : theme.muted },
+    ], width, { threadId: thread.id }));
+    lines.push(row(`activity_input_${thread.id}`, [
+      { text: "  IN  › ", color: theme.accent, bold: true },
+      { text: promptExcerpt(thread.prompt), color: theme.text },
+    ], width, { threadId: thread.id }));
+    const reasoning = thread.steps.filter((step) => step.type === "thinking" && step.content?.trim());
+    if (reasoning.length) lines.push(row(`activity_reason_${thread.id}`, [
+      { text: "  ◇ THINK  ", color: theme.muted },
+      { text: `${reasoning.length} reasoning segment${reasoning.length === 1 ? "" : "s"}`, color: theme.secondary },
+    ], width));
+    let quietBuffer: QuietItem[] = [];
+    const flushQuiet = () => {
+      if (quietBuffer.length === 0) return;
+      lines.push(...quietGroupLines(quietBuffer, width, toggledIds));
+      quietBuffer = [];
+    };
+    for (const step of thread.steps) {
+      if (step.type === "note") {
+        flushQuiet();
+        lines.push(row(`activity_note_${step.id}`, [
+          { text: "  ◇ NOTE  ", color: theme.accent },
+          { text: promptExcerpt(step.content ?? ""), color: theme.secondary },
+        ], width));
+        continue;
+      }
+      if (step.type !== "tool") continue;
+      const model = describeStep(step, cwd, now);
+      if (model.kind === "quiet") {
+        quietBuffer.push(model.item);
+        continue;
+      }
+      flushQuiet();
+      lines.push(...cardStepLines(step.id, model.card, width, now));
+    }
+    flushQuiet();
+    if (thread.response) lines.push(row(`activity_response_${thread.id}`, [
+      { text: "  OUT ‹ ", color: theme.diffAdd, bold: true },
+      { text: promptExcerpt(thread.response), color: theme.text },
+    ], width, { threadId: thread.id }));
+    else if (thread.status === "running" && !thread.steps.some((step) => step.isRunning)) lines.push(row(`activity_wait_${thread.id}`, [
+      { text: "  ◌ awaiting model response", color: theme.muted },
+    ], width));
+    lines.push(blank(`activity_gap_${thread.id}`, width));
+  }
+  return lines;
+}
+
 export function buildActivityLines({
   threads,
   edits,
@@ -860,9 +945,11 @@ export function buildActivityLines({
   toggledIds = new Set(),
   openedTurnIds = new Set(),
   expandLatestTools = false,
+  detailed = false,
   cwd = process.cwd(),
   now = Date.now(),
 }: ActivityOptions): RightLine[] {
+  if (detailed) return detailedActivityLines(threads, width, now, cwd, toggledIds);
   const lines: RightLine[] = [];
   const flip = (id: string, byDefault: boolean) => (toggledIds.has(id) ? !byDefault : byDefault);
 
@@ -900,13 +987,14 @@ export function buildActivityLines({
       const byDefault = expandLatestTools || block.id === openBlock;
       lines.push(...renderTreeBlock(block, flip(block.id, byDefault), width, index === latestBlocks.length - 1, now));
     });
-  } else if (latest.status === "running" && latestBlocks.length > 0) {
-    const activeId = focusedBlockId(latest.steps, latestBlocks);
-    const activeBlock = latestBlocks.find((block) => block.id === activeId);
-    if (activeBlock) lines.push(...renderTreeBlock(activeBlock, false, width, true, now));
   } else if (latestBlocks.length > 0) {
-    const recentBlock = latestBlocks[latestBlocks.length - 1];
-    lines.push(...renderTreeBlock(recentBlock, false, width, true, now));
+    // Keep the entire latest turn visible. Previously only its final tool survived
+    // the folded view, so the activity panel appeared empty after short runs.
+    const focusedId = focusedBlockId(latest.steps, latestBlocks);
+    latestBlocks.forEach((block, index) => {
+      const byDefault = block.id === focusedId && block.type === "card" && (block.card.running || block.card.failed);
+      lines.push(...renderTreeBlock(block, flip(block.id, byDefault), width, index === latestBlocks.length - 1, now));
+    });
   } else if (latest.status === "running") {
     const thinking = latest.steps.find((step) => step.type === "thinking" && step.isRunning);
     const elapsed = thinking?.startTime ? ` · ${Math.floor((now - thinking.startTime) / 1000)}s` : "";

@@ -1,5 +1,7 @@
 /* Text formatting and word wrapping utilities for CLI output */
 
+import { cellWidth } from "../../display/cells";
+
 const ANSI_REGEX = /\x1b\[[0-9;]*[a-zA-Z]/g;
 
 /**
@@ -10,10 +12,12 @@ export function stripAnsi(str: string): string {
 }
 
 /**
- * Calculates visible character length of string in terminal cells.
+ * Calculates visible width of string in terminal cells (wide glyphs count as two,
+ * combining marks as zero). Delegates to the same measurement the right-hand
+ * activity panel uses so both halves of the screen agree on row widths.
  */
 export function visibleLength(str: string): number {
-  return stripAnsi(str).length;
+  return cellWidth(str);
 }
 
 /**
