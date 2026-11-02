@@ -3,7 +3,8 @@ import { Box, Text, useInput } from "ink";
 import { Modal } from "./ui/kit";
 import { theme } from "../theme";
 import { getLangFromPath, highlightCode } from "../highlight";
-import { sanitizeOutputLine, wrapCells } from "../../display/cells";
+import { sanitizeOutputLine } from "../../display/cells";
+import { toolOutputRows } from "./toolOutputView";
 import type { ThreadStep } from "../../core/thread";
 
 export interface ToolOutputModalProps {
@@ -24,10 +25,7 @@ export function ToolOutputModal({ step, width, height, onClose }: ToolOutputModa
     () => output.replace(/\r\n/g, "\n").split("\n").map(sanitizeOutputLine).join("\n"),
     [output],
   );
-  const lines = useMemo(
-    () => safeOutput.split("\n").flatMap((line) => wrapCells(line || " ", Math.max(20, width - 6))),
-    [safeOutput, width],
-  );
+  const lines = useMemo(() => toolOutputRows(step, Math.max(20, width - 10)), [step, width]);
   const [offset, setOffset] = useState(0);
   const [copied, setCopied] = useState(false);
   const filePath = typeof step.args?.filePath === "string"
@@ -73,7 +71,7 @@ export function ToolOutputModal({ step, width, height, onClose }: ToolOutputModa
   return (
     <Modal
       title={`${step.isError ? "failed" : "tool output"} · ${step.name ?? "tool"}`}
-      context={JSON.stringify(step.args ?? {})}
+      context={step.isRunning ? "running" : step.isError ? "failed" : "complete"}
       hints={[
         { keys: "↑↓ / pgup pgdn", label: "scroll" },
         { keys: "c", label: copied ? "copied" : "copy all" },
@@ -86,21 +84,24 @@ export function ToolOutputModal({ step, width, height, onClose }: ToolOutputModa
         const visible = lines.slice(offset, offset + innerHeight);
         return (
           <Box flexDirection="column" width={innerWidth} height={innerHeight} overflow="hidden" backgroundColor={theme.bg}>
-            {visible.map((line, index) => {
-              const isError = Boolean(step.isError);
-              const text = language ? highlightCode(line, language) : line;
-              return (
-                <Box key={`${offset + index}`} height={1} overflow="hidden" backgroundColor={theme.bg}>
-                  <Text
-                    wrap="truncate-end"
-                    backgroundColor={theme.bg}
-                    color={isError ? theme.error : language ? undefined : theme.text}
-                  >
-                    {text || " "}
+            {visible.map((line, index) => (
+              <Box key={`${offset + index}`} height={1} overflow="hidden" backgroundColor={theme.bg}>
+                {line.kind === "section" ? (
+                  <Text wrap="truncate-end" color={line.text.includes("failed") ? theme.error : theme.accentBright} bold>
+                    {` ${line.text} ${"─".repeat(Math.max(0, innerWidth - line.text.length - 2))}`}
                   </Text>
-                </Box>
-              );
-            })}
+                ) : line.kind === "key" ? (
+                  <Text wrap="truncate-end">
+                    <Text color={theme.accent} bold>{`  ${line.text}`}</Text>
+                    <Text color={theme.text}>{line.value}</Text>
+                  </Text>
+                ) : (
+                  <Text wrap="truncate-end" color={line.kind === "error" ? theme.error : language ? undefined : theme.text}>
+                    {`  ${language && line.kind !== "error" ? highlightCode(line.text, language) : line.text}`}
+                  </Text>
+                )}
+              </Box>
+            ))}
             {Array.from({ length: Math.max(0, innerHeight - visible.length) }, (_, index) => (
               <Box key={`pad_${index}`} height={1}>
                 <Text backgroundColor={theme.bg}> </Text>
