@@ -10,7 +10,9 @@ import { checkProviderAuth } from "../core/providerAuth";
 import { commandRegistry } from "../commands/registry";
 import { computeAutocomplete } from "../autocomplete/engine";
 import { loadSubagentModels, saveSubagentModels, type SubagentModelMap } from "../core/userSettings";
+import { PLACEHOLDER_TITLE } from "../core/sessionTitle";
 import { SessionHost, type SessionHostDeps } from "./sessionHost";
+import { notifyDesktop } from "./notifications";
 import {
   ErrorCodes,
   PROTOCOL_VERSION,
@@ -33,6 +35,7 @@ export interface DaemonOptions {
   cwd: string;
   model: string;
   hostDeps: Omit<SessionHostDeps, "runAgent" | "persist"> & Partial<Pick<SessionHostDeps, "runAgent" | "persist">>;
+  notify?: (title: string, body: string) => Promise<void>;
 }
 
 export interface Daemon {
@@ -75,6 +78,26 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     persist: saveSession,
     checkAuth: checkProviderAuth,
     ...opts.hostDeps,
+    onUnobservedEvent: (event, snapshot) => {
+      try {
+        opts.hostDeps.onUnobservedEvent?.(event, snapshot);
+      } catch {
+      }
+      const notify = opts.notify ?? notifyDesktop;
+      if (event.type === "permission.requested") {
+        void Promise.resolve(notify("Morpheus needs approval", `${event.tool}: ${event.reason}`)).catch(() => {});
+      } else if (event.type === "turn.finished") {
+        const project = snapshot.title && snapshot.title !== PLACEHOLDER_TITLE
+          ? snapshot.title
+          : snapshot.cwd.split(/[\\/]/).filter(Boolean).pop() || "Morpheus";
+        const title = event.outcome === "error"
+          ? `Run failed · ${project}`
+          : event.outcome === "aborted"
+            ? `Run stopped · ${project}`
+            : `Run finished · ${project}`;
+        void Promise.resolve(notify(title, event.response)).catch(() => {});
+      }
+    },
     sessions: {
       create(from) {
         const host = new SessionHost(deps, { cwd: from.snapshot().cwd, model: from.snapshot().model });

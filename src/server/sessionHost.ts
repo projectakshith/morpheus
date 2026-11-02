@@ -36,6 +36,7 @@ export interface SessionHostDeps {
     create(from: SessionHost): SessionHost;
     open(id: string): Promise<SessionHost | null>;
   };
+  onUnobservedEvent?: (event: MorpheusEvent, snapshot: SessionSnapshot) => void;
 }
 
 export type CommandUi = Partial<Pick<CommandContext, "openModal" | "closeModal" | "setIsModelSelectorOpen" | "setPromptHistory">>;
@@ -272,6 +273,12 @@ export class SessionHost {
     for (const listener of this.listeners) {
       try {
         listener(event);
+      } catch {
+      }
+    }
+    if (this.listeners.size === 0) {
+      try {
+        this.deps.onUnobservedEvent?.(event, this.state);
       } catch {
       }
     }
