@@ -564,9 +564,11 @@ async function buildRegistry(config: McpConfig, key: string): Promise<McpRegistr
         const remoteProperties = (remote.inputSchema as { properties?: Record<string, unknown> } | undefined)?.properties ?? {};
         const supportsTarget = "target" in remoteProperties;
         const supportsRepo = "repo" in remoteProperties;
+        const parallelSafe = (remote as typeof remote & { annotations?: { readOnlyHint?: boolean } }).annotations?.readOnlyHint === true;
         tools[name] = {
           name,
-          description: `[MCP ${serverName}] ${toolDescription(isCua, remote.name, remote.description)}`,
+          description: `[MCP ${serverName}] ${toolDescription(isCua, remote.name, remote.description)}${parallelSafe ? "\n\nMorpheus: read-only tool; may be batched with independent read-only calls." : ""}`,
+          parallelSafe,
           parameters: supportsRepo
             ? schemaWithResolvedRepo(asSchema(remote.inputSchema, isCua))
             : asSchema(remote.inputSchema, isCua),

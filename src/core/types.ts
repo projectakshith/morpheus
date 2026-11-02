@@ -44,6 +44,8 @@ export interface ToolParameterSchema {
 export interface ToolDefinition {
   name: string;
   description: string;
+  /** MCP read-only hint; safe to run beside other independent reads. */
+  parallelSafe?: boolean;
   parameters: {
     type: "object";
     properties: Record<string, ToolParameterSchema>;
