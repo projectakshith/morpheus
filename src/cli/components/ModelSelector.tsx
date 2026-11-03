@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import { Box, Text, useInput } from "ink";
 import { theme } from "../theme";
 import { truncateCells } from "../../display/cells";
@@ -16,6 +16,7 @@ import {
   wrapWords,
   formatTokens,
 } from "./ui/kit";
+import { loadFavoriteModels, saveFavoriteModels, favoriteModels } from "../../core/modelFavorites";
 import type { TokenUsage } from "../../core/types";
 
 export interface ModelOption {
@@ -417,29 +418,17 @@ export interface ModelSelectorProps {
   usage?: TokenUsage;
 }
 
-export type CategoryKey = "claude" | "codex" | "antigravity" | "local" | "cloud" | "opencode";
+export type CategoryKey = "favorites" | "claude" | "codex" | "antigravity" | "local" | "cloud" | "opencode";
 
 const CATEGORY_TABS: Array<{ key: CategoryKey; label: string; num: string }> = [
-  { key: "claude", label: "claude pro", num: "1" },
-  { key: "codex", label: "codex plus", num: "2" },
-  { key: "antigravity", label: "antigravity", num: "3" },
-  { key: "local", label: "local (free)", num: "4" },
-  { key: "cloud", label: "cloud (free)", num: "5" },
-  { key: "opencode", label: "opencode", num: "6" },
+  { key: "favorites", label: "★ favorites", num: "1" },
+  { key: "claude", label: "claude pro", num: "2" },
+  { key: "codex", label: "codex plus", num: "3" },
+  { key: "antigravity", label: "antigravity", num: "4" },
+  { key: "local", label: "local (free)", num: "5" },
+  { key: "cloud", label: "cloud (free)", num: "6" },
+  { key: "opencode", label: "opencode", num: "7" },
 ];
-
-function getInitialCategory(modelId: string, modelList: ModelOption[]): CategoryKey {
-  const match = modelList.find(
-    (m) => m.id === modelId || (m.id === "flash" && modelId.includes("flash"))
-  );
-  if (match) return match.category;
-  if (modelId.startsWith("claude/")) return "claude";
-  if (modelId.startsWith("codex/")) return "codex";
-  if (modelId.startsWith("local/")) return "local";
-  if (modelId.startsWith("cloud/")) return "cloud";
-  if (modelId.startsWith("opencode/") || modelId.startsWith("opencode-go/")) return "opencode";
-  return "antigravity";
-}
 
 export function ModelSelector({
   currentModel,
@@ -453,9 +442,12 @@ export function ModelSelector({
   usage,
 }: ModelSelectorProps) {
   const [models, setModels] = useState<ModelOption[]>(AVAILABLE_MODELS);
-  const [activeCategory, setActiveCategory] = useState<CategoryKey>(() =>
-    getInitialCategory(currentModel, AVAILABLE_MODELS)
-  );
+  const [favorites, setFavorites] = useState(loadFavoriteModels);
+  const [favoriteError, setFavoriteError] = useState(false);
+  const [savingFavorite, setSavingFavorite] = useState(false);
+  const favoriteWrite = useRef(false);
+  const favoriteList = useMemo(() => favoriteModels(models, favorites), [models, favorites]);
+  const [activeCategory, setActiveCategory] = useState<CategoryKey>("favorites");
 
   /* Fetch live dynamic models from Neo proxy if available */
   useEffect(() => {
@@ -482,9 +474,10 @@ export function ModelSelector({
   }, [baseURL]);
 
   const tabModels = useMemo(() => {
+    if (activeCategory === "favorites") return favoriteList;
     const filtered = models.filter((m) => m.category === activeCategory);
     return filtered.length > 0 ? filtered : models;
-  }, [models, activeCategory]);
+  }, [models, activeCategory, favoriteList]);
 
   const [selectedIndex, setSelectedIndex] = useState(() => {
     const idx = tabModels.findIndex(
@@ -495,11 +488,27 @@ export function ModelSelector({
 
   const switchTab = (newCat: CategoryKey) => {
     setActiveCategory(newCat);
-    const newTabModels = models.filter((m) => m.category === newCat);
+    const newTabModels = newCat === "favorites" ? favoriteList : models.filter((m) => m.category === newCat);
     const idx = newTabModels.findIndex(
       (m) => m.id === currentModel || (m.id === "flash" && currentModel.includes("flash"))
     );
     setSelectedIndex(idx >= 0 ? idx : 0);
+  };
+
+  useEffect(() => {
+    setSelectedIndex(index => Math.max(0, Math.min(index, tabModels.length - 1)));
+  }, [tabModels]);
+
+  const toggleFavorite = async () => {
+    const selected = tabModels[selectedIndex] ?? tabModels[0];
+    if (!selected || favoriteWrite.current) return;
+    const next = favorites.includes(selected.id) ? favorites.filter(id => id !== selected.id) : [...favorites, selected.id];
+    favoriteWrite.current = true;
+    setSavingFavorite(true);
+    setFavoriteError(false);
+    try { await saveFavoriteModels(next); setFavorites(next); }
+    catch { setFavoriteError(true); }
+    finally { favoriteWrite.current = false; setSavingFavorite(false); }
   };
 
   useInput((input, key) => {
@@ -508,13 +517,9 @@ export function ModelSelector({
       return;
     }
 
-    /* Direct jump to tab with numeric keys 1 - 5 */
-    if (input === "1") { switchTab("claude"); return; }
-    if (input === "2") { switchTab("codex"); return; }
-    if (input === "3") { switchTab("antigravity"); return; }
-    if (input === "4") { switchTab("local"); return; }
-    if (input === "5") { switchTab("cloud"); return; }
-    if (input === "6") { switchTab("opencode"); return; }
+    if (input === "f" || input === "F") { void toggleFavorite(); return; }
+    const section = CATEGORY_TABS.find(tab => tab.num === input);
+    if (section) { switchTab(section.key); return; }
     if (input === "0" && onInherit) { onInherit(); return; }
 
     /* Cycle tabs with Tab, Right Arrow, Left Arrow */
@@ -533,7 +538,7 @@ export function ModelSelector({
 
     /* Move up and down within active tab */
     if (key.upArrow || input === "k") {
-      setSelectedIndex((prev) => (prev > 0 ? prev - 1 : tabModels.length - 1));
+      setSelectedIndex((prev) => (prev > 0 ? prev - 1 : Math.max(0, tabModels.length - 1)));
       return;
     }
     if (key.downArrow || input === "j") {
@@ -552,9 +557,9 @@ export function ModelSelector({
   });
 
   const selectedModel = tabModels[selectedIndex] || tabModels[0];
-  const isActive = (m: ModelOption) => m.id === currentModel || (m.id === "flash" && currentModel.includes("flash"));
+  const isActive = (m?: ModelOption) => Boolean(m && (m.id === currentModel || (m.id === "flash" && currentModel.includes("flash"))));
   const selectedIsActive = isActive(selectedModel);
-  const modelUsage = usage?.byModel?.[selectedModel.id];
+  const modelUsage = selectedModel ? usage?.byModel?.[selectedModel.id] : undefined;
 
   return (
     <Modal
@@ -563,7 +568,8 @@ export function ModelSelector({
       width={width}
       height={height}
       hints={[
-        { keys: "1-5 ←→", label: "provider" },
+        { keys: "1-7 ←→", label: "section" },
+        { keys: "f", label: "favorite" },
         { keys: "↑↓", label: "move" },
         { keys: "enter", label: "use model" },
         ...(onInherit ? [{ keys: "0", label: "inherit main" }] : []),
@@ -574,7 +580,7 @@ export function ModelSelector({
         <>
           <Box height={1} flexShrink={0}>
             <Tabs
-              tabs={CATEGORY_TABS.map((t) => ({ label: t.label.replace(/ \(free\)$/, "") }))}
+              tabs={CATEGORY_TABS.map((t) => ({ label: t.key === "favorites" ? t.label : t.label.replace(/ \(free\)$/, "") }))}
               active={CATEGORY_TABS.findIndex((t) => t.key === activeCategory)}
             />
           </Box>
@@ -595,7 +601,7 @@ export function ModelSelector({
                         label={shortModelName(m)}
                         value={active ? `${contextBadge(m)} · active` : contextBadge(m)}
                         valueColor={active ? theme.accentBright : theme.muted}
-                        icon={active ? "●" : " "}
+                        icon={favorites.includes(m.id) ? "★" : active ? "●" : " "}
                         iconColor={theme.accentBright}
                         selected={idx === selectedIndex}
                         width={lw}
@@ -605,7 +611,13 @@ export function ModelSelector({
                 })}
               />
             )}
-            right={(rw, rh) => (
+            right={(rw, rh) => !selectedModel ? (
+              <Lines height={rh}>
+                <Text color={theme.text} bold>No favorites yet</Text>
+                <Text color={theme.muted}>Choose a provider with 2–7.</Text>
+                <Text color={theme.muted}>Highlight a model and press f to save it.</Text>
+              </Lines>
+            ) : (
               <Lines height={rh}>
                 <Text bold color={theme.text}>
                   {truncateCells(selectedModel.id, rw)}
@@ -614,6 +626,7 @@ export function ModelSelector({
                   <Text color={theme.muted}>{line}</Text>
                 ))}
                 <Blank />
+                <Text color={favoriteError ? theme.error : theme.muted}>{favoriteError ? "Could not save favorites · press f to retry" : savingFavorite ? "Saving favorite…" : favorites.includes(selectedModel.id) ? "★ favorite · f removes" : "f adds to favorites"}</Text>
                 {selectedIsActive ? <StatusValue status="active" detail="used for new tasks" width={rw} /> : null}
                 <KeyValue k="provider" v={selectedModel.providerName} width={rw} />
                 <KeyValue k="context" v={selectedModel.contextLimit} width={rw} />
