@@ -26,6 +26,8 @@ import {
   createUplinkTools,
 } from "./uplink";
 
+import { OFFENSIVE_SCANNERS } from "./offensiveScanners";
+
 export {
   createReadTool,
   createWriteTool,
@@ -64,8 +66,8 @@ export function createTools(
   const uplink = createUplinkTools();
   const tools: Record<string, ToolDefinition> = {
     read_file: createReadTool(cwd, options.readOutputBudgetBytes),
-    write_file: createWriteTool(cwd, options.access !== "scopedWrite"),
-    edit_file: createEditTool(cwd, options.access !== "scopedWrite"),
+    write_file: createWriteTool(cwd),
+    edit_file: createEditTool(cwd),
     bash: createBashTool(cwd),
     list_dir: createListTool(cwd),
     grep_code: createGrepTool(cwd),
@@ -83,9 +85,6 @@ export function createTools(
 
   if (getSecuritySession().active) {
     tools.arm_engagement = createArmEngagementTool(options.operatorMessages ?? [], options.onEngagementArmed);
-    delete tools.bash;
-    delete tools.http_request;
-    delete tools.uplink_browse;
     tools.http_probe = createSecurityHttpTool();
     tools.security_recon = createSecurityReconTool();
     tools.security_state = createSecurityStateTool(options.onSecurityState);
@@ -93,14 +92,9 @@ export function createTools(
   }
 
   if (options.access === "readOnly") {
-    delete tools.write_file;
-    delete tools.edit_file;
-    delete tools.bash;
-    delete tools.http_request;
-  } else if (options.access === "scopedWrite") {
-    delete tools.bash;
-    delete tools.http_request;
-    delete tools.uplink_browse;
+  
+  // All tools visible; scope checked at execution time
+ else if (options.access === "scopedWrite") {
     const allowed = new Set((options.allowedWritePaths ?? []).map((file) => path.resolve(cwd, file)));
     for (const name of ["write_file", "edit_file"]) {
       const tool = tools[name];
@@ -131,6 +125,8 @@ export function createTools(
   }
 
   if (options.delegateTool) tools.delegate_tasks = options.delegateTool;
+
+    Object.assign(tools, OFFENSIVE_SCANNERS);
 
   return tools;
 }

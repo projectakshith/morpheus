@@ -584,3 +584,131 @@ test("Agent drains steering messages between steps and incorporates guidance", a
   );
   assert.ok(steeringMsg, "Second model turn must include the injected steering message");
 });
+
+test("Agent respects shell barriers before starting later parallel reads", async () => {
+  fs.writeFileSync(path.join(workspace, "barrier-a.txt"), "before");
+  fs.writeFileSync(path.join(workspace, "barrier-b.txt"), "before");
+  scriptModel([
+    multipleToolCalls([
+      { id: "barrier", name: "bash", args: { command: "sleep 0.1; printf after > barrier-a.txt; printf after > barrier-b.txt" } },
+      { id: "after-a", name: "read_file", args: { filePath: "barrier-a.txt" } },
+      { id: "after-b", name: "read_file", args: { filePath: "barrier-b.txt" } },
+    ]),
+    text("Read after the command completed."),
+  ]);
+  const result = await runAgent("update and inspect the two files", [], { cwd: workspace, baseURL: "https://example.test/v1", apiKey: "k" });
+  const results = toolResults(result.messages);
+  assert.deepEqual(results.map(m => m.tool_call_id), ["barrier", "after-a", "after-b"]);
+  assert.match(String(results[1].content), /after/);
+  assert.match(String(results[2].content), /after/);
+});
+
+test("Agent accepts empty file content and empty replacement text", async () => {
+  fs.writeFileSync(path.join(workspace, "delete-text.txt"), "remove me");
+  scriptModel([
+    multipleToolCalls([
+      { id: "empty-file", name: "write_file", args: { filePath: "empty-file.txt", content: "" } },
+      { id: "delete-text", name: "edit_file", args: { filePath: "delete-text.txt", oldString: "remove me", newString: "" } },
+    ]),
+    text("Cleared both files."),
+  ]);
+  const result = await runAgent("clear these files", [], { cwd: workspace, baseURL: "https://example.test/v1", apiKey: "k" });
+  assert.ok(toolResults(result.messages).every(m => !m.isError));
+  assert.equal(fs.readFileSync(path.join(workspace, "empty-file.txt"), "utf8"), "");
+  assert.equal(fs.readFileSync(path.join(workspace, "delete-text.txt"), "utf8"), "");
+});
+
+test("Agent rejects malformed and non-object arguments and continues valid work", async () => {
+  const calls = ["null", "{broken"];
+  scriptModel([
+    sse([
+      { choices: [{ delta: { tool_calls: calls.map((args, index) => ({ index, id: `invalid-${index}`, function: { name: "list_dir", arguments: args } })) } }] },
+      { choices: [{ delta: {}, finish_reason: "tool_calls" }] },
+    ]),
+    toolCall("valid-after-errors", "read_file", { filePath: "big.ts" }),
+    text("Recovered from invalid tool arguments."),
+  ]);
+  const result = await runAgent("inspect files", [], { cwd: workspace, baseURL: "https://example.test/v1", apiKey: "k" });
+  const results = toolResults(result.messages);
+  assert.equal(result.error, undefined);
+  assert.ok(results.slice(0, 2).every(m => m.isError && String(m.content).includes("JSON object")));
+  assert.match(String(results[2].content), /const v0/);
+});
+
+test("Agent rejects declared argument type mismatches before file mutation", async () => {
+  const target = path.join(workspace, "wrong-content.txt");
+  fs.writeFileSync(target, "keep");
+  scriptModel([
+    toolCall("wrong-type", "write_file", { filePath: "wrong-content.txt", content: 12 }),
+    text("The invalid write was rejected."),
+  ]);
+  const result = await runAgent("write a file", [], { cwd: workspace, baseURL: "https://example.test/v1", apiKey: "k" });
+  assert.match(String(toolResults(result.messages)[0].content), /content must be string/);
+  assert.equal(fs.readFileSync(target, "utf8"), "keep");
+});
+
+test("Agent does not start a later read batch across a write barrier", async () => {
+  fs.writeFileSync(path.join(workspace, "ordered.txt"), "before");
+  scriptModel([
+    multipleToolCalls([
+      { id: "before", name: "read_file", args: { filePath: "ordered.txt" } },
+      { id: "mutation", name: "write_file", args: { filePath: "ordered.txt", content: "after" } },
+      { id: "after", name: "read_file", args: { filePath: "ordered.txt" } },
+      { id: "other", name: "read_file", args: { filePath: "big.ts" } },
+    ]),
+    text("Observed the update in order."),
+  ]);
+  const result = await runAgent("inspect, update, then inspect", [], { cwd: workspace, baseURL: "https://example.test/v1", apiKey: "k" });
+  const results = toolResults(result.messages);
+  assert.match(String(results[0].content), /before/);
+  assert.match(String(results[2].content), /after/);
+});
+
+test("Agent bounds large edit output and retains capture metadata", async () => {
+  const oldString = Array.from({ length: 1500 }, (_, i) => `before ${i}`).join("\n");
+  const newString = Array.from({ length: 1500 }, (_, i) => `after ${i}`).join("\n");
+  fs.writeFileSync(path.join(workspace, "large-edit.txt"), oldString);
+  scriptModel([
+    toolCall("large-edit", "edit_file", { filePath: "large-edit.txt", oldString, newString }),
+    text("Applied the edit."),
+  ]);
+  let metadata: Record<string, unknown> | undefined;
+  const result = await runAgent("replace the content", [], {
+    cwd: workspace, baseURL: "https://example.test/v1", apiKey: "k",
+    onToolResult: (_name, result) => { metadata = result.metadata; },
+  });
+  const output = String(toolResults(result.messages)[0].content);
+  assert.match(output, /TRUNCATED/);
+  assert.ok(Buffer.byteLength(output) < 34 * 1024);
+  assert.equal(metadata?.truncated, true);
+  assert.equal(metadata?.changed, true);
+  assert.equal(typeof metadata?.outputPath, "string");
+  assert.equal(fs.readFileSync(path.join(workspace, "large-edit.txt"), "utf8"), newString);
+});
+
+test("Agent limits concurrent tool calls to four", async () => {
+  const files = Array.from({ length: 7 }, (_, i) => `bounded-${i}.txt`);
+  for (const file of files) fs.writeFileSync(path.join(workspace, file), file);
+  scriptModel([
+    multipleToolCalls(files.map((file, i) => ({ id: `bounded-${i}`, name: "read_file", args: { filePath: file } }))),
+    text("Inspected seven files."),
+  ]);
+  const original = fsp.readFile;
+  let active = 0;
+  let peak = 0;
+  (fsp as any).readFile = async (...args: Parameters<typeof fsp.readFile>) => {
+    if (!files.includes(path.basename(String(args[0])))) return original(...args);
+    active++;
+    peak = Math.max(peak, active);
+    try {
+      await new Promise(resolve => setTimeout(resolve, 20));
+      return await original(...args);
+    } finally { active--; }
+  };
+  try {
+    const result = await runAgent("inspect seven files", [], { cwd: workspace, baseURL: "https://example.test/v1", apiKey: "k" });
+    assert.equal(result.error, undefined);
+    assert.equal(toolResults(result.messages).length, 7);
+    assert.equal(peak, 4);
+  } finally { (fsp as any).readFile = original; }
+});

@@ -18,7 +18,8 @@ export interface HttpRequestParams {
  * Returns formatted status code, response headers, and response body.
  */
 export async function executeHttpRequest(
-  params: HttpRequestParams
+  params: HttpRequestParams,
+  signal?: AbortSignal
 ): Promise<ToolResult> {
   const { url, method = "GET", headers = {}, body, timeoutMs = 15000 } = params;
 
@@ -30,7 +31,10 @@ export async function executeHttpRequest(
     throw new Error(`Invalid URL '${url}'. Must start with http:// or https://`);
   }
 
+  if (signal?.aborted) return { output: "[HTTP request cancelled before execution.]", metadata: { isError: true, cancelled: true } };
   const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  signal?.addEventListener("abort", onAbort, { once: true });
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
@@ -58,7 +62,6 @@ export async function executeHttpRequest(
     }
 
     const response = await fetch(url, fetchOptions);
-    clearTimeout(timer);
 
     const statusLine = `HTTP/${response.status} ${response.statusText}`;
     const responseHeaders: Record<string, string> = {};
@@ -95,7 +98,8 @@ export async function executeHttpRequest(
     };
   } catch (err: unknown) {
     clearTimeout(timer);
-    if (err instanceof Error && err.name === "AbortError") {
+    if (signal?.aborted) return { output: "[HTTP request cancelled by user.]", metadata: { isError: true, cancelled: true } };
+    if (controller.signal.aborted) {
       throw new Error(`HTTP request timed out after ${timeoutMs}ms: ${url}`);
     }
     const message = formatError(err);
@@ -107,6 +111,9 @@ export async function executeHttpRequest(
       );
     }
     throw new Error(`HTTP request failed: ${message}`);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", onAbort);
   }
 }
 
@@ -143,9 +150,9 @@ export function createHttpTool(): ToolDefinition {
       },
       required: ["url"],
     },
-    execute: async (params: Record<string, any>) => {
+    execute: async (params: Record<string, any>, _cwd, signal) => {
       try {
-        return await executeHttpRequest(params as unknown as HttpRequestParams);
+        return await executeHttpRequest(params as unknown as HttpRequestParams, signal);
       } catch (err: unknown) {
         return `Error: ${formatError(err)}`;
       }

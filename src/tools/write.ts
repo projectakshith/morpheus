@@ -12,7 +12,7 @@ export interface WriteFileParams {
 export async function writeFile(
   params: WriteFileParams,
   cwd: string = process.cwd(),
-  allowFallback = true
+  allowFallback = false
 ): Promise<ToolResult> {
   let fullPath = resolvePath(params.filePath, cwd);
   if (allowFallback && !(await exists(fullPath))) {
@@ -36,7 +36,7 @@ export async function writeFile(
   };
 }
 
-export function createWriteTool(cwd: string = process.cwd(), allowFallback = true): ToolDefinition {
+export function createWriteTool(cwd: string = process.cwd(), allowFallback = false): ToolDefinition {
   return {
     name: "write_file",
     description:

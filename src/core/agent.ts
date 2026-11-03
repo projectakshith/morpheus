@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { createTools } from "../tools/index";
+import { truncateOutput } from "../tools/construct";
 import { createMcpTools } from "../tools/mcp";
 import { Operator } from "../provider/operator";
 import { gatherContext, buildSystemPrompt } from "./context";
@@ -19,6 +20,7 @@ import { matchSkills } from "./skills";
 import { createDelegateTasksTool, createSubagentRunnerOptions, resolveSubagentOptions } from "./subagents";
 import { classifyTaskArchetype, getWorkflow, formatWorkflowPrompt } from "./workflows";
 import { saveWorkflowArtifact } from "./artifacts";
+import { parseToolArguments, invalidToolArguments } from "./toolArguments";
 import { permissionReason } from "./permissions";
 import {
   calculateInitialStepBudget,
@@ -85,7 +87,7 @@ function targetsOverlap(a: string, b: string): boolean {
 function missingRequiredArguments(tool: ToolDefinition, args: Record<string, unknown>): string[] {
   return (tool.parameters.required ?? []).filter((key) => {
     const value = args[key];
-    return value === undefined || value === null || (typeof value === "string" && value.trim() === "");
+    return value === undefined;
   });
 }
 
@@ -136,6 +138,10 @@ async function executeToolSafely(
     };
   }
 
+  const invalid = invalidToolArguments(tool, args);
+  if (invalid.length) return { output: `Error: Invalid arguments for ${tool.name}: ${invalid.join("; ")}`, isError: true };
+  if (signal?.aborted) return { output: "[Tool cancelled before execution.]", isError: true, metadata: { cancelled: true } };
+
   try {
     const res = await tool.execute(args, cwd, signal);
     const output = typeof res === "string" ? res : res.output;
@@ -143,7 +149,19 @@ async function executeToolSafely(
       output,
       typeof res === "object" ? (res.metadata?.isError as boolean) : undefined
     );
-    return { output, isError, metadata: typeof res === "object" ? res.metadata : undefined };
+    const metadata = typeof res === "object" ? res.metadata : undefined;
+    // Apply the same text budget to built-ins and connected tools. A capture
+    // failure must not turn an already-completed mutation into an action error.
+    try {
+      const bounded = await truncateOutput(output, { toolName: tool.name });
+      return { output: bounded.content, isError, metadata: {
+        ...metadata,
+        ...(bounded.truncated ? { truncated: true, outputPath: bounded.outputPath } : {}),
+      } };
+    } catch {
+      return { output: `${Buffer.from(output).subarray(0, 24 * 1024).toString("utf8")}\n[Output preview limited; full capture could not be saved.]`, isError,
+        metadata: { ...metadata, truncated: true, captureFailed: true } };
+    }
   } catch (err: unknown) {
     return { output: `Error: ${formatError(err)}`, isError: true };
   }
@@ -672,6 +690,7 @@ export async function runAgent(
      * together. Results are appended in model order for a valid transcript. */
     const parallelResults = new Map<string, ReturnType<typeof executeToolSafely>>();
     const parallelStartedCallIds = new Set<string>();
+    const parallelDurations = new Map<string, number>();
     const parallelReadTools = new Set(["read_file", "list_dir", "grep_code", "outline_code"]);
     const parallelKind = (name: string, args: Record<string, unknown>): "read" | "write" | null => {
       if (parallelReadTools.has(name) || name === "uplink_search" || tools[name]?.parallelSafe === true) return "read";
@@ -683,24 +702,24 @@ export async function runAgent(
     const availableReadTokens = Math.max(256, tokenSafetyCeiling - currentPromptTokens - reserveTokens);
     const readOutputBytes = Math.min(16 * 1024, availableReadTokens * 4);
     activeReadOutputBudgetBytes = Math.max(1024, readOutputBytes);
-    for (let start = 0; start < toolCalls.length;) {
-      if (loopStopReason || options.abortSignal?.aborted) break;
+    const startParallelBatch = async (start: number) => {
+      if (loopStopReason || options.abortSignal?.aborted || parallelStartedCallIds.has(toolCalls[start].id)) return;
       const first = toolCalls[start];
       let firstArgs: Record<string, unknown>;
-      try { firstArgs = JSON.parse(first.function.arguments || "{}"); }
-      catch { start++; continue; }
+      try { firstArgs = parseToolArguments(first.function.arguments); }
+      catch { return; }
       const kind = parallelKind(first.function.name, firstArgs);
-      if (!kind) { start++; continue; }
+      if (!kind) return;
       let end = start + 1;
-      while (end < toolCalls.length) {
+      while (end < toolCalls.length && end - start < 4) {
         let args: Record<string, unknown>;
-        try { args = JSON.parse(toolCalls[end].function.arguments || "{}"); }
+        try { args = parseToolArguments(toolCalls[end].function.arguments); }
         catch { break; }
         if (parallelKind(toolCalls[end].function.name, args) !== kind) break;
         end++;
       }
       const batch = toolCalls.slice(start, end);
-      if (batch.length < 2) { start = end; continue; }
+      if (batch.length < 2) return;
 
       const prepared: { call: ToolCall; name: string; args: Record<string, unknown>; tool: ToolDefinition }[] = [];
       const batchKeys = new Set<string>();
@@ -708,12 +727,12 @@ export async function runAgent(
       let canRunTogether = true;
       for (const call of batch) {
         let args: Record<string, unknown>;
-        try { args = JSON.parse(call.function.arguments || "{}"); }
+        try { args = parseToolArguments(call.function.arguments); }
         catch { canRunTogether = false; break; }
         const name = call.function.name;
         const tool = tools[name];
         const key = `${name}:${JSON.stringify(args)}`;
-        if (!tool || batchKeys.has(key) || callGuard.check(name, args, stepCount, compactedMessages).skip) {
+        if (!tool || invalidToolArguments(tool, args).length || batchKeys.has(key) || callGuard.check(name, args, stepCount, compactedMessages).skip) {
           canRunTogether = false;
           break;
         }
@@ -725,7 +744,7 @@ export async function runAgent(
         let writeTarget: string | undefined;
         if (kind === "write") {
           writeTarget = await existingParallelWriteTarget(cwd, args.filePath) ?? undefined;
-          // New files use fuzzy path fallback today; keep those writes ordered.
+          // Keep new-file creation ordered; only verified existing targets may overlap.
           if (!writeTarget || writeTargets.some((target) => targetsOverlap(target, writeTarget!))) {
             canRunTogether = false;
             break;
@@ -737,9 +756,13 @@ export async function runAgent(
       if (canRunTogether && prepared.length === batch.length) {
         if (kind === "read") activeReadOutputBudgetBytes = Math.max(1024, Math.floor(readOutputBytes / batch.length));
         for (const item of prepared) {
+          const startedAt = Date.now();
           parallelResults.set(
             item.call.id,
-            executeToolSafely(item.tool, item.args, cwd, options.abortSignal)
+            executeToolSafely(item.tool, item.args, cwd, options.abortSignal).then((result) => {
+              parallelDurations.set(item.call.id, Date.now() - startedAt);
+              return result;
+            })
           );
         }
         for (const item of prepared) {
@@ -750,25 +773,33 @@ export async function runAgent(
         /* Each read tool captures this budget synchronously when execution starts. */
         activeReadOutputBudgetBytes = Math.max(1024, readOutputBytes);
       }
-      start = end;
-    }
+    };
 
     /* Count new, in-workspace information as progress; unique command text alone is insufficient. */
     let stepMadeProgress = false;
     /* Screenshots are appended after every tool result so tool messages stay contiguous. */
     const stepVisuals: ChatMessage[] = [];
 
-    for (const toolCall of toolCalls) {
+    for (const [callIndex, toolCall] of toolCalls.entries()) {
+      await startParallelBatch(callIndex);
       const toolName = toolCall.function.name;
       let parsedArgs: Record<string, unknown> = {};
+      let argumentError: string | undefined;
       try {
-        parsedArgs = JSON.parse(toolCall.function.arguments || "{}");
+        parsedArgs = parseToolArguments(toolCall.function.arguments);
       } catch {
-        parsedArgs = { raw: toolCall.function.arguments };
+        argumentError = "Error: Tool arguments must be a valid JSON object.";
       }
 
       const targetTool = tools[toolName];
-      if (targetTool) parsedArgs = completeGroundedMcpArguments(targetTool, parsedArgs, prompt);
+      if (targetTool && !argumentError) {
+        parsedArgs = completeGroundedMcpArguments(targetTool, parsedArgs, prompt);
+        const invalid = invalidToolArguments(targetTool, parsedArgs);
+        // Keep the existing, more specific missing-argument diagnostic.
+        if (invalid.length && !missingRequiredArguments(targetTool, parsedArgs).length) {
+          argumentError = `Error: Invalid arguments for ${toolName}: ${invalid.join("; ")}`;
+        }
+      }
       if (!parallelStartedCallIds.has(toolCall.id)) {
         options.onToolCall?.(toolName, parsedArgs, toolCall.id);
         await logger.logToolCall(stepCount, toolName, parsedArgs);
@@ -779,6 +810,7 @@ export async function runAgent(
       let toolExecuted = false;
       let deferredPermission = false;
       let toolChanged = true;
+      let resultMetadata: Record<string, unknown> = {};
       let toolImages: { mimeType: string; data: string }[] = [];
       if (toolName.startsWith("mcp_cua_")) activateComputerUse();
       const missingArguments = targetTool ? missingRequiredArguments(targetTool, parsedArgs) : [];
@@ -788,6 +820,9 @@ export async function runAgent(
       } else if (options.abortSignal?.aborted) {
         wasAborted = true;
         outputStr = "[Tool cancelled before execution.]";
+      } else if (argumentError) {
+        outputStr = argumentError;
+        isError = true;
       } else if (targetTool && missingArguments.length > 0) {
         outputStr = `${missingArgumentMessage(targetTool, missingArguments)} Those values could not be grounded, so this tool is temporarily withheld while other work continues.`;
         suppressedInvalidTools.add(toolName);
@@ -849,6 +884,7 @@ export async function runAgent(
             : await executeToolSafely(targetTool, parsedArgs, cwd, options.abortSignal);
           outputStr = executed.output;
           isError = executed.isError;
+          resultMetadata = executed.metadata ?? {};
           toolChanged = executed.metadata?.changed !== false;
           const images = executed.metadata?.mcpImages;
           if (Array.isArray(images)) {
@@ -858,7 +894,7 @@ export async function runAgent(
                 typeof image.data === "string" && image.data.length <= 7_000_000)
             );
           }
-          const toolDurationMs = Date.now() - toolStartedAt;
+          const toolDurationMs = parallelDurations.get(toolCall.id) ?? (Date.now() - toolStartedAt);
           callGuard.record(toolName, parsedArgs, stepCount, toolCall.id, outputStr, isError);
           const requestedPath =
             parsedArgs.filePath ?? parsedArgs.dirPath ?? parsedArgs.searchPath ?? parsedArgs.path;
@@ -889,7 +925,7 @@ export async function runAgent(
         }
       }
 
-      if (!deferredPermission) options.onToolResult?.(toolName, { output: outputStr, metadata: { isError } }, toolCall.id);
+      if (!deferredPermission) options.onToolResult?.(toolName, { output: outputStr, metadata: { ...resultMetadata, isError } }, toolCall.id);
       await logger.logToolResult(stepCount, toolName, outputStr, isError);
       if (options.abortSignal?.aborted) wasAborted = true;
 

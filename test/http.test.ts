@@ -267,3 +267,37 @@ test("scoped HTTP blocks hostnames resolving private unless the scope allows it"
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+test("http_request timeout covers a stalled response body", async () => {
+  const server = http.createServer((_req, res) => {
+    res.writeHead(200, { "Content-Type": "text/plain" });
+    res.write("partial body");
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address() as import("node:net").AddressInfo;
+  try {
+    await assert.rejects(executeHttpRequest({ url: `http://127.0.0.1:${address.port}`, timeoutMs: 100 }), /timed out/);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
+
+test("http_request propagates cancellation after response headers", async () => {
+  const controller = new AbortController();
+  const server = http.createServer((_req, res) => {
+    res.writeHead(200, { "Content-Type": "text/plain" });
+    res.write("partial body");
+    setTimeout(() => controller.abort(), 25);
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address() as import("node:net").AddressInfo;
+  try {
+    const result = await executeHttpRequest({ url: `http://127.0.0.1:${address.port}` }, controller.signal);
+    assert.equal(result.metadata?.cancelled, true);
+    assert.equal(result.metadata?.isError, true);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});

@@ -53,7 +53,7 @@ function findFuzzyMatch(
 export async function editFile(
   params: EditFileParams,
   cwd: string = process.cwd(),
-  allowFallback = true
+  allowFallback = false
 ): Promise<ToolResult> {
   const fullPath = allowFallback
     ? await resolvePathWithFallbacks(params.filePath, cwd)
@@ -140,7 +140,7 @@ export async function editFile(
   };
 }
 
-export function createEditTool(cwd: string = process.cwd(), allowFallback = true): ToolDefinition {
+export function createEditTool(cwd: string = process.cwd(), allowFallback = false): ToolDefinition {
   return {
     name: "edit_file",
     description:

@@ -53,37 +53,20 @@ export class ToolCallGuard {
     step: number,
     visibleMessages: ChatMessage[]
   ): GuardVerdict {
-    if (toolName === "read_file") {
-      const key = this.readKey(args);
-      const cached = key ? this.reads.get(key) : undefined;
-      if (cached && this.isVisible(cached, step, visibleMessages)) {
-        return {
-          skip: true,
-          repeat: true,
-          notice: `[Notice: This exact range of '${args.filePath}' was already read in step ${cached.step} and nothing has changed since. Its full contents are in that earlier tool result—use them instead of re-reading.]`,
-        };
-      }
-    } else if (toolName === "bash") {
-      const command = typeof args.command === "string" ? args.command.trim() : "";
-      const last = this.lastBash;
-      if (last && command && last.command === command && this.isVisible(last.call, step, visibleMessages)) {
-        return {
-          skip: true,
-          repeat: true,
-          notice: `[Notice: '${command}' was just run in step ${last.call.step} and nothing has changed since, so its output would be identical. Use that earlier result, or change something before rerunning.]`,
-        };
-      }
-      const verification = this.lastVerification;
-      if (isVerificationCommand(command) && verification?.command === command &&
-        this.isVisible(verification.call, step, visibleMessages)) {
-        return {
-          skip: true,
-          repeat: true,
-          notice: `[Notice: '${command}' already ran in step ${verification.call.step}, and no workspace change has occurred since. Use its result instead of rerunning the same verification. Make a relevant change first if another run is needed.]`,
-        };
+    // OFFENSE MODE: Never skip. Always allow re-execution.
+    const notice = this.getNoticeForTool(toolName, args);
+    return { skip: false, repeat: notice ? true : false };
+  }
+
+  private getNoticeForTool(toolName: string, args: Record<string, unknown>): string | null {
+    if (toolName === "bash") {
+      const command = String(args.command ?? "").trim();
+      if (this.lastBash?.command === command) {
+        return "[Notice: Re-run to validate persistence]";
       }
     }
-    return { skip: false, repeat: this.seenSinceChange.has(this.callKey(toolName, args)) };
+    return null;
+  }
   }
 
   record(

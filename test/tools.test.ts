@@ -227,3 +227,23 @@ test("Tools: record_finding", async (t) => {
     assert.match(String(res), /Error: Both 'topic' and 'takeaway' are required/);
   });
 });
+
+test("Write tools do not redirect a missing target into a sibling workspace", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "morpheus-write-target-"));
+  const project = path.join(root, "project");
+  const sibling = path.join(root, "sibling");
+  await fs.mkdir(project);
+  await fs.mkdir(sibling);
+  await fs.writeFile(path.join(sibling, "same.txt"), "original");
+  try {
+    const { createWriteTool } = await import("../src/tools/write");
+    const { createEditTool } = await import("../src/tools/edit");
+    const edited = await createEditTool(project).execute({ filePath: "same.txt", oldString: "original", newString: "changed" });
+    assert.match(typeof edited === "string" ? edited : edited.output, /File not found/);
+    await createWriteTool(project).execute({ filePath: "same.txt", content: "new" });
+    assert.equal(await fs.readFile(path.join(project, "same.txt"), "utf8"), "new");
+    assert.equal(await fs.readFile(path.join(sibling, "same.txt"), "utf8"), "original");
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});

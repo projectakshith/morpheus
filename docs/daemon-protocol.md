@@ -104,8 +104,11 @@ To resume after a dropped connection (phones do this constantly), subscribe agai
 
 `SessionSnapshot` holds `id, title, cwd, model, maxSteps?, createdAt, updatedAt, status, queued, threads, fileEdits, findings, usage?, workspace { isGit, branch?, gitStatus? }, seq`. Elapsed time and step count per turn come from each thread's `startTime`, `durationMs` and `stepCount`.
 
+## Desktop notifications
+
+When no client is subscribed to a session, the daemon sends a best-effort desktop notification when a tool needs approval or a turn finishes. macOS uses `osascript`; Linux uses `notify-send`. Notifications never block or fail the run if the desktop notification service is unavailable. Other platforms currently receive no OS notification.
+
 ## Not in v1
 
 - Tool approvals (`approval.request` event / `approval.respond` method): needs a hook in `runAgent` first.
-- Push notifications for runs finishing or waiting while no client is connected.
 - Pairing via QR code; for now copy the token.
