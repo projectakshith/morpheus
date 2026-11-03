@@ -111,14 +111,14 @@ export async function loadLatestSession(cwd?: string): Promise<SessionData | nul
         const parsed = JSON.parse(rawMeta) as { id?: string; cwd?: string };
         if (parsed.id && (!cwd || parsed.cwd === cwd)) {
           const direct = await loadSession(parsed.id);
-          if (direct) return direct;
+          if (direct && direct.threads?.length) return direct;
         }
       } catch {
         /* Fall back to directory scan */
       }
     }
 
-    const summaries = await listSessions(cwd, 1);
+    const summaries = await listResumableSessions(cwd, 1);
     if (summaries.length > 0) {
       return loadSession(summaries[0].id);
     }
@@ -166,6 +166,12 @@ export async function listSessions(cwd?: string, limit = 20): Promise<SessionSum
   } catch {
     return [];
   }
+}
+
+/** Sessions suitable for resuming; ignore snapshots created before the first turn. */
+export async function listResumableSessions(cwd?: string, limit = 20): Promise<SessionSummary[]> {
+  const sessions = await listSessions(cwd, Number.MAX_SAFE_INTEGER);
+  return sessions.filter((session) => session.turnCount > 0).slice(0, limit);
 }
 
 export async function deleteSession(id: string): Promise<boolean> {

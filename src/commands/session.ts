@@ -5,7 +5,7 @@
 import fs from "node:fs/promises";
 import type { CommandHandler, CommandContext } from "./types";
 import type { Thread } from "../core/thread";
-import { listSessions, loadSession } from "../core/session";
+import { listResumableSessions, loadSession } from "../core/session";
 import { LOGS_DIR } from "../core/logger";
 
 function formatAge(timestamp: number): string {
@@ -123,7 +123,7 @@ export class SessionCommand implements CommandHandler {
 
     /* /sessions or /session list: list past sessions in text mode */
     if (trimmed === "/sessions" || sub === "list" || sub === "ls" || trimmed === "/resume") {
-      const summaries = await listSessions(undefined, 10);
+      const summaries = await listResumableSessions(undefined, 10);
       if (summaries.length === 0) {
         this.createFeedbackThread(
           ctx,

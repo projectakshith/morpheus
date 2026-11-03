@@ -1,10 +1,11 @@
 import React, { useState, useEffect } from "react";
 import { Text, useInput } from "ink";
-import { listSessions, deleteSession, type SessionSummary } from "../../core/session";
+import { listResumableSessions, deleteSession, type SessionSummary } from "../../core/session";
 import { theme } from "../theme";
 import { displayTitle } from "../../core/sessionTitle";
 import { truncateCells } from "../../display/cells";
 import { providerOf, providerLabel } from "../providers";
+import { glyphs } from "../glyphs";
 import { Modal, Split, Section, RowList, Lines, ListRow, KeyValue, StatusValue, Callout, Blank, type Row } from "./ui/kit";
 
 function formatAge(timestamp: number): string {
@@ -64,7 +65,7 @@ export function SessionSelector({
 
   const loadList = async () => {
     try {
-      const list = await listSessions(process.cwd(), 30);
+      const list = await listResumableSessions(process.cwd(), 30);
       setSessions(list.sort((a, b) => b.updatedAt - a.updatedAt));
     } catch {
       setSessions([]);
@@ -155,7 +156,7 @@ export function SessionSelector({
               {
                 key: "new",
                 focus: selectedIndex === 0,
-                node: <ListRow label="+ new session" selected={selectedIndex === 0} width={lw} />,
+                node: <ListRow label="new session" icon={glyphs.spark} iconColor={theme.accentBright} selected={selectedIndex === 0} width={lw} />,
               },
             ];
             if (isLoading) rows.push({ key: "loading", node: <Text color={theme.muted}>  loading…</Text> });
@@ -177,7 +178,7 @@ export function SessionSelector({
                     label={displayTitle(sess.title, sess.createdAt)}
                     value={current ? "open" : timeOfDay(sess.updatedAt)}
                     valueColor={current ? theme.accentBright : theme.muted}
-                    icon={current ? "●" : " "}
+                    icon={current ? glyphs.bulletOpen : glyphs.folder}
                     iconColor={theme.accentBright}
                     selected={selectedIndex === i + 1}
                     width={lw}
