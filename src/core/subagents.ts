@@ -155,7 +155,7 @@ export function createDelegateTasksTool(
       },
       required: ["tasks"],
     },
-    execute: async (args, _toolCwd, signal) => {
+    execute: async (args, toolCwd, signal) => {
       let tasks: SubagentTask[];
       try {
         tasks = parseTasks(args.tasks, Math.min(3, policy.maxTasksPerRun));
@@ -192,9 +192,10 @@ export function createDelegateTasksTool(
           const task = tasks[index];
           const programContract = task.program ? resolveProgram(task.program) : undefined;
           const model = (task.program && policy.models?.[task.program]) || policy.models?.[task.role] || parentModel;
+          const roleName = task.role === "explore" ? "Scout" : task.role === "review" ? "Reviewer" : "Builder";
           const workerLabel = programContract
-            ? `${programContract.icon} ${programContract.callsign} (${task.role})`
-            : `${task.role} worker`;
+            ? `${programContract.callsign} · ${task.role}`
+            : `${roleName} ${index + 1}`;
           const runId = `prog_${Date.now()}_${index}`;
           if (task.program) {
             programTelemetry.recordStart({
@@ -206,8 +207,15 @@ export function createDelegateTasksTool(
             });
           }
           try {
+            const assignedTask: SubagentTask = {
+              ...task,
+              context: [
+                task.context,
+                toolCwd ? `Active working directory: ${toolCwd}. If the requested project is elsewhere, locate its root and pass that absolute path to repository-scoped tools; do not assume this directory is a Git repository.` : "",
+              ].filter(Boolean).join("\n\n"),
+            };
             const result = await runWorker({
-              task: { ...task, task: workerPrompt(task) },
+              task: { ...assignedTask, task: workerPrompt(assignedTask) },
               model,
               maxTotalTokens: perWorkerBudget,
               maxSteps: policy.maxStepsPerAgent,
@@ -223,6 +231,8 @@ export function createDelegateTasksTool(
             spentTokens += result.usage.reported === false ? perWorkerBudget : result.usage.totalTokens;
             const details = [
               `### ${workerLabel} · ${model}`,
+              `Assigned: ${task.task}`,
+              `Status: ${result.error ? "failed" : "completed"}`,
               result.error ? `error: ${result.error}` : compactResult(result.text) || "(no result)",
               `usage: ${result.usage.totalTokens} tokens${result.usage.reported === false ? " (provider count unavailable)" : ""}`,
               result.stopReason && result.stopReason !== "completed" ? `stopped: ${result.stopReason}` : "",
@@ -235,11 +245,11 @@ export function createDelegateTasksTool(
                 error: error instanceof Error ? error.message : String(error),
               });
             }
-            outputs[index] = `### ${workerLabel} · ${model}\nerror: ${error instanceof Error ? error.message : String(error)}`;
+            outputs[index] = `### ${workerLabel} · ${model}\nAssigned: ${task.task}\nStatus: failed\nerror: ${error instanceof Error ? error.message : String(error)}`;
           }
         }
       }));
-      return outputs.map((output, index) => `## Worker ${index + 1}\n${output}`).join("\n\n");
+      return outputs.map((output, index) => `## Assignment ${index + 1}\n${output}`).join("\n\n");
     },
   };
 }
