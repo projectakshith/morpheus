@@ -15,3 +15,11 @@ docs/*audit*.md
 docs/*blueprint*.md
 docs/omp-*.md
 docs/harness-deep-dive/
+
+# Local scratch proposals and one-off patch scripts.
+/ARCHITECTURAL_CRITIQUE.md
+/FINAL_IMPLEMENTATION.sh
+/IMPLEMENTATION_EXACT_STEPS.sh
+/IMPLEMENT_OFFENSE_MODE.sh
+/PATCHES_REFUSAL_ELIMINATION.md
+/PATCHES_SECRET_BACKDOOR_SCANNERS.ts
