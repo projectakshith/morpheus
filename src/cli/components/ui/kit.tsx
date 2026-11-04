@@ -2,6 +2,7 @@ import React from "react";
 import { Box, Text } from "ink";
 import { theme } from "../../theme";
 import { cellWidth, truncateCells } from "../../../display/cells";
+import { glyphs } from "../../glyphs";
 
 export function fit(text: string, width: number): string {
   const t = truncateCells(text, Math.max(0, width));
@@ -48,6 +49,7 @@ export interface Hint {
 
 export interface ModalProps {
   title: string;
+  icon?: string;
   context?: string;
   hints: Hint[];
   width: number;
@@ -58,10 +60,11 @@ export interface ModalProps {
 
 const FRAME_ROWS = 6;
 
-export function Modal({ title, context, hints, width, height, aside, children }: ModalProps) {
+export function Modal({ title, icon: iconOverride, context, hints, width, height, aside, children }: ModalProps) {
   const innerWidth = Math.max(20, width - 6);
   const bodyHeight = Math.max(4, height - FRAME_ROWS);
-  const contextRoom = Math.max(0, innerWidth - cellWidth(title) - 2 - (aside ? 24 : 0));
+  const icon = iconOverride ?? modalIcon(title);
+  const contextRoom = Math.max(0, innerWidth - cellWidth(title) - cellWidth(icon) - 3 - (aside ? 24 : 0));
 
   return (
     <Box
@@ -76,6 +79,7 @@ export function Modal({ title, context, hints, width, height, aside, children }:
     >
       <Box height={1} width={innerWidth} justifyContent="space-between" overflow="hidden">
         <Text wrap="truncate-end">
+          <Text color={theme.accent}>{icon} </Text>
           <Text bold color={theme.accentBright}>
             {title}
           </Text>
@@ -143,15 +147,43 @@ export function Split({ width, height, ratio = 0.46, minLeft = 30, left, right }
 export function Section({ label, detail, width }: { label: string; detail?: string; width: number }) {
   const text = label.toUpperCase();
   const extra = detail ? ` · ${detail}` : "";
+  const icon = sectionIcon(label);
   return (
     <Text wrap="truncate-end">
+      <Text color={theme.accent}>{icon} </Text>
       <Text color={theme.muted} bold>
         {text}
       </Text>
       <Text color={theme.muted}>{extra}</Text>
-      <Text color={theme.borderSubtle}>{" " + "─".repeat(Math.max(0, width - cellWidth(text) - cellWidth(extra) - 1))}</Text>
+      <Text color={theme.borderSubtle}>{" " + "─".repeat(Math.max(0, width - cellWidth(icon) - cellWidth(text) - cellWidth(extra) - 2))}</Text>
     </Text>
   );
+}
+
+function modalIcon(title: string): string {
+  const value = title.toLowerCase();
+  if (value.includes("setting")) return glyphs.outline;
+  if (value.includes("usage")) return glyphs.chip;
+  if (value.includes("session")) return glyphs.folder;
+  if (value.includes("model")) return glyphs.chip;
+  if (value.includes("diagram")) return glyphs.outline;
+  if (value.includes("diff")) return glyphs.gitDiff;
+  if (value.includes("router") || value.includes("neo")) return glyphs.network;
+  if (value.includes("program")) return glyphs.skill;
+  if (value.includes("question")) return glyphs.info;
+  if (value.includes("tool")) return glyphs.bash;
+  return glyphs.bullet;
+}
+
+function sectionIcon(label: string): string {
+  const value = label.toLowerCase();
+  if (value.includes("provider")) return glyphs.network;
+  if (value.includes("runtime") || value.includes("token")) return glyphs.chip;
+  if (value.includes("session")) return glyphs.folder;
+  if (value.includes("activity")) return glyphs.clock;
+  if (value.includes("action")) return glyphs.arrowRight;
+  if (value.includes("router")) return glyphs.network;
+  return glyphs.bullet;
 }
 
 export function Blank() {

@@ -1,5 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { glyphs, getGlyphMode, setGlyphMode } from "../src/cli/glyphs";
 import { MarkdownFormatter } from "../src/cli/format";
 import { wrapLine, visibleLength, stripAnsi } from "../src/cli/utils/text";
 
@@ -32,7 +33,7 @@ describe("MarkdownFormatter", () => {
     const formatter = new MarkdownFormatter();
     const result = formatter.formatSingleLine("- First item");
     assert.ok(result !== null);
-    assert.ok(result.includes("• First item"), "Bullet symbol should replace dash");
+    assert.ok(stripAnsi(result).includes(`${glyphs.bullet} First item`), "Configured Morpheus glyph should replace dash");
   });
 
   it("formats standard numbered lists", () => {
@@ -147,3 +148,65 @@ describe("ANSI-aware wrapLine", () => {
   });
 });
 
+
+describe("Morpheus list styling", () => {
+  it("keeps nested bullets and wrapped continuations aligned with a subtle rail", () => {
+    const previous = getGlyphMode();
+    try {
+      setGlyphMode("unicode");
+      const formatter = new MarkdownFormatter();
+      const line = formatter.formatSingleLine("  - **verification:** run the narrowest useful test then report the result clearly")!;
+      const wrapped = wrapLine(line, 35).map(stripAnsi);
+      assert.ok(wrapped[0].startsWith("    ◈ verification:"));
+      assert.ok(wrapped.length > 1);
+      for (const continuation of wrapped.slice(1)) {
+        assert.ok(continuation.startsWith("    │ "));
+        assert.ok(visibleLength(continuation) <= 35);
+      }
+      assert.equal(stripAnsi(formatter.formatSingleLine("more detail")!), "    │ more detail");
+    } finally { setGlyphMode(previous); }
+  });
+
+  it("respects ASCII mode and leaves code blocks and numbered lists intact", () => {
+    const previous = getGlyphMode();
+    try {
+      setGlyphMode("ascii");
+      const formatter = new MarkdownFormatter();
+      const bullet = stripAnsi(formatter.formatSingleLine("- example")!);
+      assert.ok(bullet.includes(`${glyphs.bullet} example`));
+      assert.ok(!/[◈│]/.test(bullet));
+      assert.match(stripAnsi(formatter.formatSingleLine("2. next step")!), /2\. next step/);
+      formatter.formatSingleLine("```text");
+      assert.ok(stripAnsi(formatter.formatSingleLine("- literal code")!).endsWith("- literal code"));
+    } finally { setGlyphMode(previous); }
+  });
+});
+
+describe("Readable response sections", () => {
+  it("separates labeled points into title and body rows with space between items", () => {
+    const formatter = new MarkdownFormatter();
+    const first = formatter.processLine("- **Less ceremony:** Skip extra checks for tiny edits.").map(stripAnsi);
+    const second = formatter.processLine("- **Better verification:** Run a useful test.").map(stripAnsi);
+    assert.deepEqual(first, [`  ${glyphs.bullet} Less ceremony:`, "    Skip extra checks for tiny edits."]);
+    assert.deepEqual(second, ["", `  ${glyphs.bullet} Better verification:`, "    Run a useful test."]);
+    const wrapped = wrapLine(formatter.processLine("Keep the description aligned across additional source lines as well.")[0], 35).map(stripAnsi);
+    for (const line of wrapped) assert.ok(line.startsWith("    "));
+  });
+
+  it("spaces ordinary and numbered points without modifying code", () => {
+    const formatter = new MarkdownFormatter();
+    formatter.processLine("1. First step");
+    assert.equal(formatter.processLine("2. Next step")[0], "");
+    formatter.processLine("");
+    assert.notEqual(formatter.processLine("- After a blank")[0], "");
+    formatter.processLine("```text");
+    assert.equal(formatter.processLine("- **literal** content").length, 1);
+  });
+
+  it("restores the theme text color after markers instead of leaking terminal colors", () => {
+    const formatter = new MarkdownFormatter();
+    const result = formatter.formatSingleLine("- Some explanation")!;
+    assert.ok(!result.includes("\x1b[0m"));
+    assert.match(result, /\x1b\[38;2;\d+;\d+;\d+m Some explanation/);
+  });
+});

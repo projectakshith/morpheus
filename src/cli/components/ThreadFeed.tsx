@@ -6,9 +6,10 @@ import type { FeedLine, Thread, ThreadStep } from "../types";
 import { MarkdownFormatter } from "../format";
 import { wrapLine, visibleLength } from "../utils/text";
 import { buildHeroFeedLines } from "./MatrixIntro";
-import { CyberPulse } from "./CyberPulse";
+import { CyberPulse, OscillatingTiltedBar, TiltedLoadingBar } from "./CyberPulse";
 import { theme } from "../theme";
-import { glyphs } from "../glyphs";
+import { glyphs, MORPHEUS_MARK } from "../glyphs";
+import { truncateCells } from "../../display/cells";
 import { applyTrail } from "../effects/streamReveal";
 
 export interface BuildFeedOptions {
@@ -20,6 +21,7 @@ export interface BuildFeedOptions {
   collapsedThinkingIds?: Set<string>;
   matrixQuote?: string;
   elapsedSeconds?: number;
+  model?: string;
   streamReveal?: {
     threadId: string;
     text: string;
@@ -188,16 +190,16 @@ function pushNoteLines(
       id: `${step.id}_note_spacer`,
       threadId,
       stepId: step.id,
-      node: <Text backgroundColor={theme.bg}>{" ".repeat(leftWidth)}</Text>,
+      node: <Text>{" ".repeat(leftWidth)}</Text>,
     });
   }
 
-  const formatter = new MarkdownFormatter();
+  const formatter = new MarkdownFormatter(Math.max(10, maxLineWidth - 2));
   const formatted = [
     ...(step.content || "").split("\n").flatMap((raw) => formatter.processLine(raw)),
     ...formatter.flush(),
   ];
-  const wrapped = formatted.flatMap((line) => wrapLine(line, Math.max(10, maxLineWidth - 2)));
+  const wrapped = formatted.flatMap((line) => formatter.isTableRow(line) ? [line] : wrapLine(line, Math.max(10, maxLineWidth - 2)));
 
   wrapped.forEach((wLine, idx) => {
     const prefix = idx === 0 ? "  › " : "    ";
@@ -207,7 +209,7 @@ function pushNoteLines(
       threadId,
       stepId: step.id,
       node: (
-        <Text backgroundColor={theme.bg} wrap="truncate-end">
+        <Text wrap="truncate-end">
           <Text color={theme.accent}>{prefix}</Text>
           <Text color={theme.secondary}>{wLine}</Text>
           {" ".repeat(pad)}
@@ -225,6 +227,7 @@ export function buildThreadFeedLines({
   expandedThinkingIds,
   collapsedThinkingIds,
   matrixQuote,
+  model,
   streamReveal,
 }: BuildFeedOptions): FeedLine[] {
   const lines: FeedLine[] = [];
@@ -237,7 +240,7 @@ export function buildThreadFeedLines({
       id: "hero_divider",
       threadId: "intro",
       node: (
-        <Text backgroundColor={theme.bg}>
+        <Text>
           {" ".repeat(leftWidth)}
         </Text>
       ),
@@ -245,37 +248,59 @@ export function buildThreadFeedLines({
   }
 
   threads.forEach((thread, tIdx) => {
+    const userGlyph = glyphs.user || "";
+    const userHdrText = `╭─ ${userGlyph} you `;
+    const userHdrLen = visibleLength(userHdrText);
+    const topBarLen = Math.max(0, leftWidth - userHdrLen - 1);
+
     lines.push({
       id: `${thread.id}_user_hdr`,
       threadId: thread.id,
       node: (
-        <Text backgroundColor={theme.bgUser} wrap="truncate-end">
-          <Text color={theme.accent}>{glyphs.prompt} </Text>
+        <Text wrap="truncate-end">
+          <Text color={theme.accent}>╭─ </Text>
+          <Text color={theme.accent}>{userGlyph} </Text>
           <Text color={theme.secondary} bold>
-            you
+            you{" "}
           </Text>
-          {" ".repeat(Math.max(0, leftWidth - visibleLength(glyphs.prompt) - 1 - 3))}
+          <Text color={theme.borderSubtle}>{"─".repeat(topBarLen)}</Text>
+          <Text color={theme.borderSubtle}>╮</Text>
         </Text>
       ),
     });
 
     const promptLines = thread.prompt.split("\n");
     promptLines.forEach((pLine) => {
-      const wrapped = wrapLine(pLine, maxLineWidth);
+      const wrapped = wrapLine(pLine, Math.max(10, maxLineWidth - 4));
       wrapped.forEach((wLine) => {
-        const visLen = 2 + visibleLength(wLine);
-        const pad = Math.max(0, leftWidth - visLen);
+        const leftGutter = "│  ";
+        const visLen = visibleLength(leftGutter) + visibleLength(wLine);
+        const pad = Math.max(0, leftWidth - visLen - 1);
         lines.push({
           id: `${thread.id}_prompt_${lines.length}`,
           threadId: thread.id,
           node: (
-            <Text backgroundColor={theme.bgUser} wrap="truncate-end">
-              <Text color={theme.text} bold>  {wLine}</Text>
+            <Text wrap="truncate-end">
+              <Text color={theme.borderSubtle}>{leftGutter}</Text>
+              <Text color={theme.text} bold>{wLine}</Text>
               {" ".repeat(pad)}
+              <Text color={theme.borderSubtle}>│</Text>
             </Text>
           ),
         });
       });
+    });
+
+    lines.push({
+      id: `${thread.id}_prompt_bottom`,
+      threadId: thread.id,
+      node: (
+        <Text wrap="truncate-end">
+          <Text color={theme.borderSubtle}>
+            {"╰" + "─".repeat(Math.max(0, leftWidth - 2)) + "╯"}
+          </Text>
+        </Text>
+      ),
     });
 
     const timelineSteps = thread.steps.filter((s) => s.type === "thinking" || s.type === "note");
@@ -293,7 +318,7 @@ export function buildThreadFeedLines({
         id: `${thread.id}_prompt_spacer`,
         threadId: thread.id,
         node: (
-          <Text backgroundColor={theme.bg}>
+          <Text>
             {" ".repeat(leftWidth)}
           </Text>
         ),
@@ -317,6 +342,8 @@ export function buildThreadFeedLines({
         : (tStep.durationMs || 0);
       const sec = (rawMs / 1000).toFixed(1);
 
+      const brainGlyph = glyphs.brain || "󰧑";
+
       if (!isExpanded) {
         let glimpse = "";
         if (tStep.content) {
@@ -331,10 +358,10 @@ export function buildThreadFeedLines({
           }
         }
 
-        const tag = `  ◇ thought (${sec}s)`;
+        const tag = `  ${brainGlyph} thought (${sec}s)`;
         const glimpsePart = glimpse ? ` · "${glimpse}"` : "";
         const togglePart = " [+]";
-        const visLen = tag.length + glimpsePart.length + togglePart.length;
+        const visLen = visibleLength(tag) + visibleLength(glimpsePart) + visibleLength(togglePart);
         const pad = Math.max(0, leftWidth - visLen);
 
         lines.push({
@@ -342,20 +369,20 @@ export function buildThreadFeedLines({
           threadId: thread.id,
           stepId: tStep.id,
           node: (
-            <Text backgroundColor={theme.bg} wrap="truncate-end">
+            <Text wrap="truncate-end">
               <Text color={theme.muted}>{tag}</Text>
               {glimpse ? (
                 <Text color={theme.muted} italic>{glimpsePart}</Text>
               ) : null}
-              <Text color={theme.border}>{togglePart}</Text>
+              <Text color={theme.accent}>{togglePart}</Text>
               {" ".repeat(pad)}
             </Text>
           ),
         });
       } else {
-        const tag = `  ◆ thought (${sec}s)${tStep.isRunning ? " · live" : ""}`;
+        const tag = `╭─ ${brainGlyph} thought (${sec}s)${tStep.isRunning ? " · live" : ""}`;
         const togglePart = " [-]";
-        const visLen = tag.length + togglePart.length;
+        const visLen = visibleLength(tag) + visibleLength(togglePart);
         const pad = Math.max(0, leftWidth - visLen);
 
         lines.push({
@@ -363,7 +390,7 @@ export function buildThreadFeedLines({
           threadId: thread.id,
           stepId: tStep.id,
           node: (
-            <Text backgroundColor={theme.bg} wrap="truncate-end">
+            <Text wrap="truncate-end">
               <Text color={theme.secondary}>{tag}</Text>
               <Text color={theme.accent}>{togglePart}</Text>
               {" ".repeat(pad)}
@@ -371,20 +398,41 @@ export function buildThreadFeedLines({
           ),
         });
 
+        if (tStep.isRunning) {
+          const scanWidth = Math.min(14, Math.max(8, Math.floor(leftWidth * 0.28)));
+          const dynamicLabel = `reasoning (${sec}s)...`;
+          const usedLen = 3 + scanWidth + 2 + visibleLength(dynamicLabel);
+          lines.push({
+            id: `${tStep.id}_think_scanner`,
+            threadId: thread.id,
+            stepId: tStep.id,
+            node: (
+              <Text wrap="truncate-end">
+                <Text color={theme.borderSubtle}>│  </Text>
+                <OscillatingTiltedBar
+                  width={scanWidth}
+                  label={dynamicLabel}
+                />
+                {" ".repeat(Math.max(0, leftWidth - usedLen))}
+              </Text>
+            ),
+          });
+        }
+
         if (tStep.content) {
           const rawThinkLines = tStep.content.trim().split("\n");
           const cappedLines = rawThinkLines.slice(-12);
           const hiddenCount = rawThinkLines.length - cappedLines.length;
 
           if (hiddenCount > 0) {
-            const hidText = `  │ ... [${hiddenCount} earlier lines hidden]`;
-            const padHid = Math.max(0, leftWidth - hidText.length);
+            const hidText = `│ ... [${hiddenCount} earlier lines hidden]`;
+            const padHid = Math.max(0, leftWidth - visibleLength(hidText));
             lines.push({
               id: `${tStep.id}_think_hidden`,
               threadId: thread.id,
               stepId: tStep.id,
               node: (
-                <Text backgroundColor={theme.bg} wrap="truncate-end">
+                <Text wrap="truncate-end">
                   <Text color={theme.borderSubtle}>{hidText}</Text>
                   {" ".repeat(padHid)}
                 </Text>
@@ -393,17 +441,18 @@ export function buildThreadFeedLines({
           }
 
           cappedLines.forEach((rLine) => {
-            const wrapped = wrapLine(rLine, maxLineWidth);
+            const wrapped = wrapLine(rLine, Math.max(10, maxLineWidth - 4));
             wrapped.forEach((wLine) => {
-              const visLen = 4 + visibleLength(wLine);
+              const leftGutter = "│ ";
+              const visLen = visibleLength(leftGutter) + visibleLength(wLine);
               const padLine = Math.max(0, leftWidth - visLen);
               lines.push({
                 id: `${tStep.id}_think_${lines.length}`,
                 threadId: thread.id,
                 stepId: tStep.id,
                 node: (
-                  <Text backgroundColor={theme.bg} wrap="truncate-end">
-                    <Text color={theme.borderSubtle}>  │ </Text>
+                  <Text wrap="truncate-end">
+                    <Text color={theme.borderSubtle}>{leftGutter}</Text>
                     <Text color={theme.muted} italic>
                       {wLine}
                     </Text>
@@ -419,9 +468,9 @@ export function buildThreadFeedLines({
             threadId: thread.id,
             stepId: tStep.id,
             node: (
-              <Text backgroundColor={theme.bg} wrap="truncate-end">
-                <Text color={theme.borderSubtle}>  └</Text>
-                {" ".repeat(Math.max(0, leftWidth - 3))}
+              <Text wrap="truncate-end">
+                <Text color={theme.borderSubtle}>╰─</Text>
+                {" ".repeat(Math.max(0, leftWidth - 2))}
               </Text>
             ),
           });
@@ -435,30 +484,36 @@ export function buildThreadFeedLines({
           id: `${thread.id}_asst_spacer`,
           threadId: thread.id,
           node: (
-            <Text backgroundColor={theme.bg}>
+            <Text>
               {" ".repeat(leftWidth)}
             </Text>
           ),
         });
       }
 
-      const asstHdr = "▰ morpheus";
-      const padHdr = Math.max(0, leftWidth - asstHdr.length);
+      const brand = `╭─ ${MORPHEUS_MARK} morpheus`;
+      const turnModel = thread.model || model;
+      const modelLabel = turnModel ? truncateCells(turnModel, Math.max(0, leftWidth - visibleLength(brand) - 4)) : "";
+      const padHdr = Math.max(1, leftWidth - visibleLength(brand) - visibleLength(modelLabel) - 1);
       lines.push({
         id: `${thread.id}_asst_hdr`,
         threadId: thread.id,
         node: (
-          <Text backgroundColor={theme.bg} wrap="truncate-end">
+          <Text wrap="truncate-end">
+            <Text color={theme.accent}>╭─ </Text>
             <Text color={theme.accentBright} bold>
-              {asstHdr}
+              {MORPHEUS_MARK} morpheus
             </Text>
             {" ".repeat(padHdr)}
+            <Text color={theme.muted}>{modelLabel}</Text>
+            <Text> </Text>
           </Text>
         ),
       });
 
       const reveal = streamReveal?.threadId === thread.id ? streamReveal : undefined;
-      const formatter = new MarkdownFormatter();
+      const responseWidth = Math.max(10, Math.min(88, maxLineWidth - 4));
+      const formatter = new MarkdownFormatter(Math.max(10, leftWidth - 4));
       const rawLines = (reveal ? reveal.text : thread.response).split("\n");
       const formattedLines: string[] = [];
       for (const raw of rawLines) {
@@ -466,11 +521,13 @@ export function buildThreadFeedLines({
       }
       formattedLines.push(...formatter.flush());
 
-      const wrappedLines = formattedLines.flatMap((mLine) => wrapLine(mLine, maxLineWidth));
+      const wrappedLines = formattedLines.flatMap((mLine) =>
+        formatter.isDiagramRow(mLine) || formatter.isTableRow(mLine) ? [mLine] : wrapLine(mLine, responseWidth)
+      );
       if (reveal && reveal.glow > 0) {
         let tail = wrappedLines.length - 1;
         while (tail > 0 && visibleLength(wrappedLines[tail]) === 0) tail--;
-        if (tail >= 0) {
+        if (tail >= 0 && !formatter.isDiagramRow(wrappedLines[tail])) {
           wrappedLines[tail] = applyTrail(wrappedLines[tail], reveal.glow, {
             deep: theme.accent,
             bright: theme.accentBright,
@@ -486,7 +543,7 @@ export function buildThreadFeedLines({
             id: `${thread.id}_asst_line_${lines.length}`,
             threadId: thread.id,
             node: (
-              <Text backgroundColor={theme.bg}>
+              <Text wrap="truncate-end">
                 {" ".repeat(leftWidth)}
               </Text>
             ),
@@ -498,14 +555,28 @@ export function buildThreadFeedLines({
         lines.push({
           id: `${thread.id}_asst_line_${lines.length}`,
           threadId: thread.id,
+          diagramSource: formatter.diagramSource(wLine),
           node: (
-            <Text backgroundColor={theme.bg} wrap="truncate-end">
+            <Text wrap="truncate-end">
               <Text color={theme.text}>  {wLine}</Text>
               {" ".repeat(pad)}
             </Text>
           ),
         });
       });
+
+      if (!thread.isStreaming) {
+        lines.push({
+          id: `${thread.id}_asst_footer`,
+          threadId: thread.id,
+          node: (
+            <Text wrap="truncate-end">
+              <Text color={theme.borderSubtle}>╰─</Text>
+              {" ".repeat(Math.max(0, leftWidth - 2))}
+            </Text>
+          ),
+        });
+      }
     }
 
     if (thread.status === "queued") {
@@ -514,7 +585,7 @@ export function buildThreadFeedLines({
         id: `${thread.id}_queued_line`,
         threadId: thread.id,
         node: (
-          <Text backgroundColor={theme.bg} wrap="truncate-end">
+          <Text wrap="truncate-end">
             <Text color={theme.warning}>{queuedText}</Text>
             {" ".repeat(Math.max(0, leftWidth - visibleLength(queuedText)))}
           </Text>
@@ -525,41 +596,34 @@ export function buildThreadFeedLines({
       const activeThinkingStep = thread.steps.find((s) => s.type === "thinking" && s.isRunning);
       const rawSec = ((Date.now() - (thread.startTime || Date.now())) / 1000).toFixed(1);
 
-      let activeLabel = "";
-      if (activeToolStep) {
-        activeLabel = getCoolActionLabel(activeToolStep);
-      } else if (activeThinkingStep) {
-        activeLabel = getCoolActionLabel(activeThinkingStep);
-      } else if (thread.isStreaming) {
-        activeLabel = `typing it out (${rawSec}s)...`;
-      } else if (thread.steps.length === 0) {
-        activeLabel = thread.stepCount && thread.stepCount > 1
-          ? `thinking rn (${rawSec}s)...`
-          : `cooking (${rawSec}s)...`;
-      } else {
-        activeLabel = `working on it (${rawSec}s)...`;
-      }
+      // If streaming text or response exists, response card is already actively rendering!
+      // If a thinking step is active and open, the thought card already has the oscillating bar!
+      // Only show a clean initial indicator when waiting before any step or response has started:
+      if (!thread.isStreaming && !thread.response && !activeThinkingStep) {
+        let activeLabel = "";
+        if (activeToolStep) {
+          activeLabel = getCoolActionLabel(activeToolStep);
+        } else if (thread.steps.length === 0) {
+          activeLabel = thread.stepCount && thread.stepCount > 1
+            ? `thinking (${rawSec}s)...`
+            : `cooking (${rawSec}s)...`;
+        } else {
+          activeLabel = `working on it (${rawSec}s)...`;
+        }
 
-      const visLen = 2 + 5 + activeLabel.length;
-      const pad = Math.max(0, leftWidth - visLen);
-      const lineId = (thread.response || thread.isStreaming)
-        ? `${thread.id}_asst_running_pulse`
-        : `${thread.id}_thinking_indicator`;
-
-      lines.push({
-        id: lineId,
-        threadId: thread.id,
-        node: (
-          <Text backgroundColor={theme.bg} wrap="truncate-end">
-            {"  "}
-            <CyberPulse />
-            <Text color={theme.accentBright} italic>
-              {activeLabel}
+        const lineId = `${thread.id}_thinking_indicator`;
+        lines.push({
+          id: lineId,
+          threadId: thread.id,
+          node: (
+            <Text wrap="truncate-end">
+              {"  "}
+              <OscillatingTiltedBar width={12} label={activeLabel} />
+              {" ".repeat(Math.max(0, leftWidth - 16 - visibleLength(activeLabel)))}
             </Text>
-            {" ".repeat(pad)}
-          </Text>
-        ),
-      });
+          ),
+        });
+      }
     }
 
     if (tIdx < threads.length - 1) {
@@ -567,7 +631,7 @@ export function buildThreadFeedLines({
         id: `${thread.id}_spacer_1`,
         threadId: thread.id,
         node: (
-          <Text backgroundColor={theme.bg}>
+          <Text>
             {" ".repeat(leftWidth)}
           </Text>
         ),
@@ -577,7 +641,7 @@ export function buildThreadFeedLines({
         id: `${thread.id}_turn_divider`,
         threadId: thread.id,
         node: (
-          <Text backgroundColor={theme.bg} wrap="truncate-end">
+          <Text wrap="truncate-end">
             <Text color={theme.borderSubtle}>{sep}</Text>
           </Text>
         ),
@@ -586,7 +650,7 @@ export function buildThreadFeedLines({
         id: `${thread.id}_spacer_2`,
         threadId: thread.id,
         node: (
-          <Text backgroundColor={theme.bg}>
+          <Text>
             {" ".repeat(leftWidth)}
           </Text>
         ),

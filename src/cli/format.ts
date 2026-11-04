@@ -1,6 +1,35 @@
 import picocolors from "picocolors";
 const pc = picocolors.createColors(true);
 import { highlightCode } from "./highlight";
+import { cellWidth, wrapCells } from "../display/cells";
+import { glyphs, getGlyphMode } from "./glyphs";
+import { theme } from "./theme";
+import { previewMermaid } from "./mermaid";
+
+// Restore the response foreground after an accent instead of resetting to the
+// terminal's default color in the middle of a paragraph.
+function tint(color: string, text: string): string {
+  const [r, g, b] = theme.hexToRgb(color);
+  const [tr, tg, tb] = theme.hexToRgb(theme.text);
+  return `\x1b[38;2;${r};${g};${b}m${text}\x1b[38;2;${tr};${tg};${tb}m`;
+}
+
+function headingIcon(title: string, level: 1 | 2 | 3): string {
+  const value = title.replace(/[`*_]/g, "").trim().toLowerCase();
+  if (/\b(summary|overview|answer|result|conclusion)\b/.test(value)) return glyphs.outline;
+  if (/\b(plan|steps|approach|next|action|todo)\b/.test(value)) return glyphs.arrowRight;
+  if (/\b(complete|success|passed|verified|done)\b/.test(value)) return glyphs.success;
+  if (/\b(error|failed|failure|issue|bug)\b/.test(value)) return glyphs.error;
+  if (/\b(warn|warning|risk|blocked|caution)\b/.test(value)) return glyphs.warning;
+  if (/\b(note|tip|important|detail|context)\b/.test(value)) return glyphs.info;
+  if (/\b(file|files|change|diff|code)\b/.test(value)) return glyphs.fileEdit;
+  if (/\b(test|tests|verification|checks)\b/.test(value)) return glyphs.success;
+  if (/\b(usage|token|quota|limit)\b/.test(value)) return glyphs.chip;
+  if (/\b(progress|timeline|time)\b/.test(value)) return glyphs.clock;
+  if (/\b(question|questions|clarification)\b/.test(value)) return glyphs.info;
+  if (/\b(search|research|sources)\b/.test(value)) return glyphs.search;
+  return level === 1 ? glyphs.spark : level === 2 ? glyphs.bullet : glyphs.bulletOpen;
+}
 
 /**
  * Terminal markdown formatter with streaming table buffering and ANSI styling.
@@ -10,12 +39,28 @@ export class MarkdownFormatter {
   private codeBlockLang = "";
   private tableBuffer: string[] = [];
   private activeListIndent: string | null = null;
+  private previousListItem = false;
+  private mermaidBuffer: string[] | null = null;
+  private diagramRows = new Set<string>();
+  private tableRows = new Set<string>();
+  private diagramSources = new Map<string, string>();
+  diagramSource(line: string): string | undefined { return this.diagramSources.get(line); }
+
+  constructor(private readonly width = 80) {}
+
+  isDiagramRow(line: string): boolean { return this.diagramRows.has(line); }
+  isTableRow(line: string): boolean { return this.tableRows.has(line); }
 
   reset() {
     this.inCodeBlock = false;
     this.codeBlockLang = "";
     this.tableBuffer = [];
     this.activeListIndent = null;
+    this.previousListItem = false;
+    this.mermaidBuffer = null;
+    this.diagramRows.clear();
+    this.tableRows.clear();
+    this.diagramSources.clear();
   }
 
   /**
@@ -24,6 +69,23 @@ export class MarkdownFormatter {
    */
   processLine(raw: string): string[] {
     const trimmed = raw.trim();
+    if (this.mermaidBuffer !== null) {
+      if (/^```\s*$/.test(trimmed)) {
+        const source = this.mermaidBuffer.join("\n");
+        const rendered = previewMermaid(source, this.width);
+        this.mermaidBuffer = null;
+        if (rendered.diagram) for (const line of rendered.lines) { this.diagramRows.add(line); this.diagramSources.set(line, source); }
+        return rendered.lines;
+      }
+      this.mermaidBuffer.push(raw);
+      return [];
+    }
+    if (!this.inCodeBlock && /^```mermaid\s*$/i.test(trimmed)) {
+      this.mermaidBuffer = [];
+      this.activeListIndent = null;
+      this.previousListItem = false;
+      return [];
+    }
 
     if (trimmed.startsWith("|") && trimmed.endsWith("|")) {
       this.tableBuffer.push(trimmed);
@@ -37,10 +99,26 @@ export class MarkdownFormatter {
       this.tableBuffer = [];
     }
 
+    const listItem = !this.inCodeBlock && /^(\s*)(?:[-*+]\s+|\d+\.\s+|\*\*\d+\.\s+)/.test(raw);
+    if (listItem && this.previousListItem) output.push("");
+
+    // A bold lead-in is a small section title, with its explanation on the next
+    // aligned row. This also works when the response is being streamed.
+    const titledItem = listItem ? raw.match(/^(\s*)[-*+]\s+\*\*([^*]+)\*\*\s*(:?\s*\S.*)$/) : null;
+    if (titledItem) {
+      const [, indent, title, body] = titledItem;
+      output.push(`${indent}  ${tint(theme.accentBright, glyphs.bullet)} ${tint(theme.subheading, pc.bold(title))}`);
+      this.activeListIndent = `${indent}    `;
+      output.push(`${this.activeListIndent}${this.formatInline(body.trim())}`);
+      this.previousListItem = true;
+      return output;
+    }
+
     const formatted = this.formatSingleLine(raw);
     if (formatted !== null) {
       output.push(formatted);
     }
+    this.previousListItem = Boolean(trimmed && (listItem || this.activeListIndent));
 
     return output;
   }
@@ -49,6 +127,7 @@ export class MarkdownFormatter {
    * Flushes any remaining buffered content (e.g. pending table at end of response).
    */
   flush(): string[] {
+    if (this.mermaidBuffer !== null) return [tint(theme.muted, "Preparing diagram…")];
     if (this.tableBuffer.length > 0) {
       const output = this.renderTable(this.tableBuffer);
       this.tableBuffer = [];
@@ -70,10 +149,7 @@ export class MarkdownFormatter {
         separatorIndex = rows.length - 1;
         continue;
       }
-      const cells = trimmed
-        .split("|")
-        .slice(1, -1)
-        .map((c) => c.trim());
+      const cells = this.splitTableRow(trimmed);
       if (cells.length > 0) {
         rows.push(cells);
       }
@@ -82,13 +158,42 @@ export class MarkdownFormatter {
     if (rows.length === 0) return [];
 
     const numCols = Math.max(...rows.map((r) => r.length));
-    const colWidths = new Array(numCols).fill(0);
-
+    // Keep the whole table inside the pane. Markdown tables often contain long
+    // descriptions; sizing columns to their longest source cell made them
+    // overflow and caused Ink to clip different columns at different places.
+    const maxCellWidth = Math.max(numCols * 3, this.width - (3 * numCols + 3));
+    const desired = new Array(numCols).fill(3);
     for (const r of rows) {
       for (let i = 0; i < numCols; i++) {
         const cell = r[i] || "";
-        colWidths[i] = Math.max(colWidths[i], this.visibleLength(cell), 3);
+        const longestLine = Math.max(...cell.split("\n").map((part) => this.visibleLength(part)));
+        desired[i] = Math.max(desired[i], longestLine);
       }
+    }
+    // Reserve enough room for each header first. Otherwise the proportional
+    // allocator can make a header such as "Preferred capability" wrap onto a
+    // misleading extra row even though the table has room for it.
+    const header = rows[0];
+    const headerWidths = Array.from({ length: numCols }, (_, i) =>
+      Math.min(desired[i], this.visibleLength(header[i] || ""))
+    );
+    const requiredHeaderWidths = headerWidths.map((width) => Math.max(3, width));
+    const colWidths = requiredHeaderWidths.reduce((sum, width) => sum + width, 0) <= maxCellWidth
+      ? [...requiredHeaderWidths]
+      : new Array(numCols).fill(3);
+    let remaining = maxCellWidth - colWidths.reduce((sum, width) => sum + width, 0);
+    while (remaining > 0) {
+      let best = -1;
+      let fillRatio = Number.POSITIVE_INFINITY;
+      for (let i = 0; i < numCols; i++) {
+        const target = colWidths[i] < requiredHeaderWidths[i] ? requiredHeaderWidths[i] : desired[i];
+        if (colWidths[i] >= target) continue;
+        const ratio = colWidths[i] / target;
+        if (ratio < fillRatio) { best = i; fillRatio = ratio; }
+      }
+      if (best < 0) break;
+      colWidths[best]++;
+      remaining--;
     }
 
     const output: string[] = [];
@@ -99,16 +204,20 @@ export class MarkdownFormatter {
       const row = rows[r];
       const isHeader = separatorIndex >= 0 ? r <= separatorIndex : r === 0;
 
-      const cells: string[] = [];
+      const cellLines: string[][] = [];
       for (let i = 0; i < numCols; i++) {
         const cell = row[i] || "";
-        const formatted = isHeader
-          ? pc.bold(this.formatInline(cell))
-          : this.formatInline(cell);
-        cells.push(this.padCell(formatted, colWidths[i]));
+        cellLines.push(wrapCells(cell, colWidths[i]).map((part) => {
+          const formatted = this.formatInline(part);
+          return this.padCell(isHeader ? pc.bold(formatted) : formatted, colWidths[i]);
+        }));
       }
 
-      output.push(pc.dim("  │ ") + cells.join(pc.dim(" │ ")) + pc.dim(" │"));
+      const lineCount = Math.max(1, ...cellLines.map((lines) => lines.length));
+      for (let line = 0; line < lineCount; line++) {
+        const cells = cellLines.map((lines, index) => lines[line] ?? " ".repeat(colWidths[index]));
+        output.push(pc.dim("  │ ") + cells.join(pc.dim(" │ ")) + pc.dim(" │"));
+      }
 
       if (r === separatorIndex && r < rows.length - 1) {
         output.push(pc.dim("  ├" + colWidths.map((w) => "─".repeat(w + 2)).join("┼") + "┤"));
@@ -117,7 +226,27 @@ export class MarkdownFormatter {
 
     output.push(pc.dim("  └" + colWidths.map((w) => "─".repeat(w + 2)).join("┴") + "┘"));
 
+    for (const line of output) this.tableRows.add(line);
+
     return output;
+  }
+
+  private splitTableRow(line: string): string[] {
+    const cells: string[] = [];
+    let cell = "";
+    let inCode = false;
+    for (let i = 1; i < line.length - 1; i++) {
+      const char = line[i];
+      if (char === "`" && line[i - 1] !== "\\") inCode = !inCode;
+      if (char === "|" && !inCode && line[i - 1] !== "\\") {
+        cells.push(cell.trim().replace(/\\\|/g, "|"));
+        cell = "";
+      } else {
+        cell += char;
+      }
+    }
+    cells.push(cell.trim().replace(/\\\|/g, "|"));
+    return cells;
   }
 
   /**
@@ -153,31 +282,59 @@ export class MarkdownFormatter {
 
     if (/^(?:---|===|\*\*\*|___)\s*$/.test(trimmed)) {
       this.activeListIndent = null;
-      return pc.dim("  ────────────────────────────────────────");
+      return tint(theme.border, "  " + (getGlyphMode() === "ascii" ? "-" : "─").repeat(40));
+    }
+
+    // Add a small semantic cue to common standalone status lines without
+    // decorating ordinary prose or code examples.
+    const statusLine = raw.match(/^(\s*)(Done|Completed|Success|Passed|Error|Failed|Warning|Caution|Blocked|Note|Tip|Important|Next|Action|TODO|Result|Answer|Summary)\s*:\s*(.+)$/i);
+    if (statusLine) {
+      const [, indent, label, body] = statusLine;
+      const kind = label.toLowerCase();
+      const icon = /^(done|completed|success|passed)$/.test(kind) ? glyphs.success
+        : /^(error|failed)$/.test(kind) ? glyphs.error
+        : /^(warning|caution|blocked)$/.test(kind) ? glyphs.warning
+        : /^(note|tip|important)$/.test(kind) ? glyphs.info
+        : /^(next|action|todo)$/.test(kind) ? glyphs.arrowRight
+        : glyphs.outline;
+      const color = /^(done|completed|success|passed)$/.test(kind) ? theme.success
+        : /^(error|failed)$/.test(kind) ? theme.error
+        : /^(warning|caution|blocked)$/.test(kind) ? theme.warning
+        : theme.accentBright;
+      return `${indent}${tint(color, icon)} ${tint(color, pc.bold(label + ":"))} ${this.formatInline(body)}`;
     }
 
     const h1 = raw.match(/^#\s+(.+)$/);
     if (h1) {
       this.activeListIndent = null;
-      return pc.bold(pc.white(`▰ ${this.formatInline(h1[1])}`));
+      return `${tint(theme.accentBright, headingIcon(h1[1], 1))} ${tint(theme.accentBright, pc.bold(this.formatInline(h1[1])))}`;
     }
 
     const h2 = raw.match(/^##\s+(.+)$/);
     if (h2) {
       this.activeListIndent = null;
-      return pc.bold(pc.green(`◈ ${this.formatInline(h2[1])}`));
+      return `${tint(theme.subheading, headingIcon(h2[1], 2))} ${tint(theme.subheading, pc.bold(this.formatInline(h2[1])))} ${tint(theme.border, getGlyphMode() === "ascii" ? "--------" : "────────")}`;
     }
 
     const h3 = raw.match(/^###+\s+(.+)$/);
     if (h3) {
       this.activeListIndent = null;
-      return pc.bold(pc.cyan(`◆ ${this.formatInline(h3[1])}`));
+      return `${tint(theme.subheading, headingIcon(h3[1], 3))} ${tint(theme.subheading, pc.bold(this.formatInline(h3[1])))}`;
     }
 
     const bq = raw.match(/^>\s*(.+)$/);
     if (bq) {
       this.activeListIndent = null;
-      return `  ${pc.dim("│")} ${pc.italic(this.formatInline(bq[1]))}`;
+      const callout = bq[1].match(/^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION|DANGER)\]\s*(.*)$/i);
+      if (callout) {
+        const kind = callout[1].toLowerCase();
+        const isDanger = kind === "danger";
+        const isWarning = isDanger || kind === "warning" || kind === "caution";
+        const icon = isDanger ? glyphs.error : isWarning ? glyphs.warning : kind === "tip" ? glyphs.spark : glyphs.info;
+        const color = isDanger ? theme.error : isWarning ? theme.warning : theme.accentBright;
+        return `  ${tint(color, icon)} ${tint(color, pc.bold(kind.toUpperCase()))} ${this.formatInline(callout[2])}`;
+      }
+      return `  ${tint(theme.subheading, glyphs.info)} ${pc.dim("│")} ${pc.italic(this.formatInline(bq[1]))}`;
     }
 
     // Priority and callout badges (P0, P1, P2, CRITICAL, WARN, NOTE, FIX)
@@ -188,11 +345,11 @@ export class MarkdownFormatter {
       const content = badge[3];
       let badgeStyled = "";
       if (tag === "P0" || tag === "CRITICAL" || tag === "SECURITY") {
-        badgeStyled = pc.bold(pc.red(`[ ${tag} ]`));
+        badgeStyled = `${tint(theme.error, glyphs.error)} ${pc.bold(pc.red(`[ ${tag} ]`))}`;
       } else if (tag === "P1" || tag === "WARN" || tag === "WARNING") {
-        badgeStyled = pc.bold(pc.yellow(`[ ${tag} ]`));
+        badgeStyled = `${tint(theme.warning, glyphs.warning)} ${pc.bold(pc.yellow(`[ ${tag} ]`))}`;
       } else if (tag === "P2" || tag === "NOTE" || tag === "FIX") {
-        badgeStyled = pc.bold(pc.cyan(`[ ${tag} ]`));
+        badgeStyled = `${tint(theme.diffHunk, glyphs.info)} ${pc.bold(pc.cyan(`[ ${tag} ]`))}`;
       } else {
         badgeStyled = pc.bold(pc.magenta(`[ ${tag} ]`));
       }
@@ -216,10 +373,21 @@ export class MarkdownFormatter {
       return `${num[1]}  ${pc.bold(pc.green(num[2] + "."))} ${this.formatInline(num[3])}`;
     }
 
+    const checkbox = raw.match(/^(\s*)[-*+]\s+\[([ xX])\]\s+(.+)$/);
+    if (checkbox) {
+      const indent = checkbox[1] || "";
+      const isDone = checkbox[2].toLowerCase() === "x";
+      this.activeListIndent = indent + "    ";
+      const icon = tint(isDone ? theme.success : theme.accent, isDone ? glyphs.success : glyphs.bulletOpen);
+      const text = isDone ? pc.dim(pc.strikethrough(this.formatInline(checkbox[3]))) : this.formatInline(checkbox[3]);
+      return `${indent}  ${icon} ${text}`;
+    }
+
     const bullet = raw.match(/^(\s*)[-*+]\s+(.+)$/);
     if (bullet) {
-      this.activeListIndent = (bullet[1] || "") + "    ";
-      return `${bullet[1]}  • ${this.formatInline(bullet[2])}`;
+      const rail = getGlyphMode() === "ascii" ? "|" : "│";
+      this.activeListIndent = `${bullet[1]}  ${tint(theme.border, rail)} `;
+      return `${bullet[1]}  ${tint(theme.accentBright, glyphs.bullet)} ${this.formatInline(bullet[2])}`;
     }
 
     if (this.activeListIndent && !raw.startsWith(" ")) {
@@ -256,22 +424,23 @@ export class MarkdownFormatter {
   }
 
   /**
-   * Returns visible character length by stripping ANSI escapes and markdown markup.
+   * Returns visible terminal cell width by stripping ANSI escapes and markdown markup,
+   * accurately accounting for full-width characters and emojis.
    */
   visibleLength(str: string): number {
-    return str
-      .replace(/\u001b\[[0-9;]*m/g, "")
+    const stripped = str
+      .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
       .replace(/`([^`]+)`/g, "$1")
       .replace(/\*\*([^*]+)\*\*/g, "$1")
       .replace(/__([^_]+)__/g, "$1")
       .replace(/(?<!\*)\*([^*]+)\*(?!\*)/g, "$1")
       .replace(/~~([^~]+)~~/g, "$1")
-      .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-      .length;
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1");
+    return cellWidth(stripped);
   }
 
   /**
-   * Pads formatted text with trailing spaces to match target visible width.
+   * Pads formatted text with trailing spaces to match target visible terminal cell width.
    */
   padCell(formatted: string, targetWidth: number): string {
     const vLen = this.visibleLength(formatted);

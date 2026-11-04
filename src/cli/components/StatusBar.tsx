@@ -55,6 +55,7 @@ export function StatusBar({
       : status === "error"
       ? "error"
       : "idle";
+  const statusGlyph = status === "running" ? glyphs.running : status === "aborted" ? glyphs.warning : status === "error" ? glyphs.error : glyphs.bulletOpen;
 
   const queueStr = queueCount > 0 ? ` · +${queueCount}q` : "";
   const modeStr = mode === "security" ? " · attack" : "";
@@ -70,7 +71,7 @@ export function StatusBar({
       : "/model switch · [esc] stop · [ctrl+c] exit";
 
   const leftLen =
-    (status === "running" ? 2 : 0) +
+    2 +
     statusLabel.length +
     metricsStr.length +
     scrollStr.length;
@@ -78,23 +79,23 @@ export function StatusBar({
 
   return (
     <Box flexDirection="column" width={width} height={2} overflow="hidden">
-      <Box height={1} overflow="hidden">
-        <Text backgroundColor={theme.bg} color={theme.border}>
+      <Box height={1} overflow="hidden" width={width}>
+        <Text color={theme.border}>
           {"─".repeat(width)}
         </Text>
       </Box>
-      <Box height={1} overflow="hidden">
-        <Text backgroundColor={theme.bg} wrap="truncate-end">
+      <Box height={1} overflow="hidden" width={width}>
+        <Text wrap="truncate-end">
           {status === "running" ? (
             <Text color={theme.accentBright}>
               <Spinner type="dots" /> <Text bold>{statusLabel}</Text>
             </Text>
           ) : status === "aborted" ? (
-            <Text color={theme.accent}>{statusLabel}</Text>
+            <Text color={theme.accent}>{statusGlyph} {statusLabel}</Text>
           ) : status === "error" ? (
-            <Text color={theme.diffRemove}>{statusLabel}</Text>
+            <Text color={theme.diffRemove}>{statusGlyph} {statusLabel}</Text>
           ) : (
-            <Text color={theme.muted}>{statusLabel}</Text>
+            <Text color={theme.muted}>{statusGlyph} {statusLabel}</Text>
           )}
 
           <Text color={theme.secondary}>{metricsStr}</Text>

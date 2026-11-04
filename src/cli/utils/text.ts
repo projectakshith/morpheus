@@ -1,6 +1,8 @@
 /* Text formatting and word wrapping utilities for CLI output */
 
 import { cellWidth } from "../../display/cells";
+import { glyphs, getGlyphMode } from "../glyphs";
+import { theme } from "../theme";
 
 const ANSI_REGEX = /\x1b\[[0-9;]*[a-zA-Z]/g;
 
@@ -54,6 +56,11 @@ function extractActiveAnsi(text: string): string {
  */
 function getHangingIndent(firstLine: string): string {
   const clean = stripAnsi(firstLine);
+  const marker = clean.match(/^(\s*)(\S+)\s+/);
+  if (marker && marker[2] === glyphs.bullet) {
+    const rail = getGlyphMode() === "ascii" ? "|" : "│";
+    return `${marker[1]}${theme.ansiFg(theme.border, rail)} `;
+  }
   const bulletTagMatch = clean.match(/^(\s*[•◇\-*+]\s+(?:\[[^\]]+\]\s+)?)/);
   if (bulletTagMatch) {
     return " ".repeat(bulletTagMatch[1].length);
@@ -62,8 +69,9 @@ function getHangingIndent(firstLine: string): string {
   if (numTagMatch) {
     return " ".repeat(numTagMatch[1].length);
   }
-  if (/^\s*│\s*/.test(clean)) {
-    return "  │ ";
+  const railMatch = clean.match(/^(\s*)([│|])\s+/);
+  if (railMatch) {
+    return `${railMatch[1]}${theme.ansiFg(theme.border, railMatch[2])} `;
   }
   if (/^\s*\[[^\]]+\]\s+/.test(clean)) {
     const match = clean.match(/^(\s*\[[^\]]+\]\s+)/);

@@ -2,6 +2,7 @@ import React from "react";
 import { Text } from "ink";
 import type { Thread, ThreadStep, FileEditRecord, RightLine } from "../../types";
 import { theme } from "../../theme";
+import { getGlyphMode, glyphs } from "../../glyphs";
 import { highlightCode } from "../../highlight";
 import { cellWidth, truncateCells, truncateCellsStart, wrapCells } from "../../../display/cells";
 import { describeStep, relativePath, type CardModel, type QuietItem, type SeraphBody, type SeraphHit, shortSymbol } from "../../../display/describeStep";
@@ -33,8 +34,45 @@ interface Seg {
 
 interface RowMeta {
   toolId?: string;
+  toolModalId?: string;
   threadId?: string;
   editFilePath?: string;
+}
+
+export function getToolGlyph(verb: string, stepNameOrTarget?: string): string {
+  const name = ((verb || "") + " " + (stepNameOrTarget || "")).toLowerCase();
+  if (name.includes("delegate_tasks") || name.includes("delegate")) return glyphs.brain || "◎";
+  if (name.includes("yab") || name.includes("browser") || name.includes("chrome") || name.includes("tab") || name.includes("http") || name.includes("network")) {
+    return glyphs.network || "󰖟";
+  }
+  if (name.includes("mcp") || name.startsWith("mcp_")) {
+    return glyphs.server || "󰒋";
+  }
+  if (name.includes("seraph")) {
+    return glyphs.spark || "⚡";
+  }
+  if (name.includes("security") || name.includes("auth") || name.includes("vuln") || name.includes("token")) {
+    return glyphs.key || "󰌆";
+  }
+  if (name.includes("skill") || name.includes("guide") || name.includes("rule")) {
+    return glyphs.skill || "✦";
+  }
+  if (verb === "read" || name.includes("read") || name.includes("cat")) {
+    return glyphs.file || "󰈚";
+  }
+  if (verb === "edit" || verb === "write" || name.includes("edit") || name.includes("write")) {
+    return glyphs.fileEdit || "󰏫";
+  }
+  if (verb === "run" || verb === "bash" || name.includes("command") || name.includes("bash") || name.includes("exec")) {
+    return glyphs.bash || "";
+  }
+  if (verb === "search" || verb === "grep" || name.includes("grep") || name.includes("search") || name.includes("find")) {
+    return glyphs.search || "󰍉";
+  }
+  if (verb === "list" || name.includes("list") || name.includes("dir")) {
+    return glyphs.folder || "󰉋";
+  }
+  return glyphs.info || "?";
 }
 
 function row(id: string, segs: Seg[], width: number, meta: RowMeta = {}, fillBg?: string): RightLine {
@@ -58,12 +96,12 @@ function row(id: string, segs: Seg[], width: number, meta: RowMeta = {}, fillBg?
     id,
     ...meta,
     node: (
-      <Text backgroundColor={theme.bg} wrap="truncate-end">
+      <Text backgroundColor={fillBg ?? undefined} wrap="truncate-end">
         {fitted.map((seg, i) => (
           <Text
             key={i}
             color={seg.color}
-            backgroundColor={seg.bg}
+            backgroundColor={seg.bg ?? fillBg ?? undefined}
             bold={seg.bold}
             italic={seg.italic}
             dimColor={seg.dim}
@@ -71,7 +109,7 @@ function row(id: string, segs: Seg[], width: number, meta: RowMeta = {}, fillBg?
             {seg.text}
           </Text>
         ))}
-        {pad > 0 ? <Text backgroundColor={fillBg}>{" ".repeat(pad)}</Text> : null}
+        {pad > 0 ? <Text backgroundColor={fillBg ?? undefined}>{" ".repeat(pad)}</Text> : null}
       </Text>
     ),
   };
@@ -268,12 +306,12 @@ function seraphHitRows(hit: SeraphHit, rank: number, inner: number, commits: str
     const gutter = String(hit.startLine + hit.preview.length).length;
     hit.preview.forEach((line, i) => {
       rows.push({
-        bg: theme.bgCode,
+        bg: theme.bg,
         segs: [
           { text: "    " },
-          { text: String(hit.startLine + i).padStart(gutter), color: theme.muted, bg: theme.bgCode },
-          { text: " ┃ ", color: theme.border, bg: theme.bgCode },
-          { text: truncateCells(highlightCode(line, hit.lang), Math.max(0, inner - 7 - gutter)), bg: theme.bgCode },
+          { text: String(hit.startLine + i).padStart(gutter), color: theme.muted, bg: theme.bg },
+          { text: " ┃ ", color: theme.border, bg: theme.bg },
+          { text: truncateCells(highlightCode(line, hit.lang), Math.max(0, inner - 7 - gutter)), bg: theme.bg },
         ],
       });
     });
@@ -634,7 +672,7 @@ function stripLines(items: QuietItem[], width: number, open: boolean, meta: RowM
       const targetRoom = width - 2 - verb.length - (result ? cellWidth(result) + 2 : 0);
       const target = truncateCells(item.target, targetRoom);
       const gap = Math.max(1, width - 2 - verb.length - cellWidth(target) - cellWidth(result));
-      const itemMeta: RowMeta = { toolId: item.stepId };
+      const itemMeta: RowMeta = { toolId: item.stepId, toolModalId: item.stepId };
       const rows = [row(
         `${idBase}_d${i}`,
         [
@@ -660,7 +698,7 @@ function stripLines(items: QuietItem[], width: number, open: boolean, meta: RowM
       )] : [];
       rows.push(...previews);
       if (item.outputMore || item.output.length > 1) {
-        rows.push(row(`${idBase}_d${i}_more`, [{ text: "    · click for full output", color: theme.muted, italic: true }], width, itemMeta));
+        rows.push(row(`${idBase}_d${i}_more`, [{ text: "    · click for full output modal", color: theme.muted, italic: true }], width, { ...itemMeta, toolModalId: item.stepId }));
       } else if (!item.running && item.output.length === 0) {
         rows.push(row(`${idBase}_d${i}_empty`, [{ text: "    · no output", color: theme.muted, italic: true }], width, itemMeta));
       }
@@ -720,7 +758,7 @@ function stripLines(items: QuietItem[], width: number, open: boolean, meta: RowM
         { text: truncateCells(item.output[0], previewWidth), color: item.failed ? theme.error : theme.text },
       ],
       width,
-      { toolId: item.stepId }
+      { toolId: item.stepId, toolModalId: item.stepId }
     ));
   }
   return summaryRows;
@@ -806,6 +844,15 @@ function promptExcerpt(prompt: string): string {
   return prompt.replace(/\s+/g, " ").trim();
 }
 
+function responseExcerpt(response: string): string {
+  return promptExcerpt(response
+    .replace(/```mermaid[\s\S]*?```/gi, "Diagram")
+    .replace(/```[^\n]*\n[\s\S]*?```/g, "Code block")
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/\*\*|__|`/g, ""));
+}
+
 function turnStats(steps: ThreadStep[]): { calls: number; failed: number } {
   const tools = steps.filter((s) => s.type === "tool");
   return { calls: tools.length, failed: tools.filter((s) => s.isError).length };
@@ -818,7 +865,7 @@ function turnSummary(thread: Thread, width: number, open: boolean, now: number):
     : ` · ${calls} call${calls === 1 ? "" : "s"}${failed ? ` · ${failed} failed` : ""}`;
   const pulse = ["◴", "◷", "◶", "◵"][Math.floor(now / 1000) % 4];
   const activity = thread.status === "running" ? `${pulse} ` : "";
-  const head = `${open ? "▾" : "▸"} ${activity}turn ${thread.index} · `;
+  const head = `${open ? "▾" : "▸"} ${activity}phase ${thread.index} · `;
   const excerpt = truncateCells(promptExcerpt(thread.prompt), Math.max(4, width - cellWidth(head) - cellWidth(tail)));
   return row(
     `turn_${thread.id}`,
@@ -882,36 +929,373 @@ function focusedBlockId(steps: ThreadStep[], blocks: Block[]): string | undefine
   return blocks[blocks.length - 1]?.id;
 }
 
-function detailedActivityLines(threads: Thread[], width: number, now: number, cwd: string, toggledIds: Set<string>): RightLine[] {
+function detailedQuietGroupLines(
+  items: QuietItem[],
+  width: number,
+  toggledIds: Set<string>,
+  now: number
+): RightLine[] {
+  if (items.length === 0) return [];
   const lines: RightLine[] = [];
-  if (threads.length === 0) return [row("activity_wait", [{ text: "  ◌ waiting for a task", color: theme.muted }], width)];
-  for (const thread of threads) {
+  const treeGutter = "│  ";
+  const innerW = Math.max(16, width - cellWidth(treeGutter));
+
+  if (items.length === 1) {
+    const item = items[0];
+    const isExpanded = toggledIds.has(item.stepId);
+    const tGlyph = getToolGlyph(item.verb, item.target);
+    const sGlyph = item.failed ? (glyphs.error || "✖") : item.running ? (glyphs.running || "◌") : (glyphs.success || "✔");
+    const sColor = item.failed ? theme.error : item.running ? theme.accentBright : theme.diffAdd;
+    const vColor = verbColor(item.verb, item.failed);
+    const result = item.running ? "running" : item.result;
+
+    const fixed = 3 + 2 + cellWidth(tGlyph) + 1 + item.verb.length + 1 + (result ? cellWidth(result) + 1 : 0);
+    const targetRoom = Math.max(4, innerW - fixed);
+    const shownTarget = truncateCells(item.target, targetRoom);
+    const gap = Math.max(1, innerW - 3 - 2 - cellWidth(tGlyph) - 1 - cellWidth(item.verb) - 1 - cellWidth(shownTarget) - (result ? cellWidth(result) : 0));
+
+    lines.push(row(`activity_quiet_${item.stepId}`, [
+      { text: treeGutter, color: theme.border },
+      { text: "├─ ", color: theme.border },
+      { text: `${sGlyph} `, color: sColor },
+      { text: `${tGlyph} `, color: vColor },
+      { text: item.verb, color: vColor, bold: true },
+      { text: " " },
+      { text: shownTarget, color: theme.text },
+      { text: " ".repeat(gap) },
+      ...(result ? [{ text: result, color: sColor }] : []),
+    ], width, { toolId: item.stepId, toolModalId: item.stepId }));
+
+    if (item.failed && item.output[0]) {
+      lines.push(row(`activity_quiet_${item.stepId}_err`, [
+        { text: treeGutter, color: theme.border },
+        { text: "│   └─ ", color: theme.border },
+        { text: `${glyphs.error || "✖"} `, color: theme.error },
+        { text: truncateCells(item.output[0], Math.max(8, innerW - 8)), color: theme.error },
+      ], width, { toolId: item.stepId, toolModalId: item.stepId }));
+    } else if (isExpanded) {
+      const outLines = item.output.length > 0 ? item.output : ["(no output)"];
+      for (let i = 0; i < Math.min(outLines.length, 6); i++) {
+        lines.push(row(`activity_quiet_${item.stepId}_out_${i}`, [
+          { text: treeGutter, color: theme.border },
+          { text: "│   │  ", color: theme.border },
+          { text: truncateCells(outLines[i], Math.max(8, innerW - 8)), color: theme.secondary },
+        ], width, { toolId: item.stepId, toolModalId: item.stepId }, theme.bg));
+      }
+      if (item.outputMore || item.output.length > 6) {
+        lines.push(row(`activity_quiet_${item.stepId}_more`, [
+          { text: treeGutter, color: theme.border },
+          { text: "│   │  · click for full output modal", color: theme.muted, italic: true },
+        ], width, { toolModalId: item.stepId }, theme.bg));
+      }
+    }
+    return lines;
+  }
+
+  // Multiple quiet items: Group them!
+  const groupId = `inspect_${items[0].stepId}`;
+  const isOpen = toggledIds.has(groupId);
+  const totalFailed = items.filter((i) => i.failed).length;
+  const isRunning = items.some((i) => i.running);
+  const topVerb = items[0].verb;
+  const tGlyph = getToolGlyph(topVerb, items[0].target);
+  const sGlyph = totalFailed > 0 ? (glyphs.error || "✖") : isRunning ? (glyphs.running || "◌") : (glyphs.success || "✔");
+  const sColor = totalFailed > 0 ? theme.error : isRunning ? theme.accentBright : theme.diffAdd;
+
+  const countLabel = `${topVerb} ×${items.length}`;
+  const statusNote = totalFailed > 0 ? `${totalFailed} failed` : isRunning ? "running" : `${items.length} calls`;
+  const toggleHint = isOpen ? "▾" : "▸";
+
+  const gap = Math.max(1, innerW - 3 - 2 - cellWidth(toggleHint) - 1 - cellWidth(sGlyph) - 1 - cellWidth(tGlyph) - 1 - cellWidth(countLabel) - cellWidth(statusNote) - 1);
+
+  lines.push(row(`activity_group_${groupId}`, [
+    { text: treeGutter, color: theme.border },
+    { text: "├─ ", color: theme.border },
+    { text: `${toggleHint} `, color: theme.muted },
+    { text: `${sGlyph} `, color: sColor },
+    { text: `${tGlyph} `, color: verbColor(topVerb, totalFailed > 0) },
+    { text: countLabel, color: totalFailed > 0 ? theme.error : theme.secondary, bold: true },
+    { text: " ".repeat(gap) },
+    { text: statusNote, color: totalFailed > 0 ? theme.error : theme.muted },
+  ], width, { toolId: groupId }, theme.bg));
+
+  if (isOpen) {
+    items.forEach((item, idx) => {
+      const isLast = idx === items.length - 1;
+      const branch = isLast ? "└── " : "├── ";
+      const iVerb = item.verb.padEnd(6);
+      const iRes = item.running ? "running" : item.result;
+      const iGlyph = getToolGlyph(item.verb, item.target);
+      const isItemFailed = item.failed;
+      const isItemRunning = item.running;
+      const iStatusGlyph = isItemFailed ? (glyphs.error || "✖") : isItemRunning ? (glyphs.running || "◌") : (glyphs.success || "✔");
+      const iStatusColor = isItemFailed ? theme.error : isItemRunning ? theme.accentBright : theme.diffAdd;
+
+      const iFixed = 3 + 4 + 2 + cellWidth(iGlyph) + 1 + iVerb.length + 1 + (iRes ? cellWidth(iRes) + 1 : 0);
+      const targetRoom = Math.max(4, innerW - iFixed);
+      const shownTarget = truncateCells(item.target, targetRoom);
+      const iGap = Math.max(1, innerW - 3 - 4 - 2 - cellWidth(iGlyph) - 1 - cellWidth(iVerb) - 1 - cellWidth(shownTarget) - (iRes ? cellWidth(iRes) : 0));
+
+      lines.push(row(`activity_quiet_child_${item.stepId}`, [
+        { text: treeGutter, color: theme.border },
+        { text: "│  ", color: theme.border },
+        { text: branch, color: theme.border },
+        { text: `${iStatusGlyph} `, color: iStatusColor },
+        { text: `${iGlyph} `, color: verbColor(item.verb, isItemFailed) },
+        { text: iVerb, color: isItemFailed ? theme.error : theme.secondary, bold: true },
+        { text: " " },
+        { text: shownTarget, color: theme.text },
+        { text: " ".repeat(iGap) },
+        ...(iRes ? [{ text: iRes, color: iStatusColor }] : []),
+      ], width, { toolId: item.stepId, toolModalId: item.stepId }));
+
+      if (isItemFailed && item.output[0]) {
+        lines.push(row(`activity_quiet_child_${item.stepId}_err`, [
+          { text: treeGutter, color: theme.border },
+          { text: "│  ", color: theme.border },
+          { text: "│   └─ ", color: theme.border },
+          { text: `${glyphs.error || "✖"} `, color: theme.error },
+          { text: truncateCells(item.output[0], Math.max(8, innerW - 12)), color: theme.error },
+        ], width, { toolId: item.stepId, toolModalId: item.stepId }));
+      }
+    });
+  }
+
+  return lines;
+}
+
+function detailedCardLines(
+  stepId: string,
+  card: CardModel,
+  width: number,
+  now: number,
+  toggledIds: Set<string>
+): RightLine[] {
+  const lines: RightLine[] = [];
+  const treeGutter = "│  ";
+  const innerW = Math.max(16, width - cellWidth(treeGutter));
+  const isExpanded = toggledIds.has(stepId);
+
+  if (isExpanded) {
+    const branchWidth = 6;
+    const innerCardW = Math.max(8, width - branchWidth);
+    const boxedLines = cardLines(card, innerCardW, true, { toolId: stepId, toolModalId: stepId }, now);
+    boxedLines.forEach((bLine, i) => {
+      const branch = i === 0 ? "├─ " : "│  ";
+      lines.push({
+        ...bLine,
+        toolModalId: stepId,
+        node: (
+          <Text wrap="truncate-end">
+            <Text color={theme.border}>{treeGutter}</Text>
+            <Text color={theme.border}>{branch}</Text>
+            {bLine.node}
+          </Text>
+        ),
+      });
+    });
+    return lines;
+  }
+
+  const tGlyph = getToolGlyph(card.verb, card.target);
+  const sGlyph = card.failed ? (glyphs.error || "✖") : card.running ? (glyphs.running || "◌") : (glyphs.success || "✔");
+  const sColor = card.failed ? theme.error : card.running ? theme.accentBright : theme.diffAdd;
+  const vColor = verbColor(card.verb, card.failed);
+  const status = statusSegs(card);
+  const statusW = segsWidth(status);
+
+  const fixed = 3 + 2 + cellWidth(tGlyph) + 1 + card.verb.length + 1 + (statusW ? statusW + 1 : 0);
+  const targetRoom = Math.max(4, innerW - fixed);
+  const target = fitTarget(card, targetRoom);
+  const gap = Math.max(1, innerW - 3 - 2 - cellWidth(tGlyph) - 1 - cellWidth(card.verb) - 1 - cellWidth(target) - statusW);
+
+  lines.push(row(`activity_card_${stepId}`, [
+    { text: treeGutter, color: theme.border },
+    { text: "├─ ", color: theme.border },
+    { text: `${sGlyph} `, color: sColor },
+    { text: `${tGlyph} `, color: vColor },
+    { text: card.verb, color: vColor, bold: true },
+    { text: " " },
+    { text: target, color: theme.text },
+    { text: " ".repeat(gap) },
+    ...status,
+  ], width, { toolId: stepId, toolModalId: stepId }));
+
+  let preview: { text: string; color?: string } | undefined;
+  if (card.body.type === "text" && card.body.lines[0]) {
+    preview = { text: card.body.lines[0].text, color: card.body.lines[0].error ? theme.error : theme.text };
+  } else if (card.body.type === "code" && card.body.lines[0]) {
+    preview = { text: card.body.lines[0], color: theme.text };
+  } else if (card.body.type === "diff") {
+    const changed = card.body.rows.find((line) => line.kind === "add" || line.kind === "del");
+    if (changed) preview = { text: changed.text, color: changed.kind === "add" ? theme.diffAdd : theme.diffRemove };
+  } else if (card.body.type === "seraph" && card.body.hits[0]) {
+    const hit = card.body.hits[0];
+    preview = { text: `◈ 1 ${shortSymbol(hit.symbol || hit.path)}  ${hit.path}:${hit.startLine}-${hit.endLine}`, color: theme.accentBright };
+  }
+
+  if (card.running) {
+    const barW = Math.min(16, Math.max(8, innerW - 14));
+    const blockWidth = Math.min(4, Math.max(2, Math.floor(barW / 4)));
+    const travel = Math.max(1, barW - blockWidth);
+    const tick = Math.floor(now / 100) % (travel * 2);
+    const offset = tick <= travel ? tick : travel * 2 - tick;
+    const ascii = getGlyphMode() === "ascii";
+    const filled = ascii ? "/" : "▰";
+    const empty = ascii ? "-" : "▱";
+    const loader: Seg[] = Array.from({ length: barW }, (_, index) => ({
+      text: index >= offset && index < offset + blockWidth ? filled : empty,
+      color: index >= offset && index < offset + blockWidth ? theme.accentBright : theme.border,
+      bold: index >= offset && index < offset + blockWidth,
+    }));
+    lines.push(row(`activity_card_${stepId}_running_bar`, [
+      { text: treeGutter, color: theme.border },
+      { text: "│   └─ ", color: theme.border },
+      ...loader,
+      { text: " running", color: theme.muted, italic: true },
+    ], width, { toolId: stepId, toolModalId: stepId }));
+  } else if (preview) {
+    const isErr = card.failed;
+    const prefix = isErr ? "│   └─ ✖ " : "│   · ";
+    const prefixColor = isErr ? theme.error : theme.border;
+    const pRoom = Math.max(8, innerW - cellWidth(prefix) - 2);
+    lines.push(row(`activity_card_${stepId}_prev`, [
+      { text: treeGutter, color: theme.border },
+      { text: prefix, color: prefixColor },
+      { text: truncateCells(preview.text, pRoom), color: isErr ? theme.error : preview.color ?? theme.muted },
+    ], width, { toolId: stepId, toolModalId: stepId }));
+  }
+
+  return lines;
+}
+
+function detailedActivityLines(
+  threads: Thread[],
+  width: number,
+  now: number,
+  cwd: string,
+  toggledIds: Set<string>,
+  openedTurnIds?: Set<string>,
+  edits?: FileEditRecord[]
+): RightLine[] {
+  const lines: RightLine[] = [];
+  if (threads.length === 0) {
+    return [
+      row("activity_wait", [{ text: `  ${glyphs.clock || "◌"} waiting for a task`, color: theme.muted }], width)
+    ];
+  }
+
+  const completedCount = threads.filter((thread) => thread.status !== "running").length;
+  const allOpen = Boolean(openedTurnIds?.has("__all_completed_tasks__"));
+  if (completedCount > 0) {
+    const title = `${glyphs.folder || "▤"} TASKS ${threads.length}`;
+    const action = allOpen ? "collapse all" : "expand all";
+    const gap = Math.max(1, width - cellWidth(title) - cellWidth(action) - 4);
+    lines.push(row("activity_expand_all", [
+      { text: "  ", color: theme.border },
+      { text: title, color: theme.accentBright, bold: true },
+      { text: " ".repeat(gap) },
+      { text: action, color: theme.subheading },
+      { text: "  " },
+    ], width, { threadId: "__all_completed_tasks__" }));
+  }
+
+  for (let tIdx = 0; tIdx < threads.length; tIdx++) {
+    const thread = threads[tIdx];
     const tools = thread.steps.filter((step) => step.type === "tool");
     const errors = tools.filter((step) => step.isError).length;
+
+    const running = thread.status === "running";
+    const isOpen = running
+      ? !openedTurnIds?.has(`close_${thread.id}`)
+      : allOpen
+        ? !openedTurnIds?.has(`close_${thread.id}`)
+        : Boolean(openedTurnIds?.has(thread.id));
+    const toggleId = running ? `close_${thread.id}` : thread.id;
+    const taskLabel = promptExcerpt(thread.prompt) || "Untitled task";
+
+    const sGlyph = thread.status === "running" ? (glyphs.running || "◌") : errors > 0 ? (glyphs.error || "✖") : (glyphs.success || "✔");
+    const sColor = thread.status === "running" ? theme.accentBright : errors > 0 ? theme.error : theme.accent;
+    const toolStats = `${tools.length} tool${tools.length === 1 ? "" : "s"}${errors ? ` · ${errors} failed` : ""}`;
+    const stats = `${thread.status} · ${toolStats}`;
+
+    if (!isOpen) {
+      const prefix = `  ▸ ${sGlyph} `;
+      const statusWidth = Math.min(31, Math.max(12, width - 14));
+      const statusLabelWidth = Math.min(10, statusWidth - 2);
+      const statsColumn = `${thread.status.padEnd(statusLabelWidth)}${truncateCells(toolStats, statusWidth - statusLabelWidth).padStart(statusWidth - statusLabelWidth)}`;
+      const titleRoom = Math.max(4, width - cellWidth(prefix) - statusWidth - 1);
+      const title = truncateCells(`TASK ${thread.index} · ${taskLabel}`, titleRoom);
+      const gap = Math.max(1, width - cellWidth(prefix) - cellWidth(title) - statusWidth);
+      lines.push(row(`activity_turn_${thread.id}`, [
+        { text: prefix, color: sColor },
+        { text: title, color: theme.secondary },
+        { text: " ".repeat(gap) },
+        { text: statsColumn, color: errors ? theme.error : theme.muted },
+      ], width, { threadId: toggleId }, theme.bg));
+      continue;
+    }
+
+    const headText = ` ▾ ${sGlyph} TASK ${thread.index} · ${truncateCells(taskLabel, Math.max(8, width - cellWidth(stats) - 22))} `;
+    const fillHead = Math.max(1, width - 2 - cellWidth(headText) - cellWidth(stats) - 2);
     lines.push(row(`activity_turn_${thread.id}`, [
-      { text: `  ${thread.status === "running" ? "◉" : "◇"} TURN ${thread.index} `, color: theme.accentBright, bold: true },
-      { text: ` ${thread.status} · ${tools.length} tools${errors ? ` · ${errors} failed` : ""}`, color: errors ? theme.error : theme.muted },
-    ], width, { threadId: thread.id }));
+      { text: "╭─", color: theme.border },
+      { text: headText, color: sColor, bold: true },
+      { text: "─".repeat(fillHead), color: theme.border },
+      { text: ` ${stats} `, color: errors ? theme.error : theme.muted },
+      { text: "╮", color: theme.border },
+    ], width, { threadId: toggleId }, theme.bg));
+
+    const promptText = promptExcerpt(thread.prompt);
     lines.push(row(`activity_input_${thread.id}`, [
-      { text: "  IN  › ", color: theme.accent, bold: true },
-      { text: promptExcerpt(thread.prompt), color: theme.text },
-    ], width, { threadId: thread.id }));
+      { text: "│  ", color: theme.border },
+      { text: "IN  › ", color: theme.accent, bold: true },
+      { text: promptText, color: theme.text },
+    ], width, { threadId: toggleId }));
+
     const reasoning = thread.steps.filter((step) => step.type === "thinking" && step.content?.trim());
-    if (reasoning.length) lines.push(row(`activity_reason_${thread.id}`, [
-      { text: "  ◇ THINK  ", color: theme.muted },
-      { text: `${reasoning.length} reasoning segment${reasoning.length === 1 ? "" : "s"}`, color: theme.secondary },
-    ], width));
+    if (reasoning.length) {
+      const isReasonOpen = toggledIds.has(`${thread.id}_thinking`);
+      const rToggle = isReasonOpen ? "▾ " : "▸ ";
+      const brainGlyph = glyphs.brain || "󰧑";
+      lines.push(row(`activity_reason_${thread.id}`, [
+        { text: "│  ", color: theme.border },
+        { text: "├─ ", color: theme.border },
+        { text: rToggle, color: theme.muted },
+        { text: `${brainGlyph} `, color: theme.muted },
+        { text: "THINK  ", color: theme.muted, bold: true },
+        { text: `${reasoning.length} reasoning segment${reasoning.length === 1 ? "" : "s"}`, color: theme.secondary },
+      ], width, { toolId: `${thread.id}_thinking` }));
+
+      if (isReasonOpen) {
+        reasoning.forEach((r, rIdx) => {
+          const rLines = wrapCells(r.content || "", Math.max(8, width - 10));
+          rLines.slice(0, 4).forEach((rLine, lineIdx) => {
+            lines.push(row(`activity_reason_${thread.id}_${rIdx}_${lineIdx}`, [
+              { text: "│  │   ", color: theme.border },
+              { text: rLine, color: theme.secondary, italic: true },
+            ], width, { toolId: `${thread.id}_thinking` }, theme.bg));
+          });
+        });
+      }
+    }
+
     let quietBuffer: QuietItem[] = [];
     const flushQuiet = () => {
       if (quietBuffer.length === 0) return;
-      lines.push(...quietGroupLines(quietBuffer, width, toggledIds));
+      lines.push(...detailedQuietGroupLines(quietBuffer, width, toggledIds, now));
       quietBuffer = [];
     };
+
     for (const step of thread.steps) {
       if (step.type === "note") {
         flushQuiet();
+        const noteGlyph = glyphs.bullet || "󰎤";
         lines.push(row(`activity_note_${step.id}`, [
-          { text: "  ◇ NOTE  ", color: theme.accent },
+          { text: "│  ", color: theme.border },
+          { text: "├─ ", color: theme.border },
+          { text: `${noteGlyph} `, color: theme.accent },
+          { text: "NOTE  ", color: theme.accent, bold: true },
           { text: promptExcerpt(step.content ?? ""), color: theme.secondary },
         ], width));
         continue;
@@ -923,18 +1307,56 @@ function detailedActivityLines(threads: Thread[], width: number, now: number, cw
         continue;
       }
       flushQuiet();
-      lines.push(...cardStepLines(step.id, model.card, width, now));
+      lines.push(...detailedCardLines(step.id, model.card, width, now, toggledIds));
     }
     flushQuiet();
-    if (thread.response) lines.push(row(`activity_response_${thread.id}`, [
-      { text: "  OUT ‹ ", color: theme.diffAdd, bold: true },
-      { text: promptExcerpt(thread.response), color: theme.text },
-    ], width, { threadId: thread.id }));
-    else if (thread.status === "running" && !thread.steps.some((step) => step.isRunning)) lines.push(row(`activity_wait_${thread.id}`, [
-      { text: "  ◌ awaiting model response", color: theme.muted },
-    ], width));
+
+    if (thread.response) {
+      lines.push(row(`activity_response_${thread.id}`, [
+        { text: "│  ", color: theme.border },
+        { text: "└─ ", color: theme.border },
+        { text: "OUT ‹ ", color: theme.diffAdd, bold: true },
+        { text: responseExcerpt(thread.response), color: theme.text },
+      ], width, { threadId: toggleId }));
+    } else if (thread.status === "running" && !thread.steps.some((step) => step.isRunning)) {
+      const barWidth = Math.min(18, Math.max(8, width - 34));
+      const blockWidth = Math.min(4, Math.max(2, Math.floor(barWidth / 4)));
+      const travel = Math.max(1, barWidth - blockWidth);
+      const tick = Math.floor(now / 100) % (travel * 2);
+      const offset = tick <= travel ? tick : travel * 2 - tick;
+      const ascii = getGlyphMode() === "ascii";
+      const filled = ascii ? "/" : "▰";
+      const empty = ascii ? "-" : "▱";
+      const loader: Seg[] = Array.from({ length: barWidth }, (_, index) => ({
+        text: index >= offset && index < offset + blockWidth ? filled : empty,
+        color: index >= offset && index < offset + blockWidth ? theme.accentBright : theme.border,
+      }));
+      lines.push(row(`activity_wait_${thread.id}`, [
+        { text: "│  ", color: theme.border },
+        { text: "└─ ", color: theme.border },
+        { text: `${glyphs.running || "◌"} `, color: theme.accentBright },
+        { text: "working  ", color: theme.muted, italic: true },
+        ...loader,
+      ], width));
+    }
+
+    const footFill = Math.max(0, width - 3);
+    lines.push(row(`activity_foot_${thread.id}`, [
+      { text: "╰─", color: theme.border },
+      { text: "─".repeat(footFill), color: theme.border },
+      { text: "╯", color: theme.border },
+    ], width, {}, theme.bg));
+
     lines.push(blank(`activity_gap_${thread.id}`, width));
   }
+
+  if (edits && edits.length > 0) {
+    const fLine = changesLine(edits, width, cwd);
+    if (fLine) {
+      lines.push(fLine);
+    }
+  }
+
   return lines;
 }
 
@@ -949,7 +1371,7 @@ export function buildActivityLines({
   cwd = process.cwd(),
   now = Date.now(),
 }: ActivityOptions): RightLine[] {
-  if (detailed) return detailedActivityLines(threads, width, now, cwd, toggledIds);
+  if (detailed) return detailedActivityLines(threads, width, now, cwd, toggledIds, openedTurnIds, edits);
   const lines: RightLine[] = [];
   const flip = (id: string, byDefault: boolean) => (toggledIds.has(id) ? !byDefault : byDefault);
 

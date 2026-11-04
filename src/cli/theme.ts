@@ -40,6 +40,7 @@ export const PALETTE = {
   diffAdd: "#85c483",
   diffRemove: "#e06c52",
   diffHunk: "#70b0ff",
+  paleBlue: "#cdd6f4",
   bgUser: "#1b211a",
   bgCode: "#121011",
   bgDiffAdd: "#152414",
@@ -327,6 +328,9 @@ export function getToolBadge(name?: string): ToolBadgeInfo {
 }
 
 export const theme = {
+  get subheading() {
+    return activeThemeName === "morpheus" ? PALETTE.paleBlue : currentColors.diffHunk;
+  },
   get bg() {
     return currentColors.bg;
   },

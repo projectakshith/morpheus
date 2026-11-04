@@ -153,7 +153,7 @@ test("activity: quiet calls merge into one line and cards show real content", ()
 
 test("activity: when idle, the latest result stays folded with a preview", () => {
   const lines = plain(buildActivityLines({ threads: [turn("t1", 1, "fix", richSteps())], edits: [], width: 62, cwd: CWD }));
-  assert.ok(lines[0].includes("▸ turn 1"));
+  assert.ok(/(?:phase|turn) 1/.test(lines[0]));
   assert.ok(lines.some((l) => /└ ▸ write/.test(l)));
   assert.ok(lines.some((l) => l.includes("import x from './auth'")));
 });
@@ -166,9 +166,9 @@ test("activity: detailed panel segments model input, reasoning, tool IO and resp
   ]);
   first.response = "Found the fixture";
   const second = turn("two", 2, "read fixture", [tool("read_file", { filePath: "fixture.ts" }, "1: export {}")]);
-  const lines = buildActivityLines({ threads: [first, second], edits: [], width: 78, cwd: CWD, detailed: true });
+  const lines = buildActivityLines({ threads: [first, second], edits: [], width: 78, cwd: CWD, detailed: true, openedTurnIds: new Set(["one", "two"]) });
   const text = plain(lines).join("\n");
-  assert.match(text, /TURN 1.*completed · 1 tools/);
+  assert.match(text, /map local fixture.*completed · 1 tool/);
   assert.match(text, /IN  › map local fixture/);
   assert.match(text, /THINK  1 reasoning segment/);
   assert.match(text, /list\s+\.\/\s+0 entries/);
@@ -176,7 +176,7 @@ test("activity: detailed panel segments model input, reasoning, tool IO and resp
   assert.doesNotMatch(text, /notes\.md/, "raw tool output belongs in the structured detail view");
   assert.match(text, /NOTE  Now read the fixture/);
   assert.match(text, /OUT ‹ Found the fixture/);
-  assert.match(text, /TURN 2.*completed · 1 tools/);
+  assert.match(text, /read fixture.*completed · 1 tool/);
   assert.ok(lines.some((line) => line.toolId === second.steps[0].id), "tool IO opens the full output modal");
   for (const line of lines) assert.equal(cellWidth(textOf(line.node)), 78);
 });
@@ -188,7 +188,7 @@ test("activity: detailed panel groups consecutive quiet calls until clicked, the
   ];
   const t = turn("g", 1, "look around", steps);
 
-  const folded = buildActivityLines({ threads: [t], edits: [], width: 78, cwd: CWD, detailed: true });
+  const folded = buildActivityLines({ threads: [t], edits: [], width: 78, cwd: CWD, detailed: true, openedTurnIds: new Set([t.id]) });
   const foldedText = plain(folded).join("\n");
   assert.match(foldedText, /list ×2/, "repeated quiet calls collapse into one grouped line");
   assert.doesNotMatch(foldedText, /auth\.ts/, "raw output stays out of the folded summary");
@@ -196,7 +196,7 @@ test("activity: detailed panel groups consecutive quiet calls until clicked, the
   assert.ok(groupLine, "the grouped line carries a synthetic id, not a real step id, so a click unfolds it");
   assert.ok(!steps.some((s) => s.id === groupLine!.toolId));
 
-  const opened = buildActivityLines({ threads: [t], edits: [], width: 78, cwd: CWD, detailed: true, toggledIds: new Set([groupLine!.toolId!]) });
+  const opened = buildActivityLines({ threads: [t], edits: [], width: 78, cwd: CWD, detailed: true, openedTurnIds: new Set([t.id]), toggledIds: new Set([groupLine!.toolId!]) });
   const openedText = plain(opened).join("\n");
   assert.match(openedText, /list\s+src\//);
   assert.match(openedText, /list\s+test\//);
@@ -208,7 +208,7 @@ test("activity: detailed panel shows a lone quiet or card call inline, openable 
   const read = tool("read_file", { filePath: "fixture.ts" }, "1: export {}");
   const bash = tool("bash", { command: "npm test" }, "tests: 14 passed");
   const t = turn("b", 1, "run tests", [read, bash]);
-  const lines = buildActivityLines({ threads: [t], edits: [], width: 78, cwd: CWD, detailed: true });
+  const lines = buildActivityLines({ threads: [t], edits: [], width: 78, cwd: CWD, detailed: true, openedTurnIds: new Set([t.id]) });
   const text = plain(lines).join("\n");
   assert.match(text, /read\s+fixture\.ts\s+1 line/);
   assert.match(text, /run\s+npm test\s+exit 0/);
@@ -268,11 +268,11 @@ test("activity: earlier turns fold to a summary line until opened", () => {
   const folded = buildActivityLines({ threads: [old, now], edits: [], width: 62, cwd: CWD });
   const first = folded[0];
   assert.equal(first.threadId, "t1");
-  assert.match(stripAnsi(textOf(first.node)), /▸ turn 1 · explore the repo · 2 calls · 1 failed/);
+  assert.match(stripAnsi(textOf(first.node)), /▸ (?:phase|turn) 1 · explore the repo · 2 calls · 1 failed/);
   assert.ok(!plain(folded).some((l) => l.includes("run   ls")), "earlier cards hidden while folded");
 
   const opened = plain(buildActivityLines({ threads: [old, now], edits: [], width: 62, openedTurnIds: new Set(["t1"]), cwd: CWD }));
-  assert.match(opened[0], /▾ turn 1/);
+  assert.match(opened[0], /▾ (?:phase|turn) 1/);
   assert.ok(opened.some((l) => /✕ run\s+ls/.test(l)), "opened turn shows its calls, folded");
 });
 
@@ -358,4 +358,20 @@ test("seraph dependency and compare results render as their own cards", () => {
   assert.match(text, /└ calls connect/);
   assert.match(text, /↷1 renamed/);
   assert.match(text, /rename run to start/);
+});
+
+test("activity: completed tasks collapse automatically and reopen only by choice", () => {
+  const t = turn("collapse", 1, "Inspect fixture headers", [tool("http_probe", { url: "fixture.test" }, "HTTP 200")]);
+  const base = { threads: [t], edits: [], width: 78, cwd: CWD, detailed: true };
+  const closed = buildActivityLines(base);
+  const closedText = plain(closed).join("\n");
+  assert.match(closedText, /Inspect fixture headers/);
+  assert.doesNotMatch(closedText, /PHASE|IN  ›/);
+  const opened = buildActivityLines({ ...base, openedTurnIds: new Set([t.id]) });
+  assert.match(plain(opened).join("\n"), /IN  › Inspect fixture headers/);
+  const running = { ...t, status: "running" as const };
+  assert.match(plain(buildActivityLines({ ...base, threads: [running] })).join("\n"), /IN  ›/);
+  const explicitlyClosed = buildActivityLines({ ...base, threads: [running], openedTurnIds: new Set([`close_${t.id}`]) });
+  assert.doesNotMatch(plain(explicitlyClosed).join("\n"), /IN  ›/);
+  assert.doesNotMatch(plain(buildActivityLines({ ...base, openedTurnIds: new Set([`close_${t.id}`]) })).join("\n"), /IN  ›/);
 });

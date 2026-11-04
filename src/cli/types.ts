@@ -18,6 +18,7 @@ export interface FeedLine {
   id: string;
   threadId: string;
   stepId?: string;
+  diagramSource?: string;
   node: ReactNode;
 }
 
@@ -37,6 +38,7 @@ export interface ToolStepRecord {
 export interface RightLine {
   id: string;
   toolId?: string;
+  toolModalId?: string;
   threadId?: string;
   editFilePath?: string;
   node: ReactNode;

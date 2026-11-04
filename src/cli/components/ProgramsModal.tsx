@@ -74,7 +74,7 @@ export function ProgramsModal({
 
   return (
     <Modal
-      title="◈ MATRIX WORKER PROGRAMS"
+      title="matrix worker programs"
       context={tab === "roster" ? "Operative Roster & Contracts" : "Live Subagent Telemetry"}
       hints={[
         { keys: "tab", label: tab === "roster" ? "view telemetry" : "view roster" },

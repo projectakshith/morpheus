@@ -33,8 +33,8 @@ export function DiffColumn({ width, height, lines, statusInfo }: DiffColumnProps
   const left = ` ${dot} ${stateWord} · step ${statusInfo?.stepCount ?? 0}/${statusInfo?.maxSteps ?? 25} · ${timeStr}${queue}`;
   const ctx = `ctx ${formatTokens(statusInfo?.usage?.peakContextTokens)}/${formatTokens(statusInfo?.usage?.contextLimit ?? 128_000)}`;
   const hint = isRunning ? "esc stop" : "ctrl+c exit";
-  const right = [`${ctx} · ${hint} `, `${hint} `, ""].find((r) => left.length + 1 + r.length <= innerWidth) ?? "";
-  const gap = Math.max(1, innerWidth - left.length - right.length);
+  const right = [`${ctx} · ${hint}`, `${hint}`, ""].find((r) => left.length + 1 + r.length + 1 <= innerWidth) ?? "";
+  const gap = Math.max(1, innerWidth - left.length - right.length - 1);
 
   return (
     <Box
@@ -43,6 +43,7 @@ export function DiffColumn({ width, height, lines, statusInfo }: DiffColumnProps
       height={height}
       overflow="hidden"
       borderStyle="single"
+      borderBackgroundColor={theme.bg}
       borderLeft={true}
       borderRight={false}
       borderTop={false}
@@ -52,13 +53,14 @@ export function DiffColumn({ width, height, lines, statusInfo }: DiffColumnProps
     >
       {visible.map((line) => (
         <Box key={line.id} height={1} overflow="hidden">
-          <Text backgroundColor={theme.bg}> </Text>
+          <Text> </Text>
           {line.node}
+          <Text> </Text>
         </Box>
       ))}
       {Array.from({ length: padCount }).map((_, idx) => (
         <Box key={`pad_${idx}`} height={1} overflow="hidden">
-          <Text backgroundColor={theme.bg}>
+          <Text>
             {" ".repeat(innerWidth)}
           </Text>
         </Box>
@@ -67,16 +69,17 @@ export function DiffColumn({ width, height, lines, statusInfo }: DiffColumnProps
       {hasFooter && (
         <Box flexDirection="column" height={RIGHT_FOOTER_HEIGHT} overflow="hidden">
           <Box height={1} overflow="hidden">
-            <Text backgroundColor={theme.bg} color={theme.border}>
+            <Text color={theme.border}>
               {"─".repeat(innerWidth)}
             </Text>
           </Box>
           <Box height={1} overflow="hidden">
-            <Text backgroundColor={theme.bg} wrap="truncate-end">
+            <Text wrap="truncate-end">
               <Text color={stateColor}>{` ${dot} ${stateWord}`}</Text>
               <Text color={theme.muted}>{left.slice(` ${dot} ${stateWord}`.length)}</Text>
               {" ".repeat(gap)}
               <Text color={theme.muted}>{right}</Text>
+              <Text> </Text>
             </Text>
           </Box>
         </Box>

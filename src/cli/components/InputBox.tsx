@@ -269,11 +269,13 @@ export function InputBox({
         height={3}
         width={width}
         borderStyle="round"
+        backgroundColor={theme.bg}
+        borderBackgroundColor={theme.bg}
         borderColor={theme.borderSubtle}
         paddingX={1}
         overflow="hidden"
       >
-        <Text backgroundColor={theme.bg} wrap="truncate-end">
+        <Text wrap="truncate-end">
           <Text color={theme.muted} bold>
             {promptPrefix}
           </Text>
@@ -289,7 +291,7 @@ export function InputBox({
     const placeholder = customPlaceholder ?? "ask a question or describe a task...";
     const cleanPlaceholder = placeholder.trimStart();
     contentNode = (
-      <Text backgroundColor={theme.bg} wrap="truncate-end">
+      <Text wrap="truncate-end">
         <Text color={theme.accentBright} bold>
           {promptPrefix}
         </Text>
@@ -310,7 +312,7 @@ export function InputBox({
     const showGhostText = Boolean(ghostText && cursorPos === value.length);
 
     contentNode = (
-      <Text backgroundColor={theme.bg} wrap="truncate-end">
+      <Text wrap="truncate-end">
         <Text color={theme.accentBright} bold>
           {promptPrefix}
         </Text>
@@ -341,6 +343,8 @@ export function InputBox({
         height={3}
         width={width}
         borderStyle="round"
+        backgroundColor={theme.bg}
+        borderBackgroundColor={theme.bg}
         borderColor={boxBorderColor}
         paddingX={1}
         overflow="hidden"

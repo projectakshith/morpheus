@@ -7,6 +7,8 @@ import type { FeedLine, RightLine } from "../types";
 import { theme } from "../theme";
 
 export interface MouseEventsOptions {
+  offsetX?: number;
+  offsetY?: number;
   activeModal?: string;
   isIntroActive: boolean;
   setIsIntroActive: Dispatch<SetStateAction<boolean>>;
@@ -28,10 +30,14 @@ export interface MouseEventsOptions {
   setExpandedToolIds: Dispatch<SetStateAction<Set<string>>>;
   onOpenFileDiff?: (filePath: string) => void;
   onOpenToolOutput?: (toolId: string) => void;
+  onScrollToolOutput?: (delta: number) => void;
+  onOpenDiagram?: (source: string) => void;
   themeVersion?: number;
 }
 
 export function useMouseEvents({
+  offsetX = 0,
+  offsetY = 0,
   activeModal,
   isIntroActive,
   setIsIntroActive,
@@ -53,22 +59,24 @@ export function useMouseEvents({
   setExpandedToolIds,
   onOpenFileDiff,
   onOpenToolOutput,
+  onScrollToolOutput,
+  onOpenDiagram,
   themeVersion,
 }: MouseEventsOptions): void {
   const onOpenToolOutputRef = useRef(onOpenToolOutput);
   onOpenToolOutputRef.current = onOpenToolOutput;
+  const onScrollToolOutputRef = useRef(onScrollToolOutput);
+  onScrollToolOutputRef.current = onScrollToolOutput;
+
+  const onOpenDiagramRef = useRef(onOpenDiagram);
+  onOpenDiagramRef.current = onOpenDiagram;
 
   useEffect(() => {
-    if (activeModal === "tool-output") {
-      try {
-        process.stdout.write("\x1b[?1000l\x1b[?1002l\x1b[?1006l");
-      } catch {}
-      return;
-    }
-
     try {
       process.stdout.write(`\x1b]11;${theme.bg}\x07`);
-      process.stdout.write("\x1b[?1000h\x1b[?1006h");
+      // Button-event tracking is required by several terminals to report
+      // touchpad wheel gestures to a TUI; 1000 only covers basic clicks.
+      process.stdout.write("\x1b[?1002h\x1b[?1006h");
     } catch {}
 
     const onData = (chunk: Buffer | string) => {
@@ -77,13 +85,24 @@ export function useMouseEvents({
 
       for (const match of mouseMatches) {
         const button = parseInt(match[1], 10);
-        const col = parseInt(match[2], 10);
-        const row = parseInt(match[3], 10);
+        const col = parseInt(match[2], 10) - offsetX;
+        const row = parseInt(match[3], 10) - offsetY;
         const isRelease = match[4] === "m";
+
+        if (col < 1 || row < 1) continue;
 
         if (isIntroActive) {
           if (button === 0 && !isRelease) {
             setIsIntroActive(false);
+          }
+          return;
+        }
+
+        if (activeModal === "tool-output") {
+          if (button === 64) {
+            onScrollToolOutputRef.current?.(-3);
+          } else if (button === 65) {
+            onScrollToolOutputRef.current?.(3);
           }
           return;
         }
@@ -104,15 +123,29 @@ export function useMouseEvents({
             const workspaceRow = row - 3;
             if (workspaceRow >= 0 && workspaceRow < visibleRightLinesRef.current.length) {
               const clickedLine = visibleRightLinesRef.current[workspaceRow];
-              if (clickedLine?.threadId) {
+              if (clickedLine?.threadId === "__all_completed_tasks__") {
+                setRightScrollTop(currentRightScrollRef.current);
+                setCollapsedThreadIds((prev) => {
+                  const next = new Set(prev);
+                  if (next.has("__all_completed_tasks__")) next.delete("__all_completed_tasks__");
+                  else {
+                    for (const id of next) if (id.startsWith("close_")) next.delete(id);
+                    next.add("__all_completed_tasks__");
+                  }
+                  return next;
+                });
+              } else if (clickedLine?.toolModalId && onOpenToolOutputRef.current) {
+                onOpenToolOutputRef.current(clickedLine.toolModalId);
+              } else if (clickedLine?.threadId) {
                 const tId = clickedLine.threadId;
                 setRightScrollTop(currentRightScrollRef.current);
                 setCollapsedThreadIds((prev) => {
                   const next = new Set(prev);
-                  if (next.has(tId)) {
-                    next.delete(tId);
+                  const key = next.has("__all_completed_tasks__") && !tId.startsWith("close_") ? `close_${tId}` : tId;
+                  if (next.has(key)) {
+                    next.delete(key);
                   } else {
-                    next.add(tId);
+                    next.add(key);
                   }
                   return next;
                 });
@@ -135,16 +168,12 @@ export function useMouseEvents({
               } else if (clickedLine?.toolId) {
                 const clickedId = clickedLine.toolId;
                 setRightScrollTop(currentRightScrollRef.current);
-                if (!clickedId.startsWith("inspect_") && onOpenToolOutputRef.current) {
-                  onOpenToolOutputRef.current(clickedId);
-                } else {
-                  setExpandedToolIds((prev) => {
-                    const next = new Set(prev);
-                    if (next.has(clickedId)) next.delete(clickedId);
-                    else next.add(clickedId);
-                    return next;
-                  });
-                }
+                setExpandedToolIds((prev) => {
+                  const next = new Set(prev);
+                  if (next.has(clickedId)) next.delete(clickedId);
+                  else next.add(clickedId);
+                  return next;
+                });
               }
             }
           }
@@ -164,6 +193,10 @@ export function useMouseEvents({
             const workspaceRow = row - 3;
             if (workspaceRow >= 0 && workspaceRow < visibleLinesRef.current.length) {
               const clickedLine = visibleLinesRef.current[workspaceRow];
+              if (clickedLine?.diagramSource) {
+                onOpenDiagramRef.current?.(clickedLine.diagramSource);
+                return;
+              }
               if (clickedLine?.stepId) {
                 const sId = clickedLine.stepId;
                 const toggle = (prev: Set<string>) => {
@@ -195,9 +228,10 @@ export function useMouseEvents({
         process.stdout.write("\x1b[?1000l\x1b[?1002l\x1b[?1006l");
       } catch {}
       process.stdin.off("data", onData);
+      process.off("exit", cleanup);
     };
 
     process.on("exit", cleanup);
     return cleanup;
-  }, [leftWidth, isSplitLayout, isIntroActive, activeModal, themeVersion]);
+  }, [leftWidth, isSplitLayout, isIntroActive, activeModal, themeVersion, offsetX, offsetY]);
 }

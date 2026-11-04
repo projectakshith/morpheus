@@ -249,3 +249,4 @@ export function getLangFromPath(filePath: string): string {
       return "text";
   }
 }
+

@@ -24,3 +24,12 @@ test("tool detail errors remain distinct and narrow values wrap", () => {
   assert.ok(rows.some((row) => row.kind === "section" && row.text === "RESPONSE · failed"));
   assert.ok(rows.some((row) => row.kind === "error" && row.text.includes("fixture failed")));
 });
+
+test("nested arguments are expanded into readable rows rather than compact JSON", () => {
+  const rows = toolOutputRows({ id: "questions", type: "tool", name: "ask_questions", args: {
+    questions: [{ id: "target", title: "What should we diagram?", options: [{ label: "Workflow", value: "workflow" }] }],
+  }, output: '{"answers":{"target":"workflow"}}' }, 70);
+  assert.ok(rows.some(row => row.kind === "key" && row.text === "questions"));
+  assert.ok(rows.some(row => row.text.includes('"title": "What should we diagram?"')));
+  assert.ok(!rows.some(row => row.value?.includes('[{"id"')));
+});

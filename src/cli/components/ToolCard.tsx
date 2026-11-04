@@ -12,7 +12,7 @@ export interface ToolCardProps {
   outputPreview?: string[];
 }
 
-function getToolIcon(toolName: string): string {
+function getToolIcon(toolName: string, args: Record<string, unknown>): string {
   switch (toolName) {
     case "bash":
       return glyphs.bash;
@@ -62,7 +62,7 @@ export function ToolCard({
       ? `${args.action}${args.url ? ` ${args.url}` : args.ref ? ` [${args.ref}]` : ""}`
       : "");
   const primaryArgStr = typeof primaryArg === "string" ? primaryArg : JSON.stringify(primaryArg);
-  const icon = getToolIcon(name);
+  const icon = getToolIcon(name, args);
 
   return (
     <Box flexDirection="column" marginY={0}>

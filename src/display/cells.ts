@@ -89,6 +89,32 @@ export function truncateCellsStart(text: string, width: number, ellipsis = "…"
   return ellipsis + chars.slice(start).join("");
 }
 
+/** Slice a cell-width window while preserving the active ANSI foreground at the left edge. */
+export function sliceCells(text: string, start: number, width: number): string {
+  if (start <= 0) return truncateCells(text, width);
+  if (width <= 0) return "";
+  const end = start + width;
+  let column = 0;
+  let activeStyle = "";
+  let started = false;
+  let out = "";
+  for (const token of tokenize(text)) {
+    if ("esc" in token) {
+      if (/^\x1b\[[0-9;]*m$/.test(token.esc)) activeStyle = token.esc;
+      if (started) out += token.esc;
+      continue;
+    }
+    const next = column + token.width;
+    if (token.width > 0 && next > start && column < end) {
+      if (!started) { out += activeStyle; started = true; }
+      out += column >= start && next <= end ? token.char : " ".repeat(Math.min(next, end) - Math.max(column, start));
+    }
+    column = next;
+    if (column >= end) break;
+  }
+  return started ? `${out}${CLOSE_STYLES}` : " ".repeat(Math.min(width, Math.max(0, cellWidth(text) - start)));
+}
+
 export function fitCells(text: string, width: number): string {
   const fitted = truncateCells(text, width);
   return fitted + " ".repeat(Math.max(0, width - cellWidth(fitted)));

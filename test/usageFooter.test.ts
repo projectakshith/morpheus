@@ -1,0 +1,55 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import React from "react";
+import { renderToString } from "ink";
+import { UsageFooter, UsageFooterContent, remainingPercent, quotaSummary, contextUsageText } from "../src/cli/components/UsageFooter";
+
+test("quota percentages preserve zero and reject absent or invalid accounting", () => {
+  assert.equal(remainingPercent(0), "100%");
+  assert.equal(remainingPercent("75%"), "25%");
+  assert.equal(remainingPercent(100), "0%");
+  for (const value of [null, undefined, "", "unknown", -1, 101, Infinity]) {
+    assert.equal(remainingPercent(value), null);
+  }
+  assert.equal(quotaSummary("codex"), "quota: unavailable");
+  assert.equal(quotaSummary("codex", { fiveHourUsedPercent: 0, weeklyUsedPercent: "80" }), "5h 100% left · weekly 20% left");
+  assert.equal(quotaSummary("openrouter", { limit: null, usage: 0 }), "quota: unavailable");
+  assert.equal(quotaSummary("openrouter", { limit: 10, usage: 3 }), "credit $7.00 left");
+});
+
+test("footer shows session totals and measured peak context below the composer", () => {
+  const output = renderToString(React.createElement(UsageFooter, {
+    model: "local/test", isLocal: true, width: 80, height: 2,
+    usage: { promptTokens: 1200, completionTokens: 300, totalTokens: 1500, peakContextTokens: 1000, contextLimit: 10000, reported: true },
+  }), { columns: 80 });
+  assert.match(output, /↑ 1\.2k  ↓ 300    peak context 1k\/10k \(10%\)/);
+  assert.match(output, /quota: local/);
+  assert.equal(output.split("\n").length, 2);
+});
+
+test("unreported token counts are never presented as real zero usage", () => {
+  const output = renderToString(React.createElement(UsageFooter, {
+    model: "local/test", isLocal: true, width: 140, height: 1,
+    usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0, reported: false },
+  }), { columns: 140 });
+  assert.match(output, /↑ —  ↓ —/);
+  assert.equal(output.split("\n").length, 1);
+});
+
+test("wide footer aligns quotas to the right and insets metrics to the composer", () => {
+  const output = renderToString(React.createElement(UsageFooterContent, {
+    sent: "1.2k", received: "300", context: "1k/10k (10%)", quota: "5h 84% left · weekly 97% left", width: 160, height: 1,
+  }), { columns: 160 });
+  assert.ok(output.startsWith("  ↑ 1.2k"));
+  assert.match(output, /5h 84% left   weekly 97% left/);
+  assert.ok(output.indexOf("5h") > 100);
+});
+
+test("context starts at zero with the selected model maximum and updates on model switches", () => {
+  assert.equal(contextUsageText("codex/gpt-6-luna"), "0k/128k (0%)");
+  assert.equal(contextUsageText("claude/claude-haiku-4-5"), "0k/200k (0%)");
+  const usage = { promptTokens: 1000, completionTokens: 100, totalTokens: 1100, peakContextTokens: 1000, contextLimit: 128000 };
+  assert.equal(contextUsageText("claude/claude-sonnet-5", usage), "1k/1M (0%)");
+  assert.equal(contextUsageText("custom", usage), "1k/128k (1%)");
+  assert.equal(contextUsageText("custom"), "0k/—");
+});

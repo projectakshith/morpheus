@@ -7,6 +7,7 @@ import React, { useState, useEffect, useRef, useMemo, useCallback } from "react"
 import { Box, Text, useInput } from "ink";
 import { Header } from "./Header";
 import { StatusBar } from "./StatusBar";
+import { UsageFooter } from "./UsageFooter";
 import { DiffColumn, RIGHT_FOOTER_HEIGHT } from "./DiffColumn";
 import { buildActivityLines } from "./activity/buildActivityLines";
 import { greetingName } from "../intro/greeting";
@@ -17,6 +18,7 @@ import { SettingsSelector } from "./SettingsSelector";
 import { NeoModal } from "./NeoModal";
 import { UsageModal } from "./UsageModal";
 import { PermissionApproval } from "./PermissionApproval";
+import { DiagramModal } from "./DiagramModal";
 import { DiffModal } from "./DiffModal";
 import { ToolOutputModal } from "./ToolOutputModal";
 import { ProgramsModal } from "./ProgramsModal";
@@ -57,7 +59,7 @@ export function App({
   const [permissionModeSaveError, setPermissionModeSaveError] = useState(false);
   const [workerModelSaveError, setWorkerModelSaveError] = useState(false);
   const [workerModelRole, setWorkerModelRole] = useState<SubagentRole | null>(null);
-  const [activeModal, setActiveModal] = useState<"none" | "model" | "session" | "settings" | "diff" | "neo" | "usage" | "programs" | "tool-output" | "questions">("none");
+  const [activeModal, setActiveModal] = useState<"none" | "model" | "session" | "settings" | "diff" | "neo" | "usage" | "programs" | "diagram" | "tool-output" | "questions">("none");
   const [selectedToolOutputId, setSelectedToolOutputId] = useState<string | null>(null);
   const [questions, setQuestions] = useState<Question[]>(attackQuestions);
   const [selectedDiffFile, setSelectedDiffFile] = useState<string | null>(null);
@@ -89,7 +91,7 @@ export function App({
 
   const isModelSelectorOpen = activeModal === "model";
   const setIsModelSelectorOpen = (open: boolean) => setActiveModal(open ? "model" : "none");
-  const openModal = (m: "model" | "session" | "settings" | "diff" | "neo" | "usage" | "programs") => setActiveModal(m);
+  const openModal = (m: "model" | "session" | "settings" | "diff" | "neo" | "usage" | "programs" | "diagram") => setActiveModal(m);
   const closeModal = () => {
     setActiveModal("none");
     setSelectedDiffFile(null);
@@ -127,6 +129,8 @@ export function App({
 
   const {
     status,
+    autopilot,
+    closedLidReady,
     stepCount,
     elapsedSeconds,
     usage,
@@ -166,9 +170,18 @@ export function App({
     closeModal,
   });
 
+  const [toolOutputScroll, setToolOutputScroll] = useState(0);
+  const [diagramSource, setDiagramSource] = useState("");
+  const [diagramScroll, setDiagramScroll] = useState(0);
+  const [diagramScrollX, setDiagramScrollX] = useState(0);
+  const [diagramZoom, setDiagramZoom] = useState(1);
+
   const openToolOutput = useCallback((toolId: string) => {
-    if (!threads.some((thread) => thread.steps.some((candidate) => candidate.id === toolId))) return;
-    setSelectedToolOutputId(toolId);
+    const cleanId = toolId.replace(/^(?:inspect_|activity_|tool_|card_)/, "");
+    const found = threads.flatMap((thread) => thread.steps).find((candidate) => candidate.id === toolId || candidate.id === cleanId);
+    if (!found) return;
+    setSelectedToolOutputId(found.id);
+    setToolOutputScroll(0);
     setActiveModal("tool-output");
   }, [threads]);
   const selectedToolOutput = selectedToolOutputId
@@ -176,12 +189,18 @@ export function App({
     : null;
 
   const {
+    frameWidth,
+    frameHeight,
+    paddingX,
+    paddingTop,
+    paddingBottom,
     terminalWidth,
     terminalHeight,
     isSplitLayout,
     leftWidth,
     rightWidth,
     workspaceHeight,
+    usageFooterHeight,
     feedHeight,
     maxLineWidth,
   } = useTerminalLayout();
@@ -217,6 +236,9 @@ export function App({
   }, [isIntroActive]);
 
   useMouseEvents({
+    onOpenDiagram: source => { setDiagramSource(source); setDiagramScroll(0); setDiagramScrollX(0); setDiagramZoom(1); setActiveModal("diagram"); },
+    offsetX: paddingX,
+    offsetY: paddingTop,
     activeModal,
     isIntroActive,
     setIsIntroActive,
@@ -237,6 +259,7 @@ export function App({
     setExpandedToolIds,
     onOpenFileDiff: openDiffModal,
     onOpenToolOutput: openToolOutput,
+    onScrollToolOutput: (delta) => setToolOutputScroll((prev) => Math.max(0, prev + delta)),
     themeVersion,
   });
 
@@ -336,6 +359,7 @@ export function App({
       expandedThinkingIds,
       matrixQuote,
       elapsedSeconds,
+      model: currentModel,
       streamReveal: revealThread
         ? { threadId: revealThread.id, text: reveal.text, glow: reveal.glow }
         : undefined,
@@ -357,7 +381,7 @@ export function App({
 
   visibleLinesRef.current = visibleLines;
 
-  const rightContentWidth = Math.max(16, rightWidth - 1);
+  const rightContentWidth = Math.max(16, rightWidth - 3);
 
   const rightColumnScrollableHeight = Math.max(1, effectiveWorkspaceHeight - RIGHT_FOOTER_HEIGHT);
 
@@ -365,7 +389,7 @@ export function App({
     return buildActivityLines({
       threads,
       edits: fileEdits,
-      width: rightContentWidth - 1,
+      width: rightContentWidth,
       toggledIds: expandedToolIds,
       openedTurnIds: collapsedThreadIds,
       detailed: true,
@@ -395,9 +419,13 @@ export function App({
   if (isIntroActive) {
     return (
       <Box
+        backgroundColor={theme.bg}
         flexDirection="column"
-        width={terminalWidth}
-        height={terminalHeight}
+        width={frameWidth}
+        height={frameHeight}
+        paddingX={paddingX}
+        paddingTop={paddingTop}
+        paddingBottom={paddingBottom}
         overflow="hidden"
       >
         {fullIntroLines.map((line) => (
@@ -411,12 +439,18 @@ export function App({
 
   return (
     <Box
+      backgroundColor={theme.bg}
       flexDirection="column"
-      width={terminalWidth}
-      height={terminalHeight}
+      width={frameWidth}
+      height={frameHeight}
+      paddingX={paddingX}
+      paddingTop={paddingTop}
+      paddingBottom={paddingBottom}
       overflow="hidden"
     >
       <Header
+        autopilot={autopilot}
+        closedLidReady={closedLidReady}
         version={MORPHEUS_VERSION}
         model={currentModel}
         branch={baseContext.current.branch}
@@ -550,6 +584,8 @@ export function App({
             height={effectiveWorkspaceHeight}
             onClose={closeModal}
           />
+        ) : activeModal === "diagram" ? (
+          <DiagramModal source={diagramSource} externalOffset={diagramScroll} onScrollChange={setDiagramScroll} externalX={diagramScrollX} onScrollXChange={setDiagramScrollX} zoom={diagramZoom} onZoomChange={setDiagramZoom} width={terminalWidth} height={effectiveWorkspaceHeight} onClose={closeModal} />
         ) : activeModal === "diff" ? (
           <DiffModal
             fileEdits={fileEdits}
@@ -563,6 +599,8 @@ export function App({
             step={selectedToolOutput}
             width={terminalWidth}
             height={effectiveWorkspaceHeight}
+            externalOffset={toolOutputScroll}
+            onScrollChange={setToolOutputScroll}
             onClose={() => {
               setSelectedToolOutputId(null);
               closeModal();
@@ -583,7 +621,7 @@ export function App({
                 ))}
                 {Array.from({ length: Math.max(0, effectiveFeedHeight - visibleLines.length) }).map((_, idx) => (
                   <Box key={`feed_pad_${idx}`} height={1} overflow="hidden">
-                    <Text backgroundColor={theme.bg}>{" ".repeat(leftWidth)}</Text>
+                    <Text>{" ".repeat(leftWidth)}</Text>
                   </Box>
                 ))}
               </Box>
@@ -656,6 +694,8 @@ export function App({
             ? "approval pending · ctrl+y approve once · ctrl+n deny · /new starts another session"
             : activeModal === "diff"
             ? "code & diff inspector... (use [Tab] to toggle pane, [↑/↓] to scroll/select, [←/→] switch files, [esc] to close)"
+            : activeModal === "diagram"
+            ? "diagram viewer · touchpad scrolls · s shows source · Esc closes"
             : activeModal === "tool-output"
             ? "tool output... (use [↑/↓] to scroll, [c] to copy all, [esc] to close)"
             : undefined
@@ -678,6 +718,7 @@ export function App({
         onPopupOpenChange={setIsPopupOpen}
         onTab={handleTab}
       />
+      <UsageFooter usage={usage} model={currentModel} baseURL={baseURL} isLocal={isLocal} width={terminalWidth} height={usageFooterHeight} />
       {pendingPermission ? (
         <PermissionApproval request={pendingPermission} />
       ) : null}

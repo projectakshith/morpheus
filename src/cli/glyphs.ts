@@ -2,6 +2,9 @@ import { GLYPH_SETS, type GlyphMode, type GlyphSet } from "../display/glyphSets"
 
 export { GLYPH_SETS, type GlyphMode, type GlyphSet };
 
+// Keep the wordmark consistent with the slanted bar used in the intro artwork.
+export const MORPHEUS_MARK = "▰";
+
 /**
  * Automatically detects whether the host terminal supports Nerd Fonts natively.
  * Ghostty, WezTerm, and Kitty bundle Nerd Font glyphs at engine level.

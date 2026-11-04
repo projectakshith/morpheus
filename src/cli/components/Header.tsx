@@ -1,7 +1,7 @@
 import React from "react";
 import { Box, Text } from "ink";
 import { theme } from "../theme";
-import { glyphs } from "../glyphs";
+import { glyphs, MORPHEUS_MARK } from "../glyphs";
 
 export interface HeaderProps {
   version: string;
@@ -12,6 +12,8 @@ export interface HeaderProps {
   target?: string;
   cwd?: string;
   width?: number;
+  autopilot?: boolean;
+  closedLidReady?: boolean;
 }
 
 export function Header({
@@ -22,14 +24,17 @@ export function Header({
   mode = "coding",
   target,
   width: customWidth,
+  autopilot = false,
+  closedLidReady = false,
 }: HeaderProps) {
   const width = customWidth ?? Math.max(40, process.stdout.columns ? process.stdout.columns - 2 : 76);
 
-  const brand = `▰ morpheus v${version}${mode === "security" ? " // attack" : ""}`;
+  const autopilotTag = autopilot ? ` ${glyphs.spark} autopilot${closedLidReady ? ` ${glyphs.success}` : ""}` : "";
+  const brand = `${MORPHEUS_MARK} morpheus v${version}${mode === "security" ? ` ${glyphs.warning} attack` : ""}${autopilotTag}`;
   const contextLabel = mode === "security" ? target : branch;
   const contextStatus = mode === "security" ? undefined : gitStatus;
-  const gitInfo = contextLabel ? ` │ ◈ ${contextLabel}${contextStatus ? ` [${contextStatus}]` : ""}` : "";
-  const modelTag = `[ ${glyphs.chip} ${model} ]`;
+  const gitInfo = contextLabel ? ` │ ${mode === "security" ? glyphs.key : glyphs.gitBranch} ${contextLabel}${contextStatus ? ` [${contextStatus}]` : ""}` : "";
+  const modelTag = `[ ${model} ]`;
 
   const leftLen = brand.length + gitInfo.length;
   const rightLen = modelTag.length;
@@ -37,21 +42,22 @@ export function Header({
 
   return (
     <Box flexDirection="column" width={width} height={2} overflow="hidden">
-      <Box height={1} overflow="hidden">
-        <Text backgroundColor={theme.bg} wrap="truncate-end">
+      <Box height={1} overflow="hidden" width={width}>
+        <Text wrap="truncate-end">
           <Text color={theme.accentBright} bold>
-            ▰ morpheus
+            {MORPHEUS_MARK} morpheus
           </Text>
           <Text color={theme.muted}> v{version}</Text>
           {mode === "security" ? (
             <Text color={theme.accent} bold>
-              {" // attack"}
+              {` ${glyphs.warning} attack`}
             </Text>
           ) : null}
+          {autopilot ? <Text color={theme.accentBright} bold>{` ${glyphs.spark} autopilot`}{closedLidReady ? <Text color={theme.success}> {glyphs.success}</Text> : null}</Text> : null}
           {contextLabel ? (
             <Text>
               <Text color={theme.border}> │ </Text>
-              <Text color={theme.secondary}>◈ {contextLabel}</Text>
+              <Text color={theme.secondary}>{mode === "security" ? glyphs.key : glyphs.gitBranch} {contextLabel}</Text>
               {contextStatus ? (
                 <Text color={contextStatus !== "clean" ? theme.accentBright : theme.muted}>
                   {` [${contextStatus}]`}
@@ -61,13 +67,12 @@ export function Header({
           ) : null}
           {" ".repeat(padBetween)}
           <Text color={theme.border}>[ </Text>
-          <Text color={theme.accent}>{glyphs.chip} </Text>
-          <Text color={theme.secondary} bold>{model}</Text>
+          <Text color={theme.secondary}>{model}</Text>
           <Text color={theme.border}> ]</Text>
         </Text>
       </Box>
       <Box height={1} overflow="hidden">
-        <Text backgroundColor={theme.bg} color={theme.border}>
+        <Text color={theme.border}>
           {"─".repeat(width)}
         </Text>
       </Box>
