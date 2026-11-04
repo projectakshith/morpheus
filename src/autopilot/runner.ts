@@ -54,6 +54,7 @@ export async function executeAutopilot(
   let blockers: string[] = [];
   let transientFailures = 0;
   let findings = options.findings;
+  let taskState = options.taskState;
   for (let cycle = 1; cycle <= policy.maxCycles; cycle++) {
     if (options.abortSignal?.aborted) return finish("stopped", "Run cancelled");
     const remaining = policy.maxTotalTokens - progress.chargedTokens;
@@ -67,6 +68,8 @@ export async function executeAutopilot(
     try {
       result = await deps.runAgent(prompt, progress.history, {
         ...options,
+        taskState,
+        onTaskState: state => { taskState = state; options.onTaskState?.(state); },
         permissionMode: "fullAccess",
         maxSteps: policy.maxSteps,
         maxTotalTokens: remaining,
@@ -107,11 +110,8 @@ export async function executeAutopilot(
     if (!result.stopReason || result.stopReason === "completed") return finish("completed");
     if (result.usage.reported === false) return finish("limit_reached", "Provider did not report usage; cannot safely continue within the token budget");
     if (!["step_limit", "context_limit"].includes(result.stopReason)) return finish("limit_reached", result.stopReason);
-    // Start a fresh context after hitting its ceiling, with the agent's checkpoint summary.
-    // The full tool history also remains in the append-only event log.
-    if (result.stopReason === "context_limit") {
-      progress.history = [{ role: "assistant", content: `Previous cycle checkpoint (verify against files and tools):\n${result.text}` }];
-    }
+    // Request context is projected from the canonical transcript; never discard results
+    // at cycle boundaries. The next run can retrieve any older tool result by ID.
   }
   return finish("limit_reached", "Maximum continuation cycles reached");
 }

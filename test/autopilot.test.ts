@@ -51,13 +51,13 @@ test("step-limit continuation keeps completed tool results and reduces the cumul
   assert.equal(final.usage?.totalTokens, 240);
 });
 
-test("context-limit continuation uses the saved summary instead of an overflowing history", async () => {
+test("context-limit continuation preserves original results for budgeted request projection", async () => {
   let calls = 0;
   const final = await executeAutopilot("fix it", {}, policy, {
     runAgent: async (_prompt, messages) => {
       if (++calls === 1) return result({ stopReason: "context_limit", text: "Wrote file; tests remain" });
       assert.equal(messages.length, 1);
-      assert.match(String(messages[0].content), /Wrote file; tests remain/);
+      assert.equal(messages[0].content, "Saved tool history");
       return result();
     },
     checkpoint: async () => {},

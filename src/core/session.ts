@@ -23,6 +23,8 @@ export interface SessionData {
   model: string;
   threads: Thread[];
   history: ChatMessage[];
+  taskState?: import("./history").TaskState;
+  historyCheckpoint?: import("./history").HistoryCheckpoint;
   findings: Finding[];
   fileEdits: FileEditRecord[];
   tokenUsage?: TokenUsage;

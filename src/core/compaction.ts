@@ -1,6 +1,5 @@
 import type { ChatMessage, CoreMessage } from "./types";
 import { isToolError } from "../utils/errors";
-import { saveCompactionCheckpoint } from "./artifacts/saver";
 
 export interface CompactionOptions {
   /**
@@ -34,71 +33,15 @@ export interface CompactionOptions {
    */
   recentVisualsToKeep?: number;
 
+  /** Deprecated: transcript summarization now belongs to the budgeted request view. */
   summarizeOlderTurns?: boolean;
 }
 
 const VISUAL_PREFIX = "Visual result from ";
-const HISTORY_SUMMARY_USER = "Earlier conversation requests (condensed):";
-const HISTORY_SUMMARY_ASSISTANT = "Earlier outcomes (condensed):";
-const MAX_OLDER_TURN_SUMMARY_CHARS = 3_000;
-
-function messageText(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  return content
-    .map((part: any) => typeof part?.text === "string" ? part.text : "")
-    .filter(Boolean)
-    .join("\n");
-}
-
 function collectUserIndices(history: (ChatMessage | CoreMessage)[]): number[] {
   return history.flatMap((msg, index) =>
     msg.role === "user" && !isToolVisualMessage(msg) ? [index] : []
   );
-}
-
-function compactOlderTurns(
-  history: (ChatMessage | CoreMessage)[],
-  userIndices: number[],
-  cutoffIndex: number
-): (ChatMessage | CoreMessage)[] {
-  const oldTurns = userIndices
-    .filter((index) => index < cutoffIndex)
-    .map((start, turnIndex, starts) => {
-      const end = starts[turnIndex + 1] ?? cutoffIndex;
-      const user = messageText(history[start].content).replace(/\s+/g, " ").trim();
-      const finalAssistant = history
-        .slice(start + 1, end)
-        .filter((msg) => msg.role === "assistant" && !(msg as ChatMessage).tool_calls?.length)
-        .map((msg) => messageText(msg.content).replace(/\s+/g, " ").trim())
-        .filter(Boolean)
-        .at(-1) ?? "";
-      return {
-        user: user.slice(0, 900),
-        assistant: finalAssistant.slice(0, 1_200),
-      };
-    });
-
-  if (oldTurns.length === 0) return history;
-
-  const requests = oldTurns.map((turn) => `- ${turn.user || "(no text)"}`).join("\n");
-  const outcomes = oldTurns
-    .filter((turn) => turn.assistant)
-    .map((turn) => `- ${turn.assistant}`)
-    .join("\n");
-  const clipSummary = (value: string) => value.length <= MAX_OLDER_TURN_SUMMARY_CHARS
-    ? value
-    : `[Earlier items omitted]\n${value.slice(-(MAX_OLDER_TURN_SUMMARY_CHARS - 25))}`;
-
-  const fullSummary = `${HISTORY_SUMMARY_USER}\n${requests}\n\n${HISTORY_SUMMARY_ASSISTANT}\n${outcomes}`;
-  void saveCompactionCheckpoint(undefined, fullSummary).catch(() => {});
-
-  const summaryMessages: ChatMessage[] = [
-    { role: "user", content: `${HISTORY_SUMMARY_USER}\n${clipSummary(requests)}` },
-    { role: "assistant", content: `${HISTORY_SUMMARY_ASSISTANT}\n${clipSummary(outcomes)}` },
-  ];
-  const systemMessages = history.slice(0, cutoffIndex).filter((msg) => msg.role === "system");
-  return [...systemMessages, ...summaryMessages, ...history.slice(cutoffIndex)];
 }
 
 export function isToolVisualMessage(msg: ChatMessage | CoreMessage): boolean {
@@ -285,15 +228,6 @@ export function compactHistory(
 
   let userIndices = collectUserIndices(history);
   const toolStepAssistantIndices: number[] = [];
-
-  const turnCutoffIndex = userIndices.length > recentTurnsToProtect
-    ? userIndices[userIndices.length - recentTurnsToProtect]
-    : -1;
-
-  if (options.summarizeOlderTurns && turnCutoffIndex !== -1) {
-    history = compactOlderTurns(history, userIndices, turnCutoffIndex);
-    userIndices = collectUserIndices(history);
-  }
 
   for (let i = 0; i < history.length; i++) {
     const msg = history[i];

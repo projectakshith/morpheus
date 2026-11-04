@@ -2,6 +2,7 @@ import type { runAgent as RunAgent } from "../core/agent";
 import type { AgentOptions, AgentRunResult, ChatMessage, PermissionMode, SubagentRole, ToolResult } from "../core/types";
 import type { Thread } from "../core/thread";
 import type { SessionData } from "../core/session";
+import { restoreSessionHistory, identifyMessages, type TaskState, type HistoryCheckpoint } from "../core/history";
 import { generateSessionId } from "../core/session";
 import { randomUUID } from "node:crypto";
 import { PLACEHOLDER_TITLE, isTrivialPrompt, promptTitle, type TitleSource } from "../core/sessionTitle";
@@ -59,6 +60,8 @@ export class SessionHost {
   private state: SessionSnapshot;
   private readonly promptCacheKey: string;
   private history: ChatMessage[];
+  private taskState: TaskState;
+  private historyCheckpoint?: HistoryCheckpoint;
   private titleSource: TitleSource;
   private log: MorpheusEvent[] = [];
   private listeners = new Set<(event: MorpheusEvent) => void>();
@@ -101,10 +104,12 @@ export class SessionHost {
       fileEdits: data?.fileEdits ?? [],
       findings: data?.findings ?? [],
       usage: data?.tokenUsage,
-      workspace: getGitInfo(data?.cwd || init.cwd),
+      workspace: getGitInfo(data?.taskState?.workspace ?? data?.cwd ?? init.cwd),
       seq: 0,
     };
-    this.history = data?.history ?? [];
+    this.history = restoreSessionHistory(data?.history ?? [], data?.threads ?? []);
+    this.taskState = data?.taskState ?? { constraints: [], nextSteps: [], evidenceIds: [], updatedAt: now };
+    this.historyCheckpoint = data?.historyCheckpoint;
     this.titleSource = data?.titleSource ?? (data?.title && data.title !== PLACEHOLDER_TITLE ? "generated" : "placeholder");
   }
 
@@ -238,7 +243,7 @@ export class SessionHost {
   }
 
   refreshWorkspace(): void {
-    const next = getGitInfo(this.state.cwd);
+    const next = getGitInfo(this.taskState.workspace ?? this.state.cwd);
     const cur = this.state.workspace;
     if (next.isGit !== cur.isGit || next.branch !== cur.branch || next.gitStatus !== cur.gitStatus) {
       this.emit({ type: "workspace", workspace: next });
@@ -262,7 +267,7 @@ export class SessionHost {
       },
       setThreads: (action) => target.writeThreads(action),
       setPromptHistory: () => {},
-      cwd: this.state.cwd,
+      cwd: this.taskState.workspace ?? this.state.cwd,
       threadsCount: this.state.threads.length,
       sessionId: this.id,
       sessionTitle: this.state.title,
@@ -370,6 +375,8 @@ export class SessionHost {
         model: s.model,
         threads: s.threads,
         history: this.history,
+        taskState: this.taskState,
+        historyCheckpoint: this.historyCheckpoint,
         findings: s.findings,
         fileEdits: s.fileEdits,
         tokenUsage: s.usage,
@@ -444,13 +451,17 @@ export class SessionHost {
     const securitySession = getSecuritySession();
     const securityActive = securitySession.active;
     const savedScope = securityActive && securitySession.engagementId
-      ? await loadEngagement(this.state.cwd)
+      ? await loadEngagement(this.taskState.workspace ?? this.state.cwd)
       : null;
     // A bare /attack is pending scope, not permission to inherit the workspace's old target.
     const securityScope = savedScope?.id === securitySession.engagementId ? savedScope : null;
     try {
       const agentOptions: AgentOptions = {
-        cwd: this.state.cwd,
+        taskState: this.taskState,
+        onTaskState: state => { this.taskState = state; void this.persist(); },
+        onHistoryCheckpoint: checkpoint => { this.historyCheckpoint = checkpoint; },
+        onHistoryUpdate: messages => { this.history = messages; void this.persist(); },
+        cwd: this.taskState.workspace ?? this.state.cwd,
         model,
         promptCacheKey: this.promptCacheKey,
         baseURL: this.deps.baseURL,
@@ -540,7 +551,7 @@ export class SessionHost {
       } else result = await this.deps.runAgent(prompt, this.history, agentOptions);
 
       endThinking();
-      this.history = result.messages;
+      this.history = identifyMessages(result.messages);
       if (result.findings && result.findings !== this.state.findings) {
         this.emit({ type: "findings", findings: result.findings });
       }

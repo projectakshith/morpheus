@@ -15,6 +15,9 @@ export interface ToolCall {
 }
 
 export interface ChatMessage {
+  /** Stable local transcript reference; never sent as a provider message field. */
+  id?: string;
+  recordedAt?: number;
   role: MessageRole;
   content: string | any;
   name?: string;
@@ -144,6 +147,10 @@ export interface AgentContext {
 }
 
 export interface AgentOptions {
+  taskState?: import("./history").TaskState;
+  onHistoryUpdate?: (messages: ChatMessage[]) => void;
+  onTaskState?: (state: import("./history").TaskState) => void;
+  onHistoryCheckpoint?: (checkpoint: import("./history").HistoryCheckpoint) => void;
   cwd?: string;
   model?: string;
   apiKey?: string;

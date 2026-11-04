@@ -10,7 +10,8 @@ import { classifyRefusal, shouldRecover } from "./refusal";
 import { formatEngagementBlock, formatPendingScopeBlock, withSecurityRouter } from "./securityPrompt";
 import { playbookHint } from "../security/playbooks/index";
 import { loadSecurityState, formatSecurityStateBlock } from "./securityState";
-import { compactHistory, dropOldToolVisuals } from "./compaction";
+import { identifyMessages, prepareHistoryContext, formatTaskState, type TaskState } from "./history";
+import { createHistoryTools } from "./historyTools";
 import { SessionLogger } from "./logger";
 import { isToolError, formatError } from "../utils/errors";
 import { tryExtractTextToolCalls } from "../utils/toolExtraction";
@@ -94,10 +95,15 @@ function missingRequiredArguments(tool: ToolDefinition, args: Record<string, unk
 export function completeGroundedMcpArguments(
   tool: ToolDefinition,
   args: Record<string, unknown>,
-  userPrompt: string
+  userPrompt: string,
+  verifiedWorkspace?: string
 ): Record<string, unknown> {
   if (!tool.name.startsWith("mcp_")) return args;
   const completed = { ...args };
+  if (tool.name.startsWith("mcp_seraph_") && verifiedWorkspace && tool.parameters.properties.repo &&
+      (completed.repo === undefined || completed.repo === null || completed.repo === "")) {
+    completed.repo = verifiedWorkspace;
+  }
   for (const key of tool.parameters.required ?? []) {
     if (completed[key] !== undefined && completed[key] !== null && completed[key] !== "") continue;
     const property = tool.parameters.properties[key] as ((typeof tool.parameters.properties)[string] & { default?: unknown }) | undefined;
@@ -176,7 +182,13 @@ export async function runAgent(
   history: ChatMessage[] = [],
   options: AgentOptions = {}
 ): Promise<AgentRunResult> {
-  const cwd = options.cwd ?? process.cwd();
+  let cwd = (options.security || options.toolAccess ? undefined : options.taskState?.workspace) ?? options.cwd ?? process.cwd();
+  const workingMessages = identifyMessages([...history, { role: "user", content: prompt }]);
+  let taskState: TaskState = structuredClone(options.taskState ?? { constraints: [], nextSteps: [], evidenceIds: [], updatedAt: Date.now() });
+  const persistTranscript = () => {
+    workingMessages.splice(0, workingMessages.length, ...identifyMessages(workingMessages));
+    options.onHistoryUpdate?.([...workingMessages]);
+  };
   const findings: Finding[] = [];
   const refusals: RefusalRecord[] = [];
   const rememberFinding = (finding: Finding) => {
@@ -202,7 +214,7 @@ export async function runAgent(
     ? await loadSecurityState(securityEngagement.id, cwd).catch(() => null)
     : null;
   const workflow = getWorkflow(classifyTaskArchetype(prompt));
-  const baseContext = gatherContext(cwd);
+  let baseContext = gatherContext(cwd);
   const matchedSkills = matchSkills(prompt, baseContext.skills ?? []);
   const activeSkills: Skill[] = withSecurityRouter(
     baseContext.skills ?? [],
@@ -301,7 +313,7 @@ export async function runAgent(
     }, () => Math.max(0, explorationTokenBudget - promptTokens - completionTokens - reservedWorkerTokens))
     : undefined;
 
-  const tools = createTools(
+  const makeLocalTools = () => createTools(
     cwd,
     rememberFinding,
     baseContext.skills,
@@ -326,6 +338,18 @@ export async function runAgent(
       },
     }
   );
+  const tools = makeLocalTools();
+  Object.assign(tools, createHistoryTools({
+    history: () => { persistTranscript(); return workingMessages; },
+    state: () => taskState,
+    update: state => { taskState = state; options.onTaskState?.(state); },
+    changeWorkspace: securityMode || options.toolAccess ? undefined : directory => {
+      cwd = directory;
+      baseContext = gatherContext(cwd);
+      Object.assign(tools, makeLocalTools());
+      callGuard = new ToolCallGuard(cwd);
+    },
+  }));
   const mcp = await createMcpTools({ persistent: options.persistentMcp });
   if (options.toolAccess === "readOnly" || options.toolAccess === "scopedWrite") {
     /* Restricted subagent workers gain access to safe code intelligence tools (Seraph) */
@@ -368,7 +392,7 @@ export async function runAgent(
       findings: [...findings],
       activeSkills: [...activeSkills],
     });
-    const notes: string[] = [];
+    const notes: string[] = [formatTaskState(taskState)];
     if (securityMode) {
       notes.push(
         securityEngagement
@@ -431,10 +455,17 @@ export async function runAgent(
   const logger = new SessionLogger();
   await logger.init(prompt, cwd, operator.getModel(), runTokenBudget, options.sessionId);
 
-  const workingMessages: ChatMessage[] = [
-    ...compactHistory(history, { recentTurnsToProtect: 1, summarizeOlderTurns: true }),
-    { role: "user", content: prompt },
-  ];
+  let lastEstimatedInputTokens = 0;
+  const prepareRequest = (system: string, requestTools: Record<string, ToolDefinition>, extra: ChatMessage[] = []) => {
+    persistTranscript();
+    const overhead = Math.ceil(Buffer.byteLength(system + JSON.stringify(requestTools), "utf8") / 3);
+    const prepared = prepareHistoryContext([...workingMessages, ...identifyMessages(extra)], {
+      contextLimit: operator.getNumCtx(), overheadTokens: overhead + Math.max(0, currentPromptTokens - lastEstimatedInputTokens), query: prompt,
+    });
+    lastEstimatedInputTokens = prepared.estimatedTokens + overhead;
+    if (prepared.checkpoint) options.onHistoryCheckpoint?.(prepared.checkpoint);
+    return prepared;
+  };
 
   let consecutiveErrors = 0;
   let lastErrorSignature = "";
@@ -457,7 +488,7 @@ export async function runAgent(
   const hardMaxSteps = userSpecifiedMaxSteps ?? DEFAULT_HARD_MAX_STEPS;
   const tokenSafetyCeiling = operator.getContextSafetyLimit();
   let hasModifiedFiles = false;
-  const callGuard = new ToolCallGuard(cwd);
+  let callGuard = new ToolCallGuard(cwd);
   let consecutiveNoProgressSteps = 0;
   const usefulResultFingerprints = new Set<string>();
   let conversationalNudges = 0;
@@ -491,21 +522,9 @@ export async function runAgent(
       break;
     }
 
-    /* Context safety ceiling guard: halt tool loop if active context window approaches provider limit */
-    if (currentPromptTokens >= tokenSafetyCeiling) {
-      stopReason = "context_limit";
-      break;
-    }
-
     stepCount++;
     options.onStepStart?.(stepCount);
     await logger.logStep(stepCount);
-
-    const compactedMessages = compactHistory(workingMessages, {
-      recentTurnsToProtect: 1,
-      recentStepsToProtect: 2,
-      summarizeOlderTurns: true,
-    });
 
     let assistantContent = "";
     const toolCalls: ToolCall[] = [];
@@ -514,6 +533,13 @@ export async function runAgent(
 
     const currentSystemPrompt = buildRunSystemPrompt();
     const stepTools = visibleTools();
+    const prepared = prepareRequest(currentSystemPrompt, stepTools);
+    if (!prepared.fits) {
+      loopStopReason = "The model context cannot fit the current exchange and required instructions. Original results remain saved in the session.";
+      stopReason = "context_limit";
+      break;
+    }
+    const compactedMessages = prepared.messages;
 
     try {
       const stream = operator.chatStream({
@@ -806,7 +832,7 @@ export async function runAgent(
 
       const targetTool = tools[toolName];
       if (targetTool && !argumentError) {
-        parsedArgs = completeGroundedMcpArguments(targetTool, parsedArgs, prompt);
+        parsedArgs = completeGroundedMcpArguments(targetTool, parsedArgs, prompt, baseContext.isGit ? cwd : undefined);
         const invalid = invalidToolArguments(targetTool, parsedArgs);
         // Keep the existing, more specific missing-argument diagnostic.
         if (invalid.length && !missingRequiredArguments(targetTool, parsedArgs).length) {
@@ -1031,26 +1057,20 @@ export async function runAgent(
     options.onStepStart?.(stepCount);
     await logger.logStep(stepCount);
 
-    const compactedMessages: ChatMessage[] = [
-      ...compactHistory(workingMessages, {
-        recentTurnsToProtect: 1,
-        recentStepsToProtect: 2,
-        summarizeOlderTurns: true,
-      }),
-      {
-        role: "user",
-        content: loopStopReason
-          ? `${loopStopReason} Give the user a concise, direct answer to their original request in natural language. Do not use a status-report template or headings unless the user asked for one. Be clear about what you verified and what remains incomplete; do not claim unfinished work is complete. Do not retry the failed tool.`
-          : "Provide your concise, direct final answer to the user now based on your findings above.",
-      },
-    ];
-
+    const currentSystemPrompt = buildRunSystemPrompt();
+    const finalPrepared = prepareRequest(currentSystemPrompt, {}, [{
+      role: "user",
+      content: loopStopReason
+        ? `${loopStopReason} Give a direct answer to the original request. Explain what was verified and what remains incomplete. Do not repeat failed tools or claim unfinished work is complete.`
+        : "Provide your concise, direct final answer to the user now based on your findings above.",
+    }]);
+    const compactedMessages = finalPrepared.messages;
     fullResponse = "";
 
-    const currentSystemPrompt = buildRunSystemPrompt();
     let finalRequestUsage: TokenUsage | undefined;
 
     try {
+      if (!finalPrepared.fits) throw new Error("Required context exceeds the model capacity even after projection; original session results are preserved.");
       const finalStream = operator.chatStream({
         system: currentSystemPrompt,
         messages: compactedMessages,
@@ -1130,6 +1150,7 @@ export async function runAgent(
     ...(Object.keys(byModel).length > 0 ? { byModel } : {}),
   };
 
+  persistTranscript();
   options.onUsage?.(usage);
   await mcp.close();
   await logger.logAssistantResponse(fullResponse);
@@ -1149,7 +1170,7 @@ export async function runAgent(
   return {
     text: fullResponse,
     steps: stepCount,
-    messages: dropOldToolVisuals(workingMessages, 0),
+    messages: identifyMessages(workingMessages),
     usage,
     stopReason,
     findings,
