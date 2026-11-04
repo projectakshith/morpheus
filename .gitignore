@@ -7,3 +7,11 @@ dist/
 *.log
 dump/
 .morpheus/
+
+# Local research and analysis; public protocol documentation stays tracked.
+docs/*analysis*.md
+docs/*evaluation*.md
+docs/*audit*.md
+docs/*blueprint*.md
+docs/omp-*.md
+docs/harness-deep-dive/
