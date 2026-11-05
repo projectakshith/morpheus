@@ -561,6 +561,9 @@ export async function runAgent(
         abortSignal: options.abortSignal,
       });
 
+      let leadingFilterBuffer = "";
+      let leadingFilterDone = false;
+
       for await (const event of stream) {
         if (options.abortSignal?.aborted) {
           wasAborted = true;
@@ -568,8 +571,37 @@ export async function runAgent(
         }
 
         if (event.type === "text" && event.text) {
-          assistantContent += event.text;
-          options.onTextDelta?.(event.text);
+          if (!leadingFilterDone) {
+            leadingFilterBuffer += event.text;
+            if (leadingFilterBuffer.startsWith("[")) {
+              const closeIdx = leadingFilterBuffer.indexOf("]");
+              if (closeIdx !== -1) {
+                const tag = leadingFilterBuffer.slice(0, closeIdx + 1);
+                if (/^\[transcript\s+[^\]]+\]/i.test(tag)) {
+                  leadingFilterBuffer = leadingFilterBuffer.slice(closeIdx + 1).replace(/^[\r\n]+/, "");
+                }
+                leadingFilterDone = true;
+                if (leadingFilterBuffer) {
+                  assistantContent += leadingFilterBuffer;
+                  options.onTextDelta?.(leadingFilterBuffer);
+                  leadingFilterBuffer = "";
+                }
+              } else if (leadingFilterBuffer.length > 64) {
+                leadingFilterDone = true;
+                assistantContent += leadingFilterBuffer;
+                options.onTextDelta?.(leadingFilterBuffer);
+                leadingFilterBuffer = "";
+              }
+            } else {
+              leadingFilterDone = true;
+              assistantContent += leadingFilterBuffer;
+              options.onTextDelta?.(leadingFilterBuffer);
+              leadingFilterBuffer = "";
+            }
+          } else {
+            assistantContent += event.text;
+            options.onTextDelta?.(event.text);
+          }
         } else if (event.type === "reasoning" && event.reasoning) {
           options.onReasoningDelta?.(event.reasoning);
         } else if (event.type === "tool_call" && event.toolCall) {
@@ -580,6 +612,16 @@ export async function runAgent(
         } else if (event.type === "finish") {
           finishReason = event.finishReason;
         }
+      }
+
+      if (!leadingFilterDone && leadingFilterBuffer) {
+        const stripped = leadingFilterBuffer.replace(/^\[transcript\s+[^\]]+\]\s*/i, "");
+        if (stripped) {
+          assistantContent += stripped;
+          options.onTextDelta?.(stripped);
+        }
+        leadingFilterBuffer = "";
+        leadingFilterDone = true;
       }
     } catch (err: unknown) {
       const partialUsage = requestUsage;

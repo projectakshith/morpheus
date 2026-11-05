@@ -187,6 +187,24 @@ test("retrieving a correction also recovers the answer that correction refers to
   assert.match(JSON.stringify(prepared.messages), /group alpha, beta, gamma/);
 });
 
+test("history context does not prepend transcript label to assistant messages and cleans legacy leaked labels", () => {
+  const archive = identifyMessages([
+    { role: "user", content: "hello" },
+    { role: "assistant", content: "[transcript msg_old_123]\nI am Morpheus." },
+    { role: "user", content: "what is next?" },
+    { role: "assistant", content: "Ready to work." },
+  ]);
+  const prepared = prepareHistoryContext(archive, { contextLimit: 32000 });
+  const assistantMsgs = prepared.messages.filter(m => m.role === "assistant");
+  assert.equal(assistantMsgs.length, 2);
+  assert.equal(assistantMsgs[0].content, "I am Morpheus.");
+  assert.equal(assistantMsgs[1].content, "Ready to work.");
+  // Ensure none of the assistant messages start with [transcript
+  for (const m of assistantMsgs) {
+    assert.doesNotMatch(String(m.content), /^\[transcript/);
+  }
+});
+
 test("autopilot continuation receives updated task state alongside original results", async () => {
   const { executeAutopilot, DEFAULT_AUTOPILOT_POLICY } = await import("../src/autopilot/runner");
   let cycles = 0;

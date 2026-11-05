@@ -54,7 +54,7 @@ function excerpt(text: string, limit: number): string {
 }
 
 function reference(message: ChatMessage): ChatMessage {
-  if (message.role === "system" || (!historyText(message) && message.tool_calls?.length)) return message;
+  if (message.role === "system" || message.role === "assistant" || (!historyText(message) && message.tool_calls?.length)) return message;
   const label = `[transcript ${message.id}]\n`;
   return {
     ...message,
@@ -62,6 +62,26 @@ function reference(message: ChatMessage): ChatMessage {
       ? [{ type: "text", text: label }, ...message.content]
       : label + historyText(message),
   };
+}
+
+function cleanAssistantTranscript(message: ChatMessage): ChatMessage {
+  if (message.role !== "assistant") return message;
+  const clean = (text: string) => text.replace(/^\[transcript\s+[^\]]+\]\s*/i, "");
+  if (typeof message.content === "string") {
+    return { ...message, content: clean(message.content) };
+  }
+  if (Array.isArray(message.content)) {
+    return {
+      ...message,
+      content: message.content.map(part => {
+        if (part && typeof part === "object" && "text" in part && typeof (part as any).text === "string") {
+          return { ...part, text: clean((part as any).text) };
+        }
+        return part;
+      }),
+    };
+  }
+  return message;
 }
 
 export interface HistoryContextOptions {
@@ -92,7 +112,7 @@ export function prepareHistoryContext(archive: ChatMessage[], options: HistoryCo
     return { messages: referenced, checkpoint, estimatedTokens, budgetTokens, fits: estimatedTokens <= budgetTokens };
   };
   // Only the request view sheds old images; the archive retains the original attachments.
-  const view = dropOldToolVisuals(archive, 1);
+  const view = dropOldToolVisuals(archive.map(cleanAssistantTranscript), 1);
   if (budgetTokens <= 0) return finish(view);
   if (estimateHistoryTokens(view) + view.length * 30 <= budgetTokens) return finish(view);
 
