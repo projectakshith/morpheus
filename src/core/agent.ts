@@ -183,7 +183,19 @@ export async function runAgent(
   options: AgentOptions = {}
 ): Promise<AgentRunResult> {
   let cwd = (options.security || options.toolAccess ? undefined : options.taskState?.workspace) ?? options.cwd ?? process.cwd();
-  const workingMessages = identifyMessages([...history, { role: "user", content: prompt }]);
+  const userContent = options.inputImages?.length ? (() => {
+    const parts: any[] = [];
+    let cursor = 0;
+    for (const image of [...options.inputImages].sort((a, b) => a.offset - b.offset)) {
+      const offset = Math.max(cursor, Math.min(prompt.length, image.offset));
+      if (offset > cursor) parts.push({ type: "text", text: prompt.slice(cursor, offset) });
+      parts.push({ type: "image_url", image_url: { url: `data:${image.mimeType};base64,${image.data}`, detail: "high" } });
+      cursor = offset;
+    }
+    if (cursor < prompt.length) parts.push({ type: "text", text: prompt.slice(cursor) });
+    return parts;
+  })() : prompt;
+  const workingMessages = identifyMessages([...history, { role: "user", content: userContent }]);
   let taskState: TaskState = structuredClone(options.taskState ?? { constraints: [], nextSteps: [], evidenceIds: [], updatedAt: Date.now() });
   const persistTranscript = () => {
     workingMessages.splice(0, workingMessages.length, ...identifyMessages(workingMessages));

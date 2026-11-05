@@ -52,6 +52,17 @@ export type CommandUi = Partial<Pick<CommandContext, "openModal" | "closeModal" 
 export type SubscribeResult = { snapshot: SessionSnapshot } | { events: MorpheusEvent[] };
 
 let idCounter = 0;
+function promptWithImageLabels(prompt: string, images?: Array<{ offset: number }>): string {
+  if (!images?.length) return prompt;
+  let rendered = prompt;
+  const ordered = [...images].sort((a, b) => b.offset - a.offset);
+  ordered.forEach((image, index) => {
+    const offset = Math.max(0, Math.min(rendered.length, image.offset));
+    rendered = `${rendered.slice(0, offset)} [image ${images.length - index}] ${rendered.slice(offset)}`;
+  });
+  return rendered;
+}
+
 function uid(prefix: string): string {
   return `${prefix}_${Date.now()}_${(idCounter++).toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 }
@@ -65,7 +76,7 @@ export class SessionHost {
   private titleSource: TitleSource;
   private log: MorpheusEvent[] = [];
   private listeners = new Set<(event: MorpheusEvent) => void>();
-  private queue: { threadId: string; prompt: string }[] = [];
+  private queue: { threadId: string; prompt: string; images?: Array<{ mimeType: string; data: string; offset: number }> }[] = [];
   private abortController: AbortController | null = null;
   private running = false;
   private titleAttempted = false;
@@ -135,15 +146,15 @@ export class SessionHost {
     return { result: { snapshot: this.state }, unsubscribe };
   }
 
-  startTurn(prompt: string): { threadId: string; queued: boolean } {
+  startTurn(prompt: string, images?: Array<{ mimeType: string; data: string; offset: number }>): { threadId: string; queued: boolean } {
     const threadId = uid("thread");
     if (this.running) {
-      this.queue.push({ threadId, prompt });
-      this.emit({ type: "turn.queued", threadId, index: this.state.threads.length + 1, prompt });
+      this.queue.push({ threadId, prompt, images });
+      this.emit({ type: "turn.queued", threadId, index: this.state.threads.length + 1, prompt: promptWithImageLabels(prompt, images) });
       this.emit({ type: "status", status: "running", queued: this.queue.length });
       return { threadId, queued: true };
     }
-    void this.runTurn(threadId, prompt);
+    void this.runTurn(threadId, prompt, images);
     return { threadId, queued: false };
   }
 
@@ -385,7 +396,7 @@ export class SessionHost {
     return this.persistQueue;
   }
 
-  private async runTurn(threadId: string, prompt: string): Promise<void> {
+  private async runTurn(threadId: string, prompt: string, images?: Array<{ mimeType: string; data: string; offset: number }>): Promise<void> {
     this.running = true;
     const model = this.state.model;
     const abortController = new AbortController();
@@ -399,7 +410,7 @@ export class SessionHost {
       }
     }
 
-    this.emit({ type: "turn.started", threadId, index: this.indexFor(threadId), prompt, model });
+    this.emit({ type: "turn.started", threadId, index: this.indexFor(threadId), prompt: promptWithImageLabels(prompt, images), model });
     this.emit({ type: "status", status: "running", queued: this.queue.length });
 
     const authProblem = await this.deps.checkAuth?.(model, this.deps.baseURL);
@@ -548,7 +559,7 @@ export class SessionHost {
           error: ["completed", "stopped"].includes(progress.status) ? undefined : `Autopilot ${progress.status}: ${progress.reason ?? "See saved progress"}`,
           stopReason: progress.status === "completed" ? "completed" : progress.status === "stopped" ? "aborted" : "error",
         };
-      } else result = await this.deps.runAgent(prompt, this.history, agentOptions);
+      } else result = await this.deps.runAgent(prompt, this.history, { ...agentOptions, inputImages: images });
 
       endThinking();
       this.history = identifyMessages(result.messages);
@@ -623,7 +634,7 @@ export class SessionHost {
   private drainQueue(finalStatus: "idle" | "aborted" | "error"): void {
     const next = this.queue.shift();
     if (next) {
-      void this.runTurn(next.threadId, next.prompt);
+      void this.runTurn(next.threadId, next.prompt, next.images);
     } else {
       this.emit({ type: "status", status: finalStatus, queued: 0 });
     }

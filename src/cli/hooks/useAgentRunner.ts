@@ -169,13 +169,13 @@ export function useAgentRunner({
   }, [running, current?.id, current?.startTime]);
 
   const executeTask = useCallback(
-    async (taskText: string) => {
+    async (taskText: string, images?: Array<{ mimeType: string; data: string; offset: number }>) => {
       const trimmed = taskText.trim();
-      if (!trimmed) return;
+      if (!trimmed && !images?.length) return;
       const handled = await host.runCommand(trimmed, { openModal, closeModal, setIsModelSelectorOpen, setPromptHistory });
       if (handled) return;
-      setPromptHistory((prev) => [...prev, trimmed]);
-      host.startTurn(trimmed);
+      if (trimmed) setPromptHistory((prev) => [...prev, trimmed]);
+      host.startTurn(trimmed, images);
     },
     [host, openModal, closeModal, setIsModelSelectorOpen, setPromptHistory]
   );

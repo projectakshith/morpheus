@@ -1,4 +1,6 @@
 import React, { useState, useMemo, useEffect } from "react";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { Box, Text, useInput } from "ink";
 import { theme } from "../theme";
 import { computeAutocomplete, applySuggestion } from "../../autocomplete/engine";
@@ -8,7 +10,7 @@ import { glyphs } from "../glyphs";
 export { POPUP_TOTAL_HEIGHT };
 
 export interface InputBoxProps {
-  onSubmit: (value: string) => void;
+  onSubmit: (value: string, images?: Array<{ mimeType: string; data: string; offset: number }>) => void;
   isDisabled?: boolean;
   disabledMessage?: string;
   placeholder?: string;
@@ -21,6 +23,10 @@ export interface InputBoxProps {
   isThinking?: boolean;
   thinkingText?: string;
 }
+
+const execFileAsync = promisify(execFile);
+const IMAGE_MARKER = "\uFFFC";
+const CLIPBOARD_IMAGE_SWIFT = `import AppKit\nif let image = NSPasteboard.general.readObjects(forClasses: [NSImage.self])?.first as? NSImage, let data = image.tiffRepresentation, let bitmap = NSBitmapImageRep(data: data), let png = bitmap.representation(using: .png, properties: [:]) { print(png.base64EncodedString()) } else { exit(2) }`;
 
 export function InputBox({
   onSubmit,
@@ -41,6 +47,8 @@ export function InputBox({
   const [historyIndex, setHistoryIndex] = useState(-1);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [isPopupDismissed, setIsPopupDismissed] = useState(false);
+  const [images, setImages] = useState<Array<{ mimeType: string; data: string; offset: number }>>([]);
+  const [pasteNotice, setPasteNotice] = useState("");
 
   const width = Math.max(40, customWidth ?? (process.stdout.columns ? process.stdout.columns : 80));
 
@@ -77,6 +85,20 @@ export function InputBox({
 
   useInput((input, key) => {
     if (isDisabled) return;
+
+    if ((key.meta || key.ctrl) && input.toLowerCase() === "v") {
+      if (process.platform !== "darwin") { setPasteNotice("clipboard image paste is currently supported on macOS"); return; }
+      void execFileAsync("swift", ["-e", CLIPBOARD_IMAGE_SWIFT], { maxBuffer: 12_000_000 }).then(({ stdout }) => {
+        const data = stdout.trim();
+        if (!data || data.length > 10_000_000) throw new Error("clipboard image is empty or too large");
+        const image = { mimeType: "image/png", data, offset: cursorPos };
+        setImages(prev => [...prev.map(item => item.offset >= cursorPos ? { ...item, offset: item.offset + 1 } : item), image]);
+        setValue(prev => prev.slice(0, cursorPos) + IMAGE_MARKER + prev.slice(cursorPos));
+        setCursorPos(pos => pos > cursorPos ? pos + 1 : cursorPos + 1);
+        setPasteNotice("");
+      }).catch(() => setPasteNotice("clipboard has no supported image"));
+      return;
+    }
 
     /* Ignore terminal mouse tracking SGR escape sequences */
     if (input.includes("<") && (input.includes(";") || input.includes("M") || input.includes("m"))) {
@@ -116,8 +138,10 @@ export function InputBox({
       // Enter submits exactly what was typed. Tab is the explicit completion key;
       // accepting a suggestion here used to replace `/attack host --auth ref`
       // (or other commands with arguments) with just the command name.
-      const trimmed = value.trim();
-      if (!trimmed) return;
+      const plainValue = value.replaceAll(IMAGE_MARKER, "");
+      const leadingWhitespace = plainValue.length - plainValue.trimStart().length;
+      const trimmed = plainValue.trim();
+      if (!trimmed && images.length === 0) return;
       if (
         trimmed === "exit" ||
         trimmed === "/exit" ||
@@ -131,10 +155,14 @@ export function InputBox({
       setHistoryIndex(-1);
       setSelectedIndex(0);
       setIsPopupDismissed(false);
-      onSubmit(trimmed);
+      onSubmit(trimmed, images.map(image => ({ ...image, offset: Math.max(0,
+        value.slice(0, image.offset).replaceAll(IMAGE_MARKER, "").length - leadingWhitespace) })));
+      setImages([]);
+      setPasteNotice("");
       return;
     }
 
+    // With an empty text field, Backspace removes the most recently pasted image.
     if (key.ctrl && input === "a") {
       setCursorPos(0);
       return;
@@ -224,8 +252,18 @@ export function InputBox({
     }
 
     if (key.backspace || key.delete) {
+      const adjacentImage = images.findIndex(image => image.offset === (key.backspace ? cursorPos - 1 : cursorPos));
+      if (adjacentImage >= 0) {
+        const markerPos = images[adjacentImage].offset;
+        setImages(prev => prev.filter((_, index) => index !== adjacentImage).map(image => image.offset > markerPos ? { ...image, offset: image.offset - 1 } : image));
+        setValue(prev => prev.slice(0, markerPos) + prev.slice(markerPos + 1));
+        if (key.backspace) setCursorPos(pos => Math.max(0, pos - 1));
+        return;
+      }
       if (cursorPos > 0) {
+        if (value[cursorPos - 1] === IMAGE_MARKER) return;
         setValue((prev) => prev.slice(0, cursorPos - 1) + prev.slice(cursorPos));
+        setImages(prev => prev.map(image => image.offset >= cursorPos ? { ...image, offset: image.offset - 1 } : image));
         setCursorPos((prev) => prev - 1);
         setSelectedIndex(0);
         setIsPopupDismissed(false);
@@ -236,6 +274,7 @@ export function InputBox({
     /* Regular character typing */
     if (input.length === 1 && input.charCodeAt(0) >= 32) {
       setValue((prev) => prev.slice(0, cursorPos) + input + prev.slice(cursorPos));
+      setImages(prev => prev.map(image => image.offset >= cursorPos ? { ...image, offset: image.offset + 1 } : image));
       setCursorPos((prev) => prev + 1);
       setSelectedIndex(0);
       setIsPopupDismissed(false);
@@ -245,6 +284,7 @@ export function InputBox({
     /* Multi-character paste */
     if (input.length > 1 && !input.includes("\x1b") && !input.includes("<")) {
       setValue((prev) => prev.slice(0, cursorPos) + input + prev.slice(cursorPos));
+      setImages(prev => prev.map(image => image.offset >= cursorPos ? { ...image, offset: image.offset + input.length } : image));
       setCursorPos((prev) => prev + input.length);
       setSelectedIndex(0);
       setIsPopupDismissed(false);
@@ -258,7 +298,7 @@ export function InputBox({
 
   const boxBorderColor = isDisabled
     ? theme.borderSubtle
-    : value.length > 0
+    : value.length > 0 || images.length > 0
     ? theme.accentBright
     : theme.border;
 
@@ -287,7 +327,7 @@ export function InputBox({
 
   let contentNode: React.ReactNode;
 
-  if (value.length === 0) {
+  if (value.length === 0 && images.length === 0) {
     const placeholder = customPlaceholder ?? "ask a question or describe a task...";
     const cleanPlaceholder = placeholder.trimStart();
     contentNode = (
@@ -302,31 +342,37 @@ export function InputBox({
       </Text>
     );
   } else {
-    const viewStart = Math.max(0, cursorPos - availWidth + 1);
-    const visibleText = value.slice(viewStart, viewStart + availWidth);
-    const relCursor = cursorPos - viewStart;
-    const beforeCursor = visibleText.slice(0, relCursor);
-    const cursorChar = visibleText[relCursor] || " ";
-    const afterCursor = visibleText.slice(relCursor + 1);
-
-    const showGhostText = Boolean(ghostText && cursorPos === value.length);
-
-    contentNode = (
-      <Text wrap="truncate-end">
-        <Text color={theme.accentBright} bold>
-          {promptPrefix}
-        </Text>
-        <Text color={theme.text}>{beforeCursor}</Text>
-        <Text backgroundColor={theme.text} color={theme.bg}>
-          {cursorChar}
-        </Text>
-        {showGhostText && ghostText ? (
-          <Text color={theme.muted}>{ghostText}</Text>
-        ) : (
-          <Text color={theme.text}>{afterCursor}</Text>
-        )}
-      </Text>
-    );
+    const nodes: React.ReactNode[] = [<Text key="prefix" color={theme.accentBright} bold>{promptPrefix}</Text>];
+    const chipLabel = (index: number) => ` ▣ image ${index + 1} `;
+    const units: Array<{ text: string; width: number; imageIndex?: number; char?: string }> = [];
+    let visualCursor = 0;
+    let imageIndex = 0;
+    for (let pos = 0; pos < value.length; pos++) {
+      if (pos === cursorPos) visualCursor = units.reduce((sum, unit) => sum + unit.width, 0);
+      if (value[pos] === IMAGE_MARKER) {
+        const text = chipLabel(imageIndex);
+        units.push({ text, width: text.length, imageIndex });
+        imageIndex++;
+      } else units.push({ text: value[pos], width: 1, char: value[pos] });
+    }
+    if (cursorPos >= value.length) visualCursor = units.reduce((sum, unit) => sum + unit.width, 0);
+    const start = Math.max(0, visualCursor - availWidth + 1);
+    const end = start + availWidth;
+    let column = 0;
+    units.forEach((unit, index) => {
+      const unitStart = column;
+      const unitEnd = column + unit.width;
+      column = unitEnd;
+      if (unitEnd <= start || unitStart >= end) return;
+      if (unit.imageIndex !== undefined) {
+        if (unitStart >= start && unitEnd <= end) nodes.push(<Text key={`image-${index}`} backgroundColor="#123b25" color="#a7f3b4" bold>{unit.text}</Text>);
+        return;
+      }
+      const cursorHere = unitStart === visualCursor;
+      nodes.push(<Text key={`text-${index}`} backgroundColor={cursorHere ? theme.text : undefined} color={cursorHere ? theme.bg : theme.text}>{unit.char}</Text>);
+    });
+    if (visualCursor >= column - start && visualCursor === column) nodes.push(<Text key="cursor-end" backgroundColor={theme.text} color={theme.bg}> </Text>);
+    contentNode = <Text wrap="truncate-end">{nodes}</Text>;
   }
 
   return (
@@ -351,6 +397,7 @@ export function InputBox({
       >
         {contentNode}
       </Box>
+      {pasteNotice && <Text color={theme.warning}>{pasteNotice}</Text>}
     </Box>
   );
 }

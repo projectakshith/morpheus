@@ -674,12 +674,12 @@ export function App({
         />
       ) : null}
       <InputBox
-        onSubmit={(value) => {
+        onSubmit={(value, images) => {
           if (/^\/(?:attack|engage)(?:\s*)$/i.test(value.trim())) {
             setQuestions(attackQuestions);
             setActiveModal("questions");
           } else {
-            void executeTask(value);
+            void executeTask(value, images);
           }
         }}
         isDisabled={activeModal !== "none" || Boolean(pendingQuestion)}

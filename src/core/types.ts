@@ -147,6 +147,7 @@ export interface AgentContext {
 }
 
 export interface AgentOptions {
+  inputImages?: Array<{ mimeType: string; data: string; offset: number }>;
   taskState?: import("./history").TaskState;
   onHistoryUpdate?: (messages: ChatMessage[]) => void;
   onTaskState?: (state: import("./history").TaskState) => void;

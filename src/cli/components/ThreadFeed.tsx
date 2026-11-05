@@ -282,7 +282,11 @@ export function buildThreadFeedLines({
           node: (
             <Text wrap="truncate-end">
               <Text color={theme.borderSubtle}>{leftGutter}</Text>
-              <Text color={theme.text} bold>{wLine}</Text>
+              <Text color={theme.text} bold>{wLine.split(/(\[image \d+\])/g).map((part, partIndex) =>
+                /^\[image \d+\]$/.test(part)
+                  ? <Text key={partIndex} backgroundColor="#123b25" color="#a7f3b4" bold>{` ▣ ${part.slice(1, -1)} `}</Text>
+                  : part
+              )}</Text>
               {" ".repeat(pad)}
               <Text color={theme.borderSubtle}>│</Text>
             </Text>

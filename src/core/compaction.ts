@@ -59,15 +59,13 @@ export function dropOldToolVisuals<T extends ChatMessage | CoreMessage>(history:
   const result = [...history];
   for (let i = result.length - 1; i >= 0; i--) {
     const msg = result[i];
-    if (!isToolVisualMessage(msg) || typeof msg.content === "string") continue;
+    if (!Array.isArray(msg.content) || !msg.content.some((part: any) => part?.type === "image_url" || part?.type === "image")) continue;
     if (kept < keep) {
       kept++;
       continue;
     }
-    const label = Array.isArray(msg.content)
-      ? msg.content.find((part: any) => part?.type === "text")?.text?.split(".")[0] ?? "screenshot"
-      : "screenshot";
-    result[i] = { ...msg, content: `[${label}. Image removed; request a fresh state if needed.]` };
+    const textParts = msg.content.filter((part: any) => part?.type !== "image_url" && part?.type !== "image");
+    result[i] = { ...msg, content: [...textParts, { type: "text", text: "[Earlier image omitted from this request to save context; original remains in session history.]" }] };
   }
   return result;
 }
