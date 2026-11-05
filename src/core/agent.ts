@@ -875,8 +875,12 @@ export async function runAgent(
         outputStr = argumentError;
         isError = true;
       } else if (targetTool && missingArguments.length > 0) {
-        outputStr = `${missingArgumentMessage(targetTool, missingArguments)} Those values could not be grounded, so this tool is temporarily withheld while other work continues.`;
-        suppressedInvalidTools.add(toolName);
+        if (!WORKSPACE_TOOLS.has(toolName)) {
+          outputStr = `${missingArgumentMessage(targetTool, missingArguments)} Those values could not be grounded, so this tool is temporarily withheld while other work continues.`;
+          suppressedInvalidTools.add(toolName);
+        } else {
+          outputStr = missingArgumentMessage(targetTool, missingArguments);
+        }
         isError = true;
       } else if (!targetTool) {
         outputStr = `Error: Tool '${toolName}' not found. Available tools: ${Object.keys(tools).join(", ")}`;
