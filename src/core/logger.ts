@@ -47,10 +47,10 @@ export class SessionLogger {
         "============================================================",
         `MORPHEUS SESSION LOG - ${new Date().toISOString()}`,
         ...(sessionId ? [`Session ID: ${sessionId}`] : []),
-        `CWD: ${cwd}`,
-        `Model: ${model}`,
+        `CWD: ${redactError(cwd)}`,
+        `Model: ${redactError(model)}`,
         ...(tokenBudget ? [`Token Budget: ${tokenBudget.toLocaleString()} total`] : []),
-        `Task: ${task}`,
+        `Task: ${redactError(task)}`,
         "============================================================",
         "",
       ].join("\n");
@@ -105,7 +105,7 @@ export class SessionLogger {
   }
 
   async logAssistantResponse(text: string) {
-    this.buffer.push(`\n[ASSISTANT RESPONSE]\n${text}\n`);
+    this.buffer.push(`\n[ASSISTANT RESPONSE]\n${redactError(text)}\n`);
     await this.flush();
   }
 
