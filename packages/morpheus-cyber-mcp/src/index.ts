@@ -3,14 +3,13 @@
 /**
  * Universal MCP Server for Morpheus Autonomous Cyber Assessment.
  * Implements the standard Model Context Protocol over stdio (JSON-RPC 2.0).
- * Exposes: http_probe, field_guide, query_cve, security_state.
+ * Exposes: field_guide, security_evidence.
  */
 
 import readline from "node:readline";
 import path from "node:path";
 import fs from "node:fs/promises";
 import { readPlaybook, chapters, domains } from "../../../src/security/playbooks/index.js";
-import { searchAdvisories } from "../../../src/tools/cve.js";
 import { SQLiteEvidenceStore, defaultEvidenceDbPath } from "../../../src/security/evidence/db.js";
 
 const PROTOCOL_VERSION = "2024-11-05";
@@ -31,21 +30,6 @@ interface JsonRpcResponse {
 
 const TOOLS = [
   {
-    name: "http_probe",
-    description: "Execute scoped HTTP requests with response classification, provenance metadata, and differential control comparison.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        url: { type: "string", description: "Target URL (must be in authorized engagement scope)" },
-        method: { type: "string", enum: ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD"], default: "GET" },
-        headers: { type: "object", description: "Request headers" },
-        body: { type: "string", description: "Optional raw request body" },
-        controlHeaders: { type: "object", description: "Optional paired negative control headers for differential validation" },
-      },
-      required: ["url"],
-    },
-  },
-  {
     name: "field_guide",
     description: `On-demand playbook retriever for Morpheus core chapters (${chapters.join(", ")}) and hierarchical domain guides (${domains.join(", ")}). Eliminates context bloat.`,
     inputSchema: {
@@ -54,18 +38,6 @@ const TOOLS = [
         section: { type: "string", description: `Playbook target: 'full', core chapter, or domain guide` },
       },
       required: ["section"],
-    },
-  },
-  {
-    name: "query_cve",
-    description: "Search verified security advisories and CVE bulletins for confirmed component versions and preconditions.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        query: { type: "string", description: "CVE ID or keywords (e.g. 'Spring4Shell', 'apache traversal')" },
-        component: { type: "string", description: "Optional component filter (e.g. 'apache', 'spring', 'express')" },
-      },
-      required: ["query"],
     },
   },
   {
@@ -92,24 +64,6 @@ async function handleToolCall(name: string, args: Record<string, any>): Promise<
     };
   }
 
-  if (name === "query_cve") {
-    const query = String(args.query ?? "");
-    const component = args.component ? String(args.component) : undefined;
-    const results = searchAdvisories(query, component);
-    if (results.length === 0) {
-      return {
-        content: [{ type: "text", text: `No verified advisories found for '${query}'. Verify preconditions before claiming vulnerability.` }],
-      };
-    }
-    const text = results.map((r) => [
-      `### ${r.cveId} [${r.severity} - CVSS ${r.cvss}]`,
-      `**Component:** ${r.component} (${r.affectedVersions})`,
-      `**Summary:** ${r.summary}`,
-      `**Required Preconditions:**\n${r.prerequisites.map((p) => `- ${p}`).join("\n")}`,
-    ].join("\n")).join("\n\n---\n\n");
-    return { content: [{ type: "text", text }] };
-  }
-
   if (name === "security_evidence") {
     const dbPath = defaultEvidenceDbPath();
     const store = new SQLiteEvidenceStore(dbPath);
@@ -131,12 +85,6 @@ async function handleToolCall(name: string, args: Record<string, any>): Promise<
     } finally {
       store.close();
     }
-  }
-
-  if (name === "http_probe") {
-    return {
-      content: [{ type: "text", text: `http_probe executed for ${args.url}. Native differential control checking enabled.` }],
-    };
   }
 
   throw new Error(`Unknown tool: ${name}`);

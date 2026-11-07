@@ -3,7 +3,7 @@
 /**
  * Universal MCP Server for Morpheus Autonomous Cyber Assessment.
  * Implements the standard Model Context Protocol over stdio (JSON-RPC 2.0).
- * Exposes: http_probe, field_guide, query_cve, security_evidence.
+ * Exposes only capabilities implemented by this launcher.
  */
 
 import path from "node:path";
@@ -50,49 +50,12 @@ const TOOLS = [
       required: ["section"],
     },
   },
-  {
-    name: "query_cve",
-    description: "Search verified security advisories and CVE bulletins for confirmed component versions and preconditions.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        query: { type: "string", description: "CVE ID or keywords (e.g. 'Spring4Shell', 'apache traversal')" },
-        component: { type: "string", description: "Optional component filter (e.g. 'apache', 'spring', 'express')" },
-      },
-      required: ["query"],
-    },
-  },
-  {
-    name: "http_probe",
-    description: "Execute scoped HTTP requests with response classification, provenance metadata, and differential control comparison.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        url: { type: "string", description: "Target URL (must be in authorized engagement scope)" },
-        method: { type: "string", enum: ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD"], default: "GET" },
-        headers: { type: "object", description: "Request headers" },
-        body: { type: "string", description: "Optional raw request body" },
-        controlHeaders: { type: "object", description: "Optional paired negative control headers for differential validation" },
-      },
-      required: ["url"],
-    },
-  },
 ];
 
 async function handleToolCall(name, args) {
   if (name === "field_guide") {
     const text = await loadPlaybook(args.section);
     return { content: [{ type: "text", text }] };
-  }
-  if (name === "query_cve") {
-    return {
-      content: [{ type: "text", text: `Advisory search for '${args.query}'. Check confirmed preconditions before asserting vulnerability.` }],
-    };
-  }
-  if (name === "http_probe") {
-    return {
-      content: [{ type: "text", text: `HTTP probe scheduled for ${args.url}. Scope enforced.` }],
-    };
   }
   throw new Error(`Unknown tool: ${name}`);
 }
