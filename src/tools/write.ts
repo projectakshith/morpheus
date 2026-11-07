@@ -1,12 +1,14 @@
 import fs from "node:fs/promises";
-import path from "node:path";
 import { resolvePath, resolvePathWithFallbacks, exists } from "../utils/filesystem";
 import type { ToolDefinition, ToolResult } from "../core/types";
 import { formatError } from "../utils/errors";
+import { createHash } from "node:crypto";
+import { commitFileSnapshot } from "../utils/atomicFile";
 
 export interface WriteFileParams {
   filePath: string;
   content: string;
+  expectedHash?: string;
 }
 
 export async function writeFile(
@@ -21,18 +23,25 @@ export async function writeFile(
       fullPath = fallback;
     }
   }
-  const dir = path.dirname(fullPath);
-  const previousContent = (await exists(fullPath)) ? await fs.readFile(fullPath, "utf-8") : undefined;
-
-  await fs.mkdir(dir, { recursive: true });
-  await fs.writeFile(fullPath, params.content, "utf-8");
+  let previousContent: string | undefined;
+  try { previousContent = await fs.readFile(fullPath, "utf-8"); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  const beforeHash = previousContent === undefined
+    ? null
+    : createHash("sha256").update(previousContent).digest("hex");
+  if (params.expectedHash && (!beforeHash || !beforeHash.startsWith(params.expectedHash.trim().toLowerCase()))) {
+    throw new Error("Stale write rejected: file does not match expectedHash. Re-read before writing.");
+  }
+  const committed = await commitFileSnapshot(fullPath, params.content, beforeHash);
 
   const lineCount = params.content.split("\n").length;
   const bytes = Buffer.byteLength(params.content, "utf-8");
 
   return {
     output: `Successfully wrote ${bytes} bytes (${lineCount} lines) to ${params.filePath}`,
-    metadata: { changed: previousContent !== params.content },
+    metadata: { changed: committed.changed, beforeHash: committed.beforeHash?.slice(0, 12), afterHash: committed.afterHash.slice(0, 12) },
   };
 }
 
@@ -51,6 +60,10 @@ export function createWriteTool(cwd: string = process.cwd(), allowFallback = fal
         content: {
           type: "string",
           description: "Full content to write into the file",
+        },
+        expectedHash: {
+          type: "string",
+          description: "Optional sha256 prefix of the existing file snapshot; rejects stale writes.",
         },
       },
       required: ["filePath", "content"],

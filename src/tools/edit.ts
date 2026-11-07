@@ -4,6 +4,7 @@ import { createPatch } from "diff";
 import { resolvePath, resolvePathWithFallbacks, exists, detectLineEnding, normalizeLineEndings } from "../utils/filesystem";
 import type { ToolDefinition, ToolResult } from "../core/types";
 import { formatError } from "../utils/errors";
+import { commitFileSnapshot } from "../utils/atomicFile";
 
 export interface EditFileParams {
   filePath: string;
@@ -75,8 +76,8 @@ export async function editFile(
     ? updatedContent.replaceAll("\n", "\r\n")
     : updatedContent;
 
-  await fs.writeFile(fullPath, finalContent, "utf-8");
-  const afterHash = createHash("sha256").update(finalContent).digest("hex");
+  const committed = await commitFileSnapshot(fullPath, finalContent, beforeHash);
+  const afterHash = committed.afterHash;
 
   /* Generate clean unified diff */
   const patch = createPatch(params.filePath, raw, finalContent, "", "", { context: 3 });
@@ -85,7 +86,7 @@ export async function editFile(
   return {
     output: `Successfully applied edits to ${params.filePath} [${beforeHash.slice(0, 8)} -> ${afterHash.slice(0, 8)}].\n\n${patchLines}`,
     metadata: {
-      changed: raw !== finalContent,
+      changed: committed.changed,
       beforeHash: beforeHash.slice(0, 12),
       afterHash: afterHash.slice(0, 12),
     },

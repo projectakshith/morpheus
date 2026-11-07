@@ -11,6 +11,8 @@ import { truncateOutput } from "../src/tools/construct";
 import { listDir } from "../src/tools/list";
 import { grepCode } from "../src/tools/grep";
 import { recordFinding, createFindingTool } from "../src/tools/finding";
+import { createHash } from "node:crypto";
+import { commitFileSnapshot } from "../src/utils/atomicFile";
 
 test("Tools: write_file and read_file", async (t) => {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "morpheus-test-"));
@@ -67,6 +69,22 @@ test("Tools: write_file and read_file", async (t) => {
     );
   });
 
+  await fs.rm(tmpDir, { recursive: true, force: true });
+});
+
+test("atomic file commits reject a concurrent stale snapshot", async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "morpheus-atomic-"));
+  const target = path.join(tmpDir, "shared.txt");
+  await fs.writeFile(target, "base\n");
+  const hash = createHash("sha256").update("base\n").digest("hex");
+  const outcomes = await Promise.allSettled([
+    commitFileSnapshot(target, "first\n", hash),
+    commitFileSnapshot(target, "second\n", hash),
+  ]);
+  assert.equal(outcomes.filter((result) => result.status === "fulfilled").length, 1);
+  const rejected = outcomes.find((result) => result.status === "rejected");
+  assert.match(String(rejected?.status === "rejected" ? rejected.reason : ""), /changed since it was read/);
+  assert.ok(["first\n", "second\n"].includes(await fs.readFile(target, "utf8")));
   await fs.rm(tmpDir, { recursive: true, force: true });
 });
 
