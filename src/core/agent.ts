@@ -52,6 +52,45 @@ const MAX_FINDINGS = 12;
 const MAX_FINDING_TAKEAWAY_CHARS = 320;
 type AgentLifecycle = "exploring" | "synthesizing" | "finished";
 
+function reduceHistoryAfterBadRequest(messages: ChatMessage[]): ChatMessage[] {
+  let start = -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].role === "user") {
+      start = i;
+      break;
+    }
+  }
+  if (start < 0) return messages;
+
+  // Keep the latest contiguous user turn, which can include prompts queued while
+  // the previous request was failing. Drop older tool history from the retry.
+  while (start > 0 && messages[start - 1].role === "user") start--;
+
+  // The last successful answer often carries context needed by a follow-up.
+  for (let i = start - 1; i >= 0; i--) {
+    const message = messages[i];
+    if (message.role === "assistant" && !message.tool_calls?.length && message.content) {
+      const text = typeof message.content === "string"
+        ? message.content
+        : Array.isArray(message.content)
+          ? message.content.map(part => typeof part?.text === "string" ? part.text : "").join("\n")
+          : "";
+      const answer = {
+        ...message,
+        content: text.length > 4_000 ? `${text.slice(0, 3_900)}\n[Earlier answer shortened for request recovery.]` : text,
+      };
+      return [answer, ...messages.slice(start)];
+    }
+  }
+
+  return messages.slice(start);
+}
+
+function isBadRequestError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /(?:\b400\b|bad request|invalid[_ ]request|request body is not valid json)/i.test(message);
+}
+
 const WORKSPACE_TOOLS = new Set([
   "read_file",
   "write_file",
@@ -468,10 +507,15 @@ export async function runAgent(
   await logger.init(prompt, cwd, operator.getModel(), runTokenBudget, options.sessionId);
 
   let lastEstimatedInputTokens = 0;
+  let fallbackHistoryBase: ChatMessage[] | undefined;
+  let fallbackHistoryWorkingIndex = 0;
   const prepareRequest = (system: string, requestTools: Record<string, ToolDefinition>, extra: ChatMessage[] = []) => {
     persistTranscript();
     const overhead = Math.ceil(Buffer.byteLength(system + JSON.stringify(requestTools), "utf8") / 3);
-    const prepared = prepareHistoryContext([...workingMessages, ...identifyMessages(extra)], {
+    const requestArchive = fallbackHistoryBase
+      ? [...fallbackHistoryBase, ...identifyMessages(workingMessages.slice(fallbackHistoryWorkingIndex)), ...identifyMessages(extra)]
+      : [...workingMessages, ...identifyMessages(extra)];
+    const prepared = prepareHistoryContext(requestArchive, {
       contextLimit: operator.getNumCtx(), overheadTokens: overhead + Math.max(0, currentPromptTokens - lastEstimatedInputTokens), query: prompt,
     });
     lastEstimatedInputTokens = prepared.estimatedTokens + overhead;
@@ -553,76 +597,101 @@ export async function runAgent(
       break;
     }
     const compactedMessages = prepared.messages;
+    let requestMessages = compactedMessages;
+    let retriedWithoutOldHistory = false;
+    let receivedProviderEvent = false;
 
     try {
-      const stream = operator.chatStream({
-        system: currentSystemPrompt,
-        messages: compactedMessages,
-        tools: stepTools,
-        abortSignal: options.abortSignal,
-      });
+      while (true) {
+        try {
+          const stream = operator.chatStream({
+            system: currentSystemPrompt,
+            messages: requestMessages,
+            tools: stepTools,
+            abortSignal: options.abortSignal,
+          });
 
-      let leadingFilterBuffer = "";
-      let leadingFilterDone = false;
+          let leadingFilterBuffer = "";
+          let leadingFilterDone = false;
 
-      for await (const event of stream) {
-        if (options.abortSignal?.aborted) {
-          wasAborted = true;
-          break;
-        }
+          for await (const event of stream) {
+            receivedProviderEvent = true;
+            if (options.abortSignal?.aborted) {
+              wasAborted = true;
+              break;
+            }
 
-        if (event.type === "text" && event.text) {
-          if (!leadingFilterDone) {
-            leadingFilterBuffer += event.text;
-            if (leadingFilterBuffer.startsWith("[")) {
-              const closeIdx = leadingFilterBuffer.indexOf("]");
-              if (closeIdx !== -1) {
-                const tag = leadingFilterBuffer.slice(0, closeIdx + 1);
-                if (/^\[transcript\s+[^\]]+\]/i.test(tag)) {
-                  leadingFilterBuffer = leadingFilterBuffer.slice(closeIdx + 1).replace(/^[\r\n]+/, "");
-                }
-                leadingFilterDone = true;
-                if (leadingFilterBuffer) {
+            if (event.type === "text" && event.text) {
+              if (!leadingFilterDone) {
+                leadingFilterBuffer += event.text;
+                if (leadingFilterBuffer.startsWith("[")) {
+                  const closeIdx = leadingFilterBuffer.indexOf("]");
+                  if (closeIdx !== -1) {
+                    const tag = leadingFilterBuffer.slice(0, closeIdx + 1);
+                    if (/^\[transcript\s+[^\]]+\]/i.test(tag)) {
+                      leadingFilterBuffer = leadingFilterBuffer.slice(closeIdx + 1).replace(/^[\r\n]+/, "");
+                    }
+                    leadingFilterDone = true;
+                    if (leadingFilterBuffer) {
+                      assistantContent += leadingFilterBuffer;
+                      options.onTextDelta?.(leadingFilterBuffer);
+                      leadingFilterBuffer = "";
+                    }
+                  } else if (leadingFilterBuffer.length > 64) {
+                    leadingFilterDone = true;
+                    assistantContent += leadingFilterBuffer;
+                    options.onTextDelta?.(leadingFilterBuffer);
+                    leadingFilterBuffer = "";
+                  }
+                } else {
+                  leadingFilterDone = true;
                   assistantContent += leadingFilterBuffer;
                   options.onTextDelta?.(leadingFilterBuffer);
                   leadingFilterBuffer = "";
                 }
-              } else if (leadingFilterBuffer.length > 64) {
-                leadingFilterDone = true;
-                assistantContent += leadingFilterBuffer;
-                options.onTextDelta?.(leadingFilterBuffer);
-                leadingFilterBuffer = "";
+              } else {
+                assistantContent += event.text;
+                options.onTextDelta?.(event.text);
               }
-            } else {
-              leadingFilterDone = true;
-              assistantContent += leadingFilterBuffer;
-              options.onTextDelta?.(leadingFilterBuffer);
-              leadingFilterBuffer = "";
+            } else if (event.type === "reasoning" && event.reasoning) {
+              options.onReasoningDelta?.(event.reasoning);
+            } else if (event.type === "tool_call" && event.toolCall) {
+              toolCalls.push(event.toolCall);
+            } else if (event.type === "usage" && event.usage) {
+              /* Provider usage events are request snapshots; keep the final snapshot once per request. */
+              requestUsage = event.usage;
+            } else if (event.type === "finish") {
+              finishReason = event.finishReason;
             }
-          } else {
-            assistantContent += event.text;
-            options.onTextDelta?.(event.text);
           }
-        } else if (event.type === "reasoning" && event.reasoning) {
-          options.onReasoningDelta?.(event.reasoning);
-        } else if (event.type === "tool_call" && event.toolCall) {
-          toolCalls.push(event.toolCall);
-        } else if (event.type === "usage" && event.usage) {
-          /* Provider usage events are request snapshots; keep the final snapshot once per request. */
-          requestUsage = event.usage;
-        } else if (event.type === "finish") {
-          finishReason = event.finishReason;
-        }
-      }
 
-      if (!leadingFilterDone && leadingFilterBuffer) {
-        const stripped = leadingFilterBuffer.replace(/^\[transcript\s+[^\]]+\]\s*/i, "");
-        if (stripped) {
-          assistantContent += stripped;
-          options.onTextDelta?.(stripped);
+          if (!leadingFilterDone && leadingFilterBuffer) {
+            const stripped = leadingFilterBuffer.replace(/^\[transcript\s+[^\]]+\]\s*/i, "");
+            if (stripped) {
+              assistantContent += stripped;
+              options.onTextDelta?.(stripped);
+            }
+            leadingFilterBuffer = "";
+            leadingFilterDone = true;
+          }
+        } catch (err: unknown) {
+          const reduced = reduceHistoryAfterBadRequest(compactedMessages);
+          const canRetry = !retriedWithoutOldHistory && !receivedProviderEvent && isBadRequestError(err) &&
+            Buffer.byteLength(JSON.stringify(reduced), "utf8") < Buffer.byteLength(JSON.stringify(compactedMessages), "utf8");
+          if (!canRetry) throw err;
+
+          retriedWithoutOldHistory = true;
+          requestMessages = reduced;
+          fallbackHistoryBase = reduced;
+          fallbackHistoryWorkingIndex = workingMessages.length;
+          options.onNarration?.("The provider rejected the full conversation history. Retrying once with the latest exchange; saved history is unchanged.");
+          assistantContent = "";
+          toolCalls.length = 0;
+          finishReason = undefined;
+          requestUsage = undefined;
+          continue;
         }
-        leadingFilterBuffer = "";
-        leadingFilterDone = true;
+        break;
       }
     } catch (err: unknown) {
       const partialUsage = requestUsage;

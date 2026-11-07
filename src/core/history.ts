@@ -56,6 +56,10 @@ function excerpt(text: string, limit: number): string {
 function reference(message: ChatMessage): ChatMessage {
   if (message.role === "system" || message.role === "assistant" || (!historyText(message) && message.tool_calls?.length)) return message;
   const label = `[transcript ${message.id}]\n`;
+  if (typeof message.content === "string" && message.content.startsWith(label)) return message;
+  if (Array.isArray(message.content) && message.content.some(part =>
+    part?.type === "text" && typeof part.text === "string" && part.text.startsWith(label)
+  )) return message;
   return {
     ...message,
     content: Array.isArray(message.content)
