@@ -505,6 +505,7 @@ export async function runAgent(
   const usefulResultFingerprints = new Set<string>();
   let conversationalNudges = 0;
   const approvalUpdates: string[] = [];
+  const pendingApprovalActions = new Set<Promise<void>>();
 
   while (lifecycle === "exploring" && stepCount < maxSteps) {
     if (options.abortSignal?.aborted) {
@@ -950,7 +951,8 @@ export async function runAgent(
               cancel: () => actionController.abort(),
             });
             const approvalStep = stepCount;
-            void decision.then(async (approved) => {
+            let approvalAction!: Promise<void>;
+            approvalAction = decision.then(async (approved) => {
               let result: { output: string; isError: boolean };
               if (approved !== "allow") {
                 result = { output: `[Permission denied: ${reason} The action was not run.]`, isError: true };
@@ -971,7 +973,8 @@ export async function runAgent(
               const output = `Error while handling approved action: ${formatError(error)}`;
               options.onPermissionResult?.(toolName, { output, metadata: { isError: true } }, toolCall.id);
               approvalUpdates.push(`[Approval action failed for ${toolName}: ${output}]`);
-            });
+            }).finally(() => pendingApprovalActions.delete(approvalAction));
+            pendingApprovalActions.add(approvalAction);
           } else {
           toolExecuted = true;
           const toolStartedAt = Date.now();
@@ -1103,6 +1106,12 @@ export async function runAgent(
 
   if (!completedCleanly && !wasAborted && !finalError && !loopStopReason && !stopReason && stepCount >= maxSteps) {
     stopReason = "step_limit";
+  }
+
+  // Keep the owning run alive until every approved action has a terminal result.
+  // Otherwise a delayed approval could mutate the workspace after this run was reported complete.
+  while (pendingApprovalActions.size > 0) {
+    await Promise.all([...pendingApprovalActions]);
   }
 
   while (approvalUpdates.length > 0) {

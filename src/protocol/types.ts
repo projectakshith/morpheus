@@ -48,8 +48,8 @@ export type EventBody =
   | { type: "thinking.ended"; threadId: string; stepId: string }
   | { type: "text.delta"; threadId: string; delta: string }
   | { type: "narration"; threadId: string; stepId: string; text: string }
-  | { type: "tool.started"; threadId: string; stepId: string; name: string; args: Record<string, unknown> }
-  | { type: "tool.finished"; threadId: string; stepId: string; output: string; isError: boolean }
+  | { type: "tool.started"; threadId: string; stepId: string; callId?: string; name: string; args: Record<string, unknown> }
+  | { type: "tool.finished"; threadId: string; stepId: string; callId?: string; output: string; isError: boolean }
   | { type: "permission.requested"; threadId: string; requestId: string; tool: string; args: Record<string, unknown>; reason: string }
   | { type: "permission.resolved"; requestId: string; decision: "allow" | "deny" }
   | { type: "questions.requested"; requestId: string; questions: QuestionSpec[] }

@@ -9,6 +9,7 @@ import os from "node:os";
 import type { ChatMessage, Finding, TokenUsage } from "./types";
 import type { Thread, FileEditRecord } from "./thread";
 import type { TitleSource } from "./sessionTitle";
+import { readSessionJournalSequence } from "./sessionJournal";
 
 export const SESSIONS_DIR = path.join(os.homedir(), ".morpheus", "sessions");
 
@@ -28,6 +29,8 @@ export interface SessionData {
   findings: Finding[];
   fileEdits: FileEditRecord[];
   tokenUsage?: TokenUsage;
+  /** Highest protocol sequence persisted in the lifecycle journal. */
+  eventSeq?: number;
 }
 
 export interface SessionSummary {
@@ -93,7 +96,8 @@ export async function loadSession(id: string): Promise<SessionData | null> {
     const content = await fs.readFile(filePath, "utf-8");
     const parsed = JSON.parse(content) as SessionData;
     if (parsed && typeof parsed.id === "string") {
-      return parsed;
+      const journalSeq = await readSessionJournalSequence(parsed.id);
+      return { ...parsed, eventSeq: Math.max(parsed.eventSeq ?? 0, journalSeq) };
     }
     return null;
   } catch {

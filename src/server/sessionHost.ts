@@ -21,6 +21,7 @@ import { deactivateSecuritySession, getSecuritySession } from "../core/securityS
 import { validateAnswers, type QuestionSpec } from "../core/questions";
 import { acquireClosedLid, setupClosedLid, uninstallClosedLid, closedLidStatus, type PowerLease } from "../autopilot/closedLid";
 import { executeAutopilot, DEFAULT_AUTOPILOT_POLICY } from "../autopilot/runner";
+import { appendSessionJournalEntry, toSessionJournalEntry } from "../core/sessionJournal";
 
 const REPLAY_BUFFER_SIZE = 20_000;
 
@@ -86,6 +87,8 @@ export class SessionHost {
   private permissionHistoryUpdates: ChatMessage[] = [];
   private questionWaiters = new Map<string, { questions: QuestionSpec[]; resolve: (answers: Record<string, string>) => void; reject: (reason: Error) => void }>();
   private persistQueue: Promise<void> = Promise.resolve();
+  private journalQueue: Promise<void> = Promise.resolve();
+  private journalFailure: string | null = null;
   private steeringQueue: string[] = [];
   private powerLease: PowerLease | null = null;
   private powerRelease: Promise<void> = Promise.resolve();
@@ -116,7 +119,7 @@ export class SessionHost {
       findings: data?.findings ?? [],
       usage: data?.tokenUsage,
       workspace: getGitInfo(data?.taskState?.workspace ?? data?.cwd ?? init.cwd),
-      seq: 0,
+      seq: data?.eventSeq ?? 0,
     };
     this.history = restoreSessionHistory(data?.history ?? [], data?.threads ?? []);
     this.taskState = data?.taskState ?? { constraints: [], nextSteps: [], evidenceIds: [], updatedAt: now };
@@ -339,6 +342,7 @@ export class SessionHost {
     while (this.running) await new Promise((r) => setTimeout(r, 20));
     await this.disableAutopilot();
     await this.persist();
+    await this.flushJournal();
   }
 
   dispose(): void {
@@ -350,6 +354,12 @@ export class SessionHost {
   private emit(body: EventBody): void {
     const event = { ...body, seq: this.state.seq + 1, sessionId: this.state.id, ts: Date.now() } as MorpheusEvent;
     this.state = applyEvent(this.state, event);
+    const journalEntry = toSessionJournalEntry(event);
+    if (journalEntry) {
+      this.journalQueue = this.journalQueue.then(() => appendSessionJournalEntry(journalEntry)).catch((error: unknown) => {
+        this.journalFailure = error instanceof Error ? error.message : String(error);
+      });
+    }
     this.log.push(event);
     if (this.log.length > REPLAY_BUFFER_SIZE) this.log.splice(0, this.log.length - REPLAY_BUFFER_SIZE);
     for (const listener of this.listeners) {
@@ -391,9 +401,18 @@ export class SessionHost {
         findings: s.findings,
         fileEdits: s.fileEdits,
         tokenUsage: s.usage,
+        eventSeq: s.seq,
       });
     }).catch(() => {});
     return this.persistQueue;
+  }
+
+  private async flushJournal(): Promise<void> {
+    await this.journalQueue;
+    if (this.journalFailure) {
+      console.error(`[Morpheus] Session lifecycle journal could not be fully persisted: ${this.journalFailure}`);
+      this.journalFailure = null;
+    }
   }
 
   private async runTurn(threadId: string, prompt: string, images?: Array<{ mimeType: string; data: string; offset: number }>): Promise<void> {
@@ -443,7 +462,7 @@ export class SessionHost {
       if (late && callId) this.permissionCancels.delete(callId);
       if (!tool) return;
       const isError = isToolError(res.output, res.metadata?.isError as boolean | undefined);
-      this.emit({ type: "tool.finished", threadId, stepId: tool.stepId, output: res.output, isError });
+      this.emit({ type: "tool.finished", threadId, stepId: tool.stepId, callId, output: res.output, isError });
       const record = isError ? null : extractDiffRecord(name, tool.args, res.output);
       if (record) this.emit({ type: "file.edited", record });
       if (late) {
@@ -531,7 +550,7 @@ export class SessionHost {
           endThinking();
           const stepId = uid("tool");
           activeTools.set(callId || name, { stepId, args });
-          this.emit({ type: "tool.started", threadId, stepId, name, args });
+          this.emit({ type: "tool.started", threadId, stepId, callId, name, args });
         },
         onToolResult: (name, res, callId) => finishTool(name, res, callId),
         onPermissionResult: (name, res, callId) => finishTool(name, res, callId, true),
@@ -604,6 +623,7 @@ export class SessionHost {
     // Autopilot covers the current goal and queued work, then restores normal sleep.
     if (this.queue.length === 0) await this.disableAutopilot();
     await this.persist();
+    await this.flushJournal();
     this.drainQueue(outcome === "completed" || outcome === "refused" ? "idle" : outcome);
   }
 

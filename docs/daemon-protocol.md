@@ -75,8 +75,8 @@ Every event carries `seq` (per session, strictly increasing), `sessionId` and `t
 | `reasoning.delta` | `threadId`, `stepId`, `delta` | streamed reasoning |
 | `text.delta` | `threadId`, `delta` | streamed answer text |
 | `narration` | `threadId`, `stepId`, `text` | streamed text turned out to be mid-run narration; response resets, text becomes a note step |
-| `tool.started` | `threadId`, `stepId`, `name`, `args` | tool call began |
-| `tool.finished` | `threadId`, `stepId`, `output`, `isError` | tool call result |
+| `tool.started` | `threadId`, `stepId`, `callId?`, `name`, `args` | tool call began |
+| `tool.finished` | `threadId`, `stepId`, `callId?`, `output`, `isError` | tool call result |
 | `file.edited` | `record` | a successful `edit_file` / `write_file`, with diff lines |
 | `findings` | `findings` | the agent's recorded findings changed |
 | `thread.upserted` / `thread.removed` | `thread` / `threadId` | whole-thread writes from slash commands |
@@ -99,6 +99,10 @@ To resume after a dropped connection (phones do this constantly), subscribe agai
 
 - `{ events }`: everything missed, in order; fold them in.
 - `{ snapshot }`: the gap fell outside the replay buffer (20k events per session) or the daemon restarted; replace local state.
+
+## Durable lifecycle journal
+
+Alongside the session snapshot, Morpheus appends selected lifecycle transitions to `~/.morpheus/sessions/<session-id>.events.jsonl`. Records include sequence/time, turn and tool identifiers, tool names, approval decisions, and terminal outcomes. Prompt text, tool arguments, reasoning, and tool output are omitted from this journal; the existing session snapshot/transcript remains the source for that content. On resume, the next event sequence continues after the last complete journal record. The journal is for lifecycle diagnosis and recovery groundwork; it is not yet a replacement for session snapshots or a complete replay log.
 
 ## Snapshot
 
