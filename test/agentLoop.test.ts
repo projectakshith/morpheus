@@ -470,7 +470,7 @@ test("security agent injects Morpheus field guide and executes it in a real loop
     assert.match(first, /Map owned fixture/);
     assert.match(first, /example.edu/);
     assert.match(JSON.stringify(script.requests[0].tools), /field_guide/);
-    assert.match(JSON.stringify(script.requests[1].messages), /Morpheus Security Field Guide/);
+    assert.match(JSON.stringify(script.requests[1].messages), /Morpheus Offensive Security Roadmap/);
     assert.equal(result.error, undefined);
   } finally {
     deactivateSecuritySession();
@@ -496,7 +496,7 @@ test("attack-mode agent arms a named target without a ticket and continues its t
     assert.equal((await loadEngagement(fixture))?.authorizedBy, "operator-requested attack mode");
     assert.match(JSON.stringify(script.requests[1].messages), /Engagement armed/);
     assert.match(JSON.stringify(script.requests[1].messages), /target: example.test/);
-    assert.match(JSON.stringify(script.requests[2].messages), /Morpheus Security Field Guide/);
+    assert.match(JSON.stringify(script.requests[2].messages), /Morpheus Offensive Security Roadmap/);
     assert.equal(result.error, undefined);
   } finally {
     deactivateSecuritySession();
