@@ -1,6 +1,7 @@
 import path from "node:path";
 import fs from "node:fs/promises";
 import fsSync from "node:fs";
+import os from "node:os";
 import { DatabaseSync } from "node:sqlite";
 
 export interface EvidenceRecord {
@@ -24,11 +25,13 @@ export class SQLiteEvidenceStore {
   public async init(): Promise<void> {
     await fs.mkdir(path.dirname(this.dbPath), { recursive: true });
     this.initializeDatabase();
+    await fs.chmod(this.dbPath, 0o600);
   }
 
   public initSync(): void {
     fsSync.mkdirSync(path.dirname(this.dbPath), { recursive: true });
     this.initializeDatabase();
+    fsSync.chmodSync(this.dbPath, 0o600);
   }
 
   private initializeDatabase(): void {
@@ -105,6 +108,8 @@ export class SQLiteEvidenceStore {
   }
 }
 
-export function defaultEvidenceDbPath(cwd: string = process.cwd()): string {
-  return path.join(cwd, ".morpheus", "evidence", "evidence.sqlite");
+export function defaultEvidenceDbPath(cwd?: string): string {
+  return cwd
+    ? path.join(cwd, ".morpheus", "evidence", "evidence.sqlite")
+    : path.join(os.homedir(), ".morpheus", "engagements", "evidence.sqlite");
 }

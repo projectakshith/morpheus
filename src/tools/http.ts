@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { truncateOutput } from "./construct";
 import { assertPublicResolution, isPrivateAddress } from "../core/network";
 import { fetchPinnedAddress } from "../core/pinnedHttp";
@@ -196,6 +197,7 @@ export interface ScopedHttpDeps {
   fetchImpl?: typeof fetch;
   now?: () => Date;
   evidenceRoot?: string;
+  evidenceDbPath?: string;
   resolveHost?: (host: string) => Promise<string[]>;
   signal?: AbortSignal;
 }
@@ -286,7 +288,10 @@ async function finalizeScopedResponse(input: {
   response: Response;
   bodyText: string;
   truncated: boolean;
+  startedAt: number;
+  requestBodySha256?: string;
   evidenceRoot?: string;
+  evidenceDbPath?: string;
 }): Promise<ToolResult> {
   const responseHeaders: Record<string, string> = {};
   input.response.headers.forEach((value, name) => {
@@ -306,6 +311,7 @@ async function finalizeScopedResponse(input: {
     input.bodyText || "(empty body)",
   ].join("\n");
   let evidence = "";
+  let evidenceError = "";
   try {
     evidence = await writeEvidenceFile(new URL(input.url).hostname, {
       tool: "http_probe",
@@ -314,16 +320,25 @@ async function finalizeScopedResponse(input: {
         method: input.method,
         url: displayUrl(input.url),
         headers: redactHeaders(input.requestHeaders),
+        bodySha256: input.requestBodySha256,
       },
       redirects: input.redirects,
       status: input.response.status,
       headers: redactedHeaders,
       body: input.bodyText,
-    }, input.evidenceRoot);
-  } catch {
-    evidence = "";
+      captureTruncated: input.truncated,
+      elapsedMs: Math.max(0, Date.now() - input.startedAt),
+      redactionPolicy: "sensitive headers and query values redacted; display body sanitized; raw bytes not retained",
+    }, input.evidenceRoot, input.evidenceDbPath);
+  } catch (error) {
+    evidenceError = formatError(error);
   }
-  const result = await truncateOutput(evidence ? `${output}\nevidence: ${evidence}` : output, {
+  const withEvidenceStatus = evidence
+    ? `${output}\nevidence: ${evidence}`
+    : evidenceError
+      ? `${output}\nevidence persistence error: ${evidenceError}`
+      : output;
+  const result = await truncateOutput(withEvidenceStatus, {
     toolName: "http_probe",
   });
   return {
@@ -333,6 +348,7 @@ async function finalizeScopedResponse(input: {
       url: displayUrl(input.url),
       redirects: input.redirects,
       evidence,
+      evidenceError: evidenceError || undefined,
       isError: false,
     },
   };
@@ -353,6 +369,7 @@ export async function executeScopedHttpRequest(
   let currentBody = method === "GET" || method === "HEAD" || params.body === undefined
     ? undefined
     : String(params.body);
+  const requestBodySha256 = currentBody === undefined ? undefined : createHash("sha256").update(currentBody).digest("hex");
   if (params.headers !== undefined && (typeof params.headers !== "object" || Array.isArray(params.headers) || params.headers === null)) {
     throw new Error("Scoped probe headers must be a JSON object.");
   }
@@ -381,6 +398,7 @@ export async function executeScopedHttpRequest(
   }
 
   const timeoutMs = Math.min(60_000, Math.max(1_000, Number(params.timeoutMs ?? 15_000) || 15_000));
+  const startedAt = Date.now();
   const controller = new AbortController();
   const onAbort = () => controller.abort();
   if (deps.signal?.aborted) controller.abort();
@@ -454,7 +472,10 @@ export async function executeScopedHttpRequest(
       response: finalResponse,
       bodyText,
       truncated: body.truncated,
+      startedAt,
+      requestBodySha256,
       evidenceRoot: deps.evidenceRoot,
+      evidenceDbPath: deps.evidenceDbPath,
     });
   } catch (error) {
     if (deps.signal?.aborted) throw new Error("Scoped HTTP request cancelled.");

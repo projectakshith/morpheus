@@ -1,8 +1,10 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
+import { createHash, randomUUID } from "node:crypto";
 import { checkTarget, loadEngagement, type Engagement } from "../core/engagement";
 import { assertPublicResolution } from "../core/network";
+import { defaultEvidenceDbPath, SQLiteEvidenceStore } from "../security/evidence/db";
 import type { ToolDefinition } from "../core/types";
 import { formatError } from "../utils/errors";
 import { waitForEngagementRequest } from "../core/engagementRateLimit";
@@ -26,6 +28,7 @@ export interface ReconDeps {
   fetchCertificates: (host: string) => Promise<string[]>;
   resolveHost: (host: string) => Promise<string[]>;
   evidenceRoot: string;
+  evidenceDbPath?: string;
   now: () => number;
   sleep?: (ms: number) => Promise<void>;
   signal?: AbortSignal;
@@ -192,12 +195,54 @@ function evidenceHost(host: string): string {
 export async function writeEvidenceFile(
   host: string,
   payload: unknown,
-  root: string = defaultEvidenceRoot()
+  root: string = defaultEvidenceRoot(),
+  evidenceDbPath?: string
 ): Promise<string> {
   const dir = path.join(root, evidenceHost(host), "evidence");
   await fs.mkdir(dir, { recursive: true });
   const filePath = path.join(dir, `${Date.now()}-${Math.random().toString(36).slice(2, 8)}.json`);
-  await fs.writeFile(filePath, `${JSON.stringify(payload, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+  const timestamp = Date.now();
+  const content = JSON.stringify(payload);
+  const receiptPayload = payload && typeof payload === "object" && !Array.isArray(payload)
+    ? {
+        ...(payload as Record<string, unknown>),
+        receipt: {
+          id: randomUUID(),
+          recordedAt: new Date(timestamp).toISOString(),
+          contentSha256: createHash("sha256").update(content).digest("hex"),
+          fidelity: "sanitized display evidence",
+        },
+      }
+    : { data: payload, receipt: { id: randomUUID(), recordedAt: new Date(timestamp).toISOString(), fidelity: "sanitized display evidence" } };
+  const serialized = `${JSON.stringify(receiptPayload, null, 2)}\n`;
+  await fs.writeFile(filePath, serialized, { encoding: "utf8", mode: 0o600 });
+  await fs.chmod(filePath, 0o600);
+  const selectedDbPath = evidenceDbPath ?? (path.resolve(root) === path.resolve(defaultEvidenceRoot()) ? defaultEvidenceDbPath() : undefined);
+  if (selectedDbPath) {
+    const record = receiptPayload as Record<string, unknown>;
+    const engagementId = typeof record.engagement === "string" ? record.engagement : "unknown";
+    const kind = record.tool === "http_probe" ? "http" : "recon";
+    const request = record.request && typeof record.request === "object" ? record.request as Record<string, unknown> : {};
+    const target = String(record.target ?? request.url ?? host);
+    const store = new SQLiteEvidenceStore(selectedDbPath);
+    try {
+      await store.init();
+      store.add({
+        engagementId,
+        kind,
+        target,
+        status: record.status === undefined ? undefined : String(record.status),
+        evidenceText: `${String(record.tool ?? record.mode ?? kind)} receipt; see verified artifact.`,
+        artifactPath: filePath,
+        artifactHash: createHash("sha256").update(serialized).digest("hex"),
+        timestamp,
+      });
+    } catch (error) {
+      throw new Error(`Evidence artifact was written to ${filePath}, but evidence indexing failed: ${formatError(error)}`);
+    } finally {
+      store.close();
+    }
+  }
   return filePath;
 }
 
@@ -234,13 +279,14 @@ function defaultDeps(): ReconDeps {
       }
     },
     evidenceRoot: defaultEvidenceRoot(),
+    evidenceDbPath: defaultEvidenceDbPath(),
     now: () => Date.now(),
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   };
 }
 
 async function writeEvidence(deps: ReconDeps, host: string, payload: unknown): Promise<string> {
-  return writeEvidenceFile(host, payload, deps.evidenceRoot);
+  return writeEvidenceFile(host, payload, deps.evidenceRoot, deps.evidenceDbPath);
 }
 
 export async function runRecon(
