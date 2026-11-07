@@ -1,6 +1,8 @@
 const ANSI_TOKEN = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/y;
+const EMOJI_PRESENTATION = /\p{Emoji_Presentation}/u;
 
 export function charWidth(codePoint: number): number {
+  if (EMOJI_PRESENTATION.test(String.fromCodePoint(codePoint))) return 2;
   if (
     codePoint === 0x200b ||
     codePoint === 0x200d ||

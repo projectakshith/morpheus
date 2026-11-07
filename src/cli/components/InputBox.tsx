@@ -6,6 +6,7 @@ import { theme } from "../theme";
 import { computeAutocomplete, applySuggestion } from "../../autocomplete/engine";
 import { AutocompletePopup, POPUP_TOTAL_HEIGHT } from "./AutocompletePopup";
 import { glyphs } from "../glyphs";
+import { cellWidth } from "../../display/cells";
 
 export { POPUP_TOTAL_HEIGHT };
 
@@ -283,9 +284,10 @@ export function InputBox({
 
     /* Multi-character paste */
     if (input.length > 1 && !input.includes("\x1b") && !input.includes("<")) {
-      setValue((prev) => prev.slice(0, cursorPos) + input + prev.slice(cursorPos));
-      setImages(prev => prev.map(image => image.offset >= cursorPos ? { ...image, offset: image.offset + input.length } : image));
-      setCursorPos((prev) => prev + input.length);
+      const pasted = input.replace(/\r\n?/g, "\n");
+      setValue((prev) => prev.slice(0, cursorPos) + pasted + prev.slice(cursorPos));
+      setImages(prev => prev.map(image => image.offset >= cursorPos ? { ...image, offset: image.offset + pasted.length } : image));
+      setCursorPos((prev) => prev + pasted.length);
       setSelectedIndex(0);
       setIsPopupDismissed(false);
       return;
@@ -347,13 +349,20 @@ export function InputBox({
     const units: Array<{ text: string; width: number; imageIndex?: number; char?: string }> = [];
     let visualCursor = 0;
     let imageIndex = 0;
-    for (let pos = 0; pos < value.length; pos++) {
+    let pos = 0;
+    for (const char of value) {
       if (pos === cursorPos) visualCursor = units.reduce((sum, unit) => sum + unit.width, 0);
       if (value[pos] === IMAGE_MARKER) {
         const text = chipLabel(imageIndex);
         units.push({ text, width: text.length, imageIndex });
         imageIndex++;
-      } else units.push({ text: value[pos], width: 1, char: value[pos] });
+      } else {
+        // Keep pasted multiline prompts intact for submission, but render line
+        // breaks visibly in this deliberately single-row input viewport.
+        const text = char === "\n" ? "↵" : char === "\t" ? "⇥" : char;
+        units.push({ text, width: cellWidth(text), char: text });
+      }
+      pos += char.length;
     }
     if (cursorPos >= value.length) visualCursor = units.reduce((sum, unit) => sum + unit.width, 0);
     const start = Math.max(0, visualCursor - availWidth + 1);

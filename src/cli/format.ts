@@ -1,10 +1,11 @@
 import picocolors from "picocolors";
 const pc = picocolors.createColors(true);
 import { highlightCode } from "./highlight";
-import { cellWidth, wrapCells } from "../display/cells";
+import { cellWidth } from "../display/cells";
 import { glyphs, getGlyphMode } from "./glyphs";
 import { theme } from "./theme";
 import { previewMermaid } from "./mermaid";
+import { wrapLine } from "./utils/text";
 
 // Restore the response foreground after an accent instead of resetting to the
 // terminal's default color in the middle of a paragraph.
@@ -207,8 +208,7 @@ export class MarkdownFormatter {
       const cellLines: string[][] = [];
       for (let i = 0; i < numCols; i++) {
         const cell = row[i] || "";
-        cellLines.push(wrapCells(cell, colWidths[i]).map((part) => {
-          const formatted = this.formatInline(part);
+        cellLines.push(wrapLine(this.formatInline(cell), colWidths[i], "").map((formatted) => {
           return this.padCell(isHeader ? pc.bold(formatted) : formatted, colWidths[i]);
         }));
       }
