@@ -354,7 +354,8 @@ export function UsageModal({
   const [codexStatus, setCodexStatus] = useState<{
     fiveHour?: string;
     weekly?: string;
-    resetsAt?: string;
+    fiveHourResetsAt?: string;
+    weeklyResetsAt?: string;
     resetCredits?: number;
     planType?: string;
   } | null>(null);
@@ -371,7 +372,8 @@ export function UsageModal({
   const [claudeStatus, setClaudeStatus] = useState<{
     fiveHour?: string;
     weekly?: string;
-    resetsAt?: string;
+    fiveHourResetsAt?: string;
+    weeklyResetsAt?: string;
     subscriptionType?: string;
   } | null>(null);
 
@@ -401,14 +403,16 @@ export function UsageModal({
                 setClaudeStatus({
                   fiveHour: p.details.fiveHourUsedPercent,
                   weekly: p.details.weeklyUsedPercent,
-                  resetsAt: p.details.fiveHourResetsAt,
+                  fiveHourResetsAt: p.details.fiveHourResetsAt,
+                  weeklyResetsAt: p.details.weeklyResetsAt,
                   subscriptionType: p.details.subscriptionType,
                 });
               } else if (p.provider === "codex" && p.authenticated && p.details) {
                 setCodexStatus({
                   fiveHour: p.details.fiveHourUsedPercent,
                   weekly: p.details.weeklyUsedPercent,
-                  resetsAt: p.details.fiveHourResetsAt,
+                  fiveHourResetsAt: p.details.fiveHourResetsAt,
+                  weeklyResetsAt: p.details.weeklyResetsAt,
                   resetCredits: p.details.availableResetCredits,
                   planType: p.details.planType,
                 });
@@ -470,16 +474,16 @@ export function UsageModal({
     if (category === "codex") {
       if (!codexStatus) return [{ label: "quota", text: "checking…" }];
       return [
-        { label: "5h window", pct: percent(codexStatus.fiveHour), text: codexStatus.resetsAt ? `resets ${codexStatus.resetsAt}` : "" },
-        { label: "weekly", pct: percent(codexStatus.weekly), text: "" },
+        { label: "5h window", pct: percent(codexStatus.fiveHour), text: resetText(codexStatus.fiveHourResetsAt) },
+        { label: "weekly", pct: percent(codexStatus.weekly), text: resetText(codexStatus.weeklyResetsAt) },
         ...(codexStatus.resetCredits ? [{ label: "reset credits", text: String(codexStatus.resetCredits) }] : []),
       ];
     }
     if (category === "claude") {
       if (!claudeStatus) return [{ label: "quota", text: "checking…" }];
       const lines: QuotaLine[] = [];
-      if (claudeStatus.fiveHour) lines.push({ label: "5h window", pct: percent(claudeStatus.fiveHour), text: claudeStatus.resetsAt ? `resets ${claudeStatus.resetsAt}` : "" });
-      if (claudeStatus.weekly) lines.push({ label: "weekly", pct: percent(claudeStatus.weekly), text: "" });
+      if (claudeStatus.fiveHour) lines.push({ label: "5h window", pct: percent(claudeStatus.fiveHour), text: resetText(claudeStatus.fiveHourResetsAt) });
+      if (claudeStatus.weekly) lines.push({ label: "weekly", pct: percent(claudeStatus.weekly), text: resetText(claudeStatus.weeklyResetsAt) });
       return lines.length > 0 ? lines : [{ label: "quota", text: `${claudeStatus.subscriptionType ?? "pro"} plan · usage not reported` }];
     }
     if (category === "cloud") return [{ label: "openrouter", text: openRouterUsage ?? "free models" }];
@@ -659,6 +663,13 @@ function percent(value: string | undefined): number | undefined {
   if (!value) return undefined;
   const n = parseFloat(value);
   return Number.isFinite(n) ? n : undefined;
+}
+
+function resetText(value: string | undefined): string {
+  if (!value) return "";
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return `resets ${value}`;
+  return `resets ${date.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}`;
 }
 
 function bar(value: number, max: number, width: number): string {

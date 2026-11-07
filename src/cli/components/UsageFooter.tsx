@@ -26,6 +26,15 @@ export function remainingPercent(value: unknown): string | null {
   return `${Math.round((100 - used) * 10) / 10}%`;
 }
 
+function resetTime(value: unknown, weekly = false): string | null {
+  if (typeof value !== "string") return null;
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return null;
+  return date.toLocaleString([], weekly
+    ? { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }
+    : { hour: "numeric", minute: "2-digit" });
+}
+
 export function quotaSummary(provider: string, details?: Record<string, unknown>): string {
   if (provider === "local") return "quota: local";
   const fiveHour = remainingPercent(details?.fiveHourUsedPercent);
@@ -33,6 +42,7 @@ export function quotaSummary(provider: string, details?: Record<string, unknown>
   const parts: string[] = [];
   if (fiveHour !== null) parts.push(`5h ${fiveHour} left`);
   if (weekly !== null) parts.push(`weekly ${weekly} left`);
+  else if (provider === "antigravity" && fiveHour !== null) parts.push("weekly n/a");
   if (provider === "openrouter" && details) {
     const used = details.usage;
     const limit = details.limit;
@@ -45,12 +55,10 @@ export function quotaSummary(provider: string, details?: Record<string, unknown>
     if (provider === "antigravity") return "quota: not exposed by Neo";
     return "quota: unavailable";
   }
-  if (fiveHour !== null && typeof details?.fiveHourResetsAt === "string") {
-    const reset = new Date(details.fiveHourResetsAt);
-    if (Number.isFinite(reset.getTime())) {
-      parts.push(`5h resets ${reset.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`);
-    }
-  }
+  const fiveHourReset = resetTime(details?.fiveHourResetsAt);
+  const weeklyReset = resetTime(details?.weeklyResetsAt, true);
+  if (fiveHour !== null && fiveHourReset) parts.push(`5h resets ${fiveHourReset}`);
+  if (weekly !== null && weeklyReset) parts.push(`weekly resets ${weeklyReset}`);
   return parts.join(" · ");
 }
 
