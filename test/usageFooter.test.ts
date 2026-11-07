@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import React from "react";
 import { renderToString } from "ink";
-import { UsageFooter, UsageFooterContent, remainingPercent, quotaSummary, quotaResetSummary, contextUsageText } from "../src/cli/components/UsageFooter";
+import { UsageFooter, UsageFooterContent, remainingPercent, quotaSummary, contextUsageText } from "../src/cli/components/UsageFooter";
 
 test("quota percentages preserve zero and reject absent or invalid accounting", () => {
   assert.equal(remainingPercent(0), "100%");
@@ -14,20 +14,25 @@ test("quota percentages preserve zero and reject absent or invalid accounting", 
   assert.equal(quotaSummary("codex"), "quota: unavailable");
   assert.equal(quotaSummary("claude"), "quota: waiting for Claude usage data");
   assert.equal(quotaSummary("antigravity"), "quota: not exposed by Neo");
-  assert.match(quotaSummary("antigravity", { fiveHourUsedPercent: "1%", weeklyUsedPercent: "0%" }), /5h 99% left · weekly 100% left/);
-  assert.equal(quotaSummary("claude", { fiveHourUsedPercent: "0%", weeklyUsedPercent: "5%" }), "5h 100% left · weekly 95% left");
-  assert.equal(quotaSummary("codex", { fiveHourUsedPercent: 0, weeklyUsedPercent: "80" }), "5h 100% left · weekly 20% left");
-  const resetDetails = {
+  const clean = (provider: string, details: Record<string, unknown>) => quotaSummary(provider, details).replace(/\s+/g, " ").trim();
+  assert.equal(clean("antigravity", { fiveHourUsedPercent: "1%", weeklyUsedPercent: "0%" }), "5h 99% left · weekly 100% left");
+  assert.equal(clean("claude", { fiveHourUsedPercent: "0%", weeklyUsedPercent: "5%" }), "5h 100% left · weekly 95% left");
+  assert.equal(clean("codex", { fiveHourUsedPercent: 0, weeklyUsedPercent: "80" }), "5h 100% left · weekly 20% left");
+  const quotaDetails = {
     fiveHourUsedPercent: 1,
-    fiveHourResetsAt: "2026-11-07T17:28:00Z",
     weeklyUsedPercent: 0,
-    weeklyResetsAt: "2026-11-14T12:30:00Z",
   };
-  assert.equal(quotaSummary("codex", resetDetails), "5h 99% left · weekly 100% left");
-  assert.match(quotaResetSummary("codex", resetDetails) ?? "", /^5h ↻/);
-  assert.match(quotaResetSummary("codex", resetDetails) ?? "", / · wk ↻/);
+  assert.equal(quotaSummary("codex", quotaDetails).replace(/\s+/g, " ").trim(), "5h 99% left · weekly 100% left");
+  assert.equal(quotaSummary("codex", { fiveHourUsedPercent: 1, weeklyUsedPercent: 0 }), quotaSummary("codex", quotaDetails));
   assert.equal(quotaSummary("openrouter", { limit: null, usage: 0 }), "quota: unavailable");
   assert.equal(quotaSummary("openrouter", { limit: 10, usage: 3 }), "credit $7.00 left");
+});
+
+test("quota labels stay in place when percentages change", () => {
+  const before = quotaSummary("codex", { fiveHourUsedPercent: 0, weeklyUsedPercent: 0 });
+  const after = quotaSummary("codex", { fiveHourUsedPercent: 99.9, weeklyUsedPercent: 72.3 });
+  assert.equal(before.indexOf("5h"), after.indexOf("5h"));
+  assert.equal(before.indexOf("weekly"), after.indexOf("weekly"));
 });
 
 test("footer shows session totals and measured peak context below the composer", () => {

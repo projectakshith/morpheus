@@ -26,19 +26,25 @@ export function remainingPercent(value: unknown): string | null {
   return `${Math.round((100 - used) * 10) / 10}%`;
 }
 
-function resetTime(value: unknown, weekly = false): string | null {
-  if (typeof value !== "string") return null;
-  const date = new Date(value);
-  if (!Number.isFinite(date.getTime())) return null;
-  return weekly
-    ? date.toLocaleDateString([], { month: "short", day: "numeric" })
-    : date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }).replace(/\s/g, "").toLowerCase();
+function remainingValue(value: unknown): number | null {
+  if (typeof value !== "number" && typeof value !== "string") return null;
+  const raw = String(value).trim().replace(/%$/, "");
+  if (!raw) return null;
+  const used = Number(raw);
+  if (!Number.isFinite(used) || used < 0 || used > 100) return null;
+  return 100 - used;
+}
+
+function formatRemaining(value: number): string {
+  return `${Math.round(value * 10) / 10}%`.padStart(5, " ");
 }
 
 export function quotaSummary(provider: string, details?: Record<string, unknown>): string {
   if (provider === "local") return "quota: local";
-  const fiveHour = remainingPercent(details?.fiveHourUsedPercent);
-  const weekly = remainingPercent(details?.weeklyUsedPercent);
+  const fiveHourValue = remainingValue(details?.fiveHourUsedPercent);
+  const weeklyValue = remainingValue(details?.weeklyUsedPercent);
+  const fiveHour = fiveHourValue === null ? null : formatRemaining(fiveHourValue);
+  const weekly = weeklyValue === null ? null : formatRemaining(weeklyValue);
   const parts: string[] = [];
   if (fiveHour !== null) parts.push(`5h ${fiveHour} left`);
   if (weekly !== null) parts.push(`weekly ${weekly} left`);
@@ -57,20 +63,6 @@ export function quotaSummary(provider: string, details?: Record<string, unknown>
   return parts.join(" · ");
 }
 
-export function quotaResetSummary(provider: string, details?: Record<string, unknown>): string | null {
-  const parts: string[] = [];
-  if (remainingPercent(details?.fiveHourUsedPercent) !== null) {
-    const reset = resetTime(details?.fiveHourResetsAt);
-    if (reset) parts.push(`5h ↻${reset}`);
-  }
-  if (remainingPercent(details?.weeklyUsedPercent) !== null) {
-    const reset = resetTime(details?.weeklyResetsAt, true);
-    if (reset) parts.push(`wk ↻${reset}`);
-  }
-  if (provider === "openrouter" && !parts.length) return null;
-  return parts.length ? parts.join(" · ") : null;
-}
-
 export function UsageFooter({ usage, model, baseURL, isLocal, width, height }: {
   usage?: TokenUsage;
   model: string;
@@ -81,23 +73,8 @@ export function UsageFooter({ usage, model, baseURL, isLocal, width, height }: {
 }) {
   const category = isLocal ? "local" : providerOf(model, AVAILABLE_MODELS);
   const provider = category === "cloud" ? "openrouter" : category;
-  const [quota, setQuota] = useState<{ key: string; text: string; details?: Record<string, unknown> } | null>(null);
-  const [quotaAnimation, setQuotaAnimation] = useState({ showResets: false, opacity: 1 });
+  const [quota, setQuota] = useState<{ key: string; text: string } | null>(null);
   const key = `${baseURL}:${provider}`;
-  useEffect(() => {
-    if (provider === "local") return;
-    const startedAt = Date.now();
-    const timer = setInterval(() => {
-      const time = (Date.now() - startedAt) % 9000;
-      if (time < 6000) setQuotaAnimation({ showResets: false, opacity: 1 });
-      else if (time < 6250) setQuotaAnimation({ showResets: false, opacity: 1 - (time - 6000) / 250 });
-      else if (time < 6500) setQuotaAnimation({ showResets: true, opacity: (time - 6250) / 250 });
-      else if (time < 8500) setQuotaAnimation({ showResets: true, opacity: 1 });
-      else if (time < 8750) setQuotaAnimation({ showResets: true, opacity: 1 - (time - 8500) / 250 });
-      else setQuotaAnimation({ showResets: false, opacity: Math.min(1, (time - 8750) / 250) });
-    }, 40);
-    return () => clearInterval(timer);
-  }, [provider, key]);
   useEffect(() => {
     if (provider === "local") return;
     let disposed = false;
@@ -109,14 +86,12 @@ export function UsageFooter({ usage, model, baseURL, isLocal, width, height }: {
       request = new AbortController();
       const timeout = setTimeout(() => request?.abort(), 4000);
       let text = "quota: status service unavailable";
-      let details: Record<string, unknown> | undefined;
       try {
         const endpoint = `${(baseURL ?? "http://127.0.0.1:8787/v1").replace(/\/$/, "").replace(/\/v1$/, "")}/v1/auth/status`;
         const response = await fetch(endpoint, { signal: request.signal });
         if (response.ok) {
           const data = await response.json() as { providers?: Array<{ provider: string; authenticated: boolean; details?: Record<string, unknown> }> };
           const entry = data.providers?.find((entry) => entry.provider === provider);
-          details = entry?.details;
           text = entry?.authenticated
             ? quotaSummary(provider, entry.details)
             : entry ? "quota: provider sign in required" : "quota: provider not configured";
@@ -125,7 +100,7 @@ export function UsageFooter({ usage, model, baseURL, isLocal, width, height }: {
         clearTimeout(timeout);
       }
       if (!disposed) {
-        setQuota({ key, text, details });
+        setQuota({ key, text });
         const quotaNotReady = (provider === "antigravity" && text === "quota: not exposed by Neo") ||
           (provider === "claude" && text === "quota: waiting for Claude usage data");
         if (quotaNotReady && initialQuotaRetries < 6) {
@@ -146,38 +121,27 @@ export function UsageFooter({ usage, model, baseURL, isLocal, width, height }: {
   const received = canShowTotals ? `${estimatePrefix}${formatTokens(usage!.completionTokens)}` : "—";
   const contextText = contextUsageText(model, usage);
   const quotaText = provider === "local" ? "quota: local" : quota?.key === key
-    ? quotaAnimation.showResets
-      ? quotaResetSummary(provider, quota.details) ?? quota.text
-      : quota.text
+    ? quota.text
     : "quota: checking…";
-  const resetText = quota?.key === key ? quotaResetSummary(provider, quota.details) : null;
-  const quotaWidth = Math.max(cellWidth(quota?.text ?? "quota: checking…"), cellWidth(resetText ?? ""));
-  return <UsageFooterContent sent={sent} received={received} context={contextText} quota={quotaText} quotaWidth={quotaWidth} quotaOpacity={quotaAnimation.opacity} width={width} height={height} />;
+  return <UsageFooterContent sent={sent} received={received} context={contextText} quota={quotaText} width={width} height={height} />;
 }
 
-export function UsageFooterContent({ sent, received, context, quota, quotaWidth, quotaOpacity, width, height }: {
-  sent: string; received: string; context: string; quota: string; quotaWidth?: number; quotaOpacity?: number; width: number; height: number;
+export function UsageFooterContent({ sent, received, context, quota, width, height }: {
+  sent: string; received: string; context: string; quota: string; width: number; height: number;
 }) {
   const innerWidth = Math.max(0, width - 4);
   const contextLabel = width < 70 ? "peak ctx" : "peak context";
   const leftText = `↑ ${sent}  ↓ ${received}    ${contextLabel} ${context}`;
-  const rightWidth = Math.min(quotaWidth ?? cellWidth(quota), height === 1 ? Math.max(0, innerWidth - cellWidth(leftText) - 4) : innerWidth);
+  const rightWidth = Math.min(cellWidth(quota), height === 1 ? Math.max(0, innerWidth - cellWidth(leftText) - 4) : innerWidth);
   const quotaParts = truncateCells(quota, rightWidth).split(" · ");
-  const opacity = Math.max(0, Math.min(1, quotaOpacity ?? 1));
-  const fade = (from: string, to: string) => {
-    const [fr, fg, fb] = theme.hexToRgb(from);
-    const [tr, tg, tb] = theme.hexToRgb(to);
-    const channel = (a: number, b: number) => Math.round(a + (b - a) * (1 - opacity));
-    return `#${[channel(fr, tr), channel(fg, tg), channel(fb, tb)].map((value) => value.toString(16).padStart(2, "0")).join("")}`;
-  };
   const quotaNode = (
     <Text wrap="truncate-end">
       {quotaParts.map((part, index) => {
         const split = part.indexOf(" ");
         return <Text key={index}>
           {index > 0 ? <Text color={theme.border}>{"   "}</Text> : null}
-          <Text color={fade(theme.muted, theme.bg)}>{split < 0 ? part : part.slice(0, split)}</Text>
-          {split >= 0 ? <Text color={fade(theme.secondary, theme.bg)}>{part.slice(split)}</Text> : null}
+          <Text color={theme.muted}>{split < 0 ? part : part.slice(0, split)}</Text>
+          {split >= 0 ? <Text color={theme.secondary}>{part.slice(split)}</Text> : null}
         </Text>;
       })}
     </Text>

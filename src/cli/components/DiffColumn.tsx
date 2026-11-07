@@ -7,11 +7,6 @@ export type { RightLine, DiffColumnProps, FileEditRecord, ToolStepRecord };
 
 export const RIGHT_FOOTER_HEIGHT = 2;
 
-function formatTokens(n?: number): string {
-  if (!n) return "0k";
-  return n >= 100_000 ? `${Math.round(n / 1000)}k` : `${(n / 1000).toFixed(1).replace(/\.0$/, "")}k`;
-}
-
 export function DiffColumn({ width, height, lines, statusInfo }: DiffColumnProps) {
   const hasFooter = Boolean(statusInfo);
   const contentHeight = Math.max(1, height - (hasFooter ? RIGHT_FOOTER_HEIGHT : 0));
@@ -31,10 +26,6 @@ export function DiffColumn({ width, height, lines, statusInfo }: DiffColumnProps
   const stateColor = isRunning ? theme.accentBright : isAborted ? theme.warning : isError ? theme.diffRemove : theme.muted;
   const queue = (statusInfo?.queueCount ?? 0) > 0 ? ` · ${statusInfo!.queueCount} queued` : "";
   const left = ` ${dot} ${stateWord} · step ${statusInfo?.stepCount ?? 0}/${statusInfo?.maxSteps ?? 25} · ${timeStr}${queue}`;
-  const ctx = `ctx ${formatTokens(statusInfo?.usage?.peakContextTokens)}/${formatTokens(statusInfo?.usage?.contextLimit ?? 128_000)}`;
-  const hint = isRunning ? "esc stop" : "ctrl+c exit";
-  const right = [`${ctx} · ${hint}`, `${hint}`, ""].find((r) => left.length + 1 + r.length + 1 <= innerWidth) ?? "";
-  const gap = Math.max(1, innerWidth - left.length - right.length - 1);
 
   return (
     <Box
@@ -73,13 +64,10 @@ export function DiffColumn({ width, height, lines, statusInfo }: DiffColumnProps
               {"─".repeat(innerWidth)}
             </Text>
           </Box>
-          <Box height={1} overflow="hidden">
+          <Box height={1} overflow="hidden" justifyContent="center">
             <Text wrap="truncate-end">
               <Text color={stateColor}>{` ${dot} ${stateWord}`}</Text>
               <Text color={theme.muted}>{left.slice(` ${dot} ${stateWord}`.length)}</Text>
-              {" ".repeat(gap)}
-              <Text color={theme.muted}>{right}</Text>
-              <Text> </Text>
             </Text>
           </Box>
         </Box>

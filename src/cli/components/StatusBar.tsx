@@ -37,12 +37,6 @@ export function StatusBar({
   const secs = (elapsedSeconds % 60).toString().padStart(2, "0");
   const timeStr = `${mins}:${secs}`;
 
-  const peakCtx = usage?.peakContextTokens
-    ? `${(usage.peakContextTokens / 1000).toFixed(1)}k`
-    : "0k";
-  const limitCtx = usage?.contextLimit
-    ? `${Math.round(usage.contextLimit / 1000)}k`
-    : "128k";
   const totalTokens = usage?.totalTokens
     ? `${(usage.totalTokens / 1000).toFixed(0)}k`
     : "0k";
@@ -59,27 +53,12 @@ export function StatusBar({
 
   const queueStr = queueCount > 0 ? ` · +${queueCount}q` : "";
   const modeStr = mode === "security" ? " · attack" : "";
-  const metricsStr = `${modeStr} · ${glyphs.clock} ${timeStr} · step ${stepCount}/${maxSteps} · ctx ${peakCtx}/${limitCtx} · api ${totalTokens}${queueStr}`;
+  const metricsStr = `${modeStr} · step ${stepCount}/${maxSteps} · ${glyphs.clock} ${timeStr} · api ${totalTokens}${queueStr}`;
   const scrollStr = scrollOffset > 0 ? ` · ${glyphs.arrowUp} +${scrollOffset}` : "";
-  const hintStr =
-    scrollOffset > 0
-      ? "[end] bottom · [esc] stop"
-      : status === "running"
-      ? "/command · type prompt to queue · [esc] stop"
-      : mode === "security"
-      ? "/normal return · [esc] stop · [ctrl+c] exit"
-      : "/model switch · [esc] stop · [ctrl+c] exit";
-
-  const leftLen =
-    2 +
-    statusLabel.length +
-    metricsStr.length +
-    scrollStr.length;
-  const padBetween = Math.max(1, width - leftLen - hintStr.length);
 
   return (
     <Box flexDirection="column" width={width} height={2} overflow="hidden">
-      <Box height={1} overflow="hidden" width={width}>
+      <Box height={1} overflow="hidden" width={width} justifyContent="center">
         <Text color={theme.border}>
           {"─".repeat(width)}
         </Text>
@@ -106,8 +85,6 @@ export function StatusBar({
             </Text>
           )}
 
-          {" ".repeat(padBetween)}
-          <Text color={theme.muted}>{hintStr}</Text>
         </Text>
       </Box>
     </Box>
