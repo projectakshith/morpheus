@@ -39,10 +39,13 @@ test("creation requires authorization and a valid target", () => {
   assert.throws(() => createEngagement({ target: "example.edu", authorizedBy: "" }, NOW));
 });
 
-test("scope allows the target and its subdomains", () => {
+test("scope allows exact host grants and explicit wildcard grants", () => {
   const engagement = createEngagement({ target: "example.edu", authorizedBy: "ENG-1" }, NOW);
   assert.equal(checkTarget(engagement, "example.edu", "GET", NOW).allowed, true);
-  assert.equal(checkTarget(engagement, "https://api.example.edu/users", "HEAD", NOW).allowed, true);
+  assert.equal(checkTarget(engagement, "https://api.example.edu/users", "HEAD", NOW).allowed, false);
+  const wildcard = createEngagement({ target: "example.edu", authorizedBy: "ENG-1", allowedHosts: ["example.edu", "*.example.edu"] }, NOW);
+  assert.equal(checkTarget(wildcard, "https://api.example.edu/users", "HEAD", NOW).allowed, true);
+  assert.equal(checkTarget(wildcard, "https://deep.api.example.edu/users", "HEAD", NOW).allowed, true);
   assert.equal(checkTarget(engagement, "other.example", "GET", NOW).allowed, false);
 });
 
@@ -141,6 +144,6 @@ test("scope cannot be widened with host suffix or userinfo tricks", () => {
   for (const target of denied) {
     assert.equal(checkTarget(engagement, target, "GET", NOW).allowed, false, target);
   }
-  assert.equal(checkTarget(engagement, "https://sub.example.edu/", "GET", NOW).allowed, true);
+  assert.equal(checkTarget(engagement, "https://sub.example.edu/", "GET", NOW).allowed, false);
   assert.equal(checkTarget(engagement, "https://example.edu./", "GET", NOW).allowed, true);
 });

@@ -63,6 +63,15 @@ export function normalizeHost(input: string): string {
   return parsed.hostname.replace(/\.$/, "");
 }
 
+function normalizeAllowedHost(input: string): string {
+  const raw = String(input ?? "").trim();
+  if (raw.startsWith("*.")) {
+    const host = normalizeHost(raw.slice(2));
+    return host ? `*.${host}` : "";
+  }
+  return normalizeHost(raw);
+}
+
 export function normalizeMethods(methods: string[] = ["GET", "HEAD"]): EngagementMethod[] {
   const normalized = methods
     .map((method) => String(method || "").trim().toUpperCase())
@@ -78,7 +87,7 @@ export function createEngagement(input: EngagementInput, now: Date = new Date())
   const authorizedBy = normalizeAuthorizationReference(input.authorizedBy);
   if (!authorizedBy) throw new Error("Engagement requires an authorization reference.");
   const allowedHosts = (input.allowedHosts?.length ? input.allowedHosts : [target])
-    .map(normalizeHost)
+    .map(normalizeAllowedHost)
     .filter(Boolean);
   if (allowedHosts.length === 0) throw new Error("Engagement requires at least one allowed host.");
   const allowedMethods = normalizeMethods(input.allowedMethods);
@@ -118,7 +127,7 @@ export function validateEngagement(value: unknown): Engagement | null {
   const target = normalizeHost(String(record.target ?? ""));
   const authorizedBy = normalizeAuthorizationReference(record.authorizedBy);
   const allowedHosts = Array.isArray(record.allowedHosts)
-    ? record.allowedHosts.map((host) => normalizeHost(String(host))).filter(Boolean)
+    ? record.allowedHosts.map((host) => normalizeAllowedHost(String(host))).filter(Boolean)
     : [];
   const allowedMethods = normalizeMethods(
     Array.isArray(record.allowedMethods) ? record.allowedMethods.map(String) : []
@@ -130,7 +139,10 @@ export function validateEngagement(value: unknown): Engagement | null {
   if (!createdAt || !expiresAt || new Date(expiresAt).getTime() <= new Date(createdAt).getTime()) return null;
   if (!Number.isFinite(maxRequestsPerSecond) || maxRequestsPerSecond < 1) return null;
   if (maxRequestsPerSecond > MAX_REQUESTS_PER_SECOND) return null;
-  if (allowedHosts.some((host) => host !== target && !isHostWithinScope(host, target))) return null;
+  if (allowedHosts.some((host) => {
+    const base = host.startsWith("*.") ? host.slice(2) : host;
+    return base !== target && !base.endsWith(`.${target}`);
+  })) return null;
   return {
     id: typeof record.id === "string" && record.id ? record.id : randomUUID(),
     target,
@@ -168,7 +180,11 @@ export async function saveEngagement(
 }
 
 function isHostWithinScope(host: string, allowed: string): boolean {
-  return host === allowed || (!net.isIP(host) && !net.isIP(allowed) && host.endsWith(`.${allowed}`));
+  if (allowed.startsWith("*.")) {
+    const suffix = allowed.slice(2);
+    return !net.isIP(host) && host !== suffix && host.endsWith(`.${suffix}`);
+  }
+  return host === allowed;
 }
 
 export function checkTarget(
