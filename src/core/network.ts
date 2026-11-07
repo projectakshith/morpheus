@@ -75,7 +75,12 @@ export async function assertPublicResolution(
 ): Promise<void> {
   if (engagement.allowPrivateTargets) return;
   const host = hostname.replace(/^\[|\]$/g, "");
-  if (net.isIP(host)) return;
+  if (net.isIP(host)) {
+    if (isPrivateAddress(host)) {
+      throw new Error(`Target ${host} is a private or link-local address. Re-arm with --allow-private if this is authorized.`);
+    }
+    return;
+  }
   let addresses: string[];
   try {
     addresses = await resolveHostAddresses(host, deps);
