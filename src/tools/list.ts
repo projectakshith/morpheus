@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { resolvePathWithFallbacks, exists } from "../utils/filesystem";
+import { resolvePath, exists } from "../utils/filesystem";
 import { truncateOutput } from "./construct";
 import type { ToolDefinition, ToolResult } from "../core/types";
 import { formatError } from "../utils/errors";
@@ -121,7 +121,7 @@ export async function listDir(
   params: ListDirParams = {},
   cwd: string = process.cwd()
 ): Promise<ToolResult> {
-  const resolvedDir = await resolvePathWithFallbacks(params.dirPath || ".", cwd);
+  const resolvedDir = resolvePath(params.dirPath || ".", cwd);
 
   if (!(await exists(resolvedDir))) {
     throw new Error(`Directory not found: ${params.dirPath || "."}`);

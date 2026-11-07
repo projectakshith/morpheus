@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { resolvePathWithFallbacks, exists } from "../utils/filesystem";
+import { resolvePath, exists } from "../utils/filesystem";
 import { similarity } from "../utils/levenshtein";
 import { truncateOutput } from "./construct";
 import type { ToolDefinition, ToolResult } from "../core/types";
@@ -44,7 +44,7 @@ export async function readFile(
   outputBudgetBytes = 16 * 1024
 ): Promise<ToolResult> {
   const maxOutputBytes = Math.max(1024, Math.min(16 * 1024, Math.floor(outputBudgetBytes)));
-  const fullPath = await resolvePathWithFallbacks(params.filePath, cwd);
+  const fullPath = resolvePath(params.filePath, cwd);
 
   if (!(await exists(fullPath))) {
     const suggestions = await suggestFiles(fullPath);

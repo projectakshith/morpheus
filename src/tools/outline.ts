@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { resolvePathWithFallbacks, exists } from "../utils/filesystem";
+import { resolvePath, exists } from "../utils/filesystem";
 import type { ToolDefinition, ToolResult } from "../core/types";
 import { formatError } from "../utils/errors";
 
@@ -125,7 +125,7 @@ export async function outlineCode(
     throw new Error("Missing required parameter: filePath");
   }
 
-  const targetPath = await resolvePathWithFallbacks(params.filePath, cwd);
+  const targetPath = resolvePath(params.filePath, cwd);
   if (!(await exists(targetPath))) {
     throw new Error(`File not found: ${params.filePath}`);
   }

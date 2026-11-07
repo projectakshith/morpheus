@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { resolvePathWithFallbacks, exists } from "../utils/filesystem";
+import { resolvePath, exists } from "../utils/filesystem";
 import type { ToolDefinition, ToolResult } from "../core/types";
 import { formatError } from "../utils/errors";
 
@@ -124,7 +124,7 @@ export async function grepCode(
   }
 
   const rawPath = params.searchPath || ".";
-  const targetPath = await resolvePathWithFallbacks(rawPath, cwd);
+  const targetPath = resolvePath(rawPath, cwd);
 
   if (!(await exists(targetPath))) {
     throw new Error(`Search path not found: ${rawPath}`);
