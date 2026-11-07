@@ -36,7 +36,42 @@ function remainingValue(value: unknown): number | null {
 }
 
 function formatRemaining(value: number): string {
-  return `${Math.round(value * 10) / 10}%`.padStart(5, " ");
+  return `${Math.round(value * 10) / 10}%`;
+}
+
+function compactResetTime(value: unknown, weekly: boolean): string | null {
+  if (typeof value !== "string") return null;
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return null;
+  const reset = date.toLocaleString([], weekly
+    ? { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }
+    : { hour: "numeric", minute: "2-digit" });
+  return `↻ ${reset.replace(/,/g, "").replace(/\s+/g, " ").trim()}`;
+}
+
+export interface QuotaWindowValue {
+  label: string;
+  value: string;
+  width: number;
+}
+
+export function quotaWindowValues(
+  details: Record<string, unknown> | undefined,
+  showResets: boolean
+): QuotaWindowValue[] {
+  if (!details) return [];
+  const windows = [
+    { label: "5h", used: details.fiveHourUsedPercent, reset: details.fiveHourResetsAt, weekly: false },
+    { label: "weekly", used: details.weeklyUsedPercent, reset: details.weeklyResetsAt, weekly: true },
+  ];
+  return windows.flatMap(({ label, used, reset, weekly }) => {
+    const remaining = remainingValue(used);
+    if (remaining === null) return [];
+    const percent = `${formatRemaining(remaining)} left`;
+    const resetText = compactResetTime(reset, weekly);
+    const value = showResets && resetText ? resetText : percent;
+    return [{ label, value, width: Math.max(percent.length, resetText?.length ?? 0) }];
+  });
 }
 
 export function quotaSummary(provider: string, details?: Record<string, unknown>): string {
@@ -73,8 +108,23 @@ export function UsageFooter({ usage, model, baseURL, isLocal, width, height }: {
 }) {
   const category = isLocal ? "local" : providerOf(model, AVAILABLE_MODELS);
   const provider = category === "cloud" ? "openrouter" : category;
-  const [quota, setQuota] = useState<{ key: string; text: string } | null>(null);
+  const [quota, setQuota] = useState<{ key: string; text: string; details?: Record<string, unknown> } | null>(null);
+  const [quotaAnimation, setQuotaAnimation] = useState({ showResets: false, opacity: 1 });
   const key = `${baseURL}:${provider}`;
+  useEffect(() => {
+    if (provider === "local") return;
+    const startedAt = Date.now();
+    const timer = setInterval(() => {
+      const time = (Date.now() - startedAt) % 9100;
+      if (time < 6000) setQuotaAnimation({ showResets: false, opacity: 1 });
+      else if (time < 6300) setQuotaAnimation({ showResets: false, opacity: 1 - (time - 6000) / 300 });
+      else if (time < 6600) setQuotaAnimation({ showResets: true, opacity: (time - 6300) / 300 });
+      else if (time < 8500) setQuotaAnimation({ showResets: true, opacity: 1 });
+      else if (time < 8800) setQuotaAnimation({ showResets: true, opacity: 1 - (time - 8500) / 300 });
+      else setQuotaAnimation({ showResets: false, opacity: (time - 8800) / 300 });
+    }, 40);
+    return () => clearInterval(timer);
+  }, [provider, key]);
   useEffect(() => {
     if (provider === "local") return;
     let disposed = false;
@@ -86,12 +136,14 @@ export function UsageFooter({ usage, model, baseURL, isLocal, width, height }: {
       request = new AbortController();
       const timeout = setTimeout(() => request?.abort(), 4000);
       let text = "quota: status service unavailable";
+      let details: Record<string, unknown> | undefined;
       try {
         const endpoint = `${(baseURL ?? "http://127.0.0.1:8787/v1").replace(/\/$/, "").replace(/\/v1$/, "")}/v1/auth/status`;
         const response = await fetch(endpoint, { signal: request.signal });
         if (response.ok) {
           const data = await response.json() as { providers?: Array<{ provider: string; authenticated: boolean; details?: Record<string, unknown> }> };
           const entry = data.providers?.find((entry) => entry.provider === provider);
+          details = entry?.details;
           text = entry?.authenticated
             ? quotaSummary(provider, entry.details)
             : entry ? "quota: provider sign in required" : "quota: provider not configured";
@@ -100,7 +152,7 @@ export function UsageFooter({ usage, model, baseURL, isLocal, width, height }: {
         clearTimeout(timeout);
       }
       if (!disposed) {
-        setQuota({ key, text });
+        setQuota({ key, text, details });
         const quotaNotReady = (provider === "antigravity" && text === "quota: not exposed by Neo") ||
           (provider === "claude" && text === "quota: waiting for Claude usage data");
         if (quotaNotReady && initialQuotaRetries < 6) {
@@ -123,18 +175,37 @@ export function UsageFooter({ usage, model, baseURL, isLocal, width, height }: {
   const quotaText = provider === "local" ? "quota: local" : quota?.key === key
     ? quota.text
     : "quota: checking…";
-  return <UsageFooterContent sent={sent} received={received} context={contextText} quota={quotaText} width={width} height={height} />;
+  const segments = quota?.key === key ? quotaWindowValues(quota.details, quotaAnimation.showResets) : [];
+  return <UsageFooterContent sent={sent} received={received} context={contextText} quota={quotaText} quotaSegments={segments} quotaOpacity={quotaAnimation.opacity} width={width} height={height} />;
 }
 
-export function UsageFooterContent({ sent, received, context, quota, width, height }: {
-  sent: string; received: string; context: string; quota: string; width: number; height: number;
+function blendColor(from: string, to: string, opacity: number): string {
+  const [fr, fg, fb] = theme.hexToRgb(from);
+  const [tr, tg, tb] = theme.hexToRgb(to);
+  const mix = (a: number, b: number) => Math.round(a + (b - a) * (1 - opacity));
+  return `#${[mix(fr, tr), mix(fg, tg), mix(fb, tb)].map((value) => value.toString(16).padStart(2, "0")).join("")}`;
+}
+
+export function UsageFooterContent({ sent, received, context, quota, quotaSegments, quotaOpacity = 1, width, height }: {
+  sent: string; received: string; context: string; quota: string; quotaSegments?: QuotaWindowValue[]; quotaOpacity?: number; width: number; height: number;
 }) {
   const innerWidth = Math.max(0, width - 4);
   const contextLabel = width < 70 ? "peak ctx" : "peak context";
   const leftText = `↑ ${sent}  ↓ ${received}    ${contextLabel} ${context}`;
-  const rightWidth = Math.min(cellWidth(quota), height === 1 ? Math.max(0, innerWidth - cellWidth(leftText) - 4) : innerWidth);
+  const quotaSegmentsWidth = quotaSegments?.reduce((total, segment) => total + cellWidth(segment.label) + 1 + segment.width, Math.max(0, quotaSegments.length - 1) * 3) ?? 0;
+  const rightWidth = Math.min(quotaSegments?.length ? quotaSegmentsWidth : cellWidth(quota), height === 1 ? Math.max(0, innerWidth - cellWidth(leftText) - 4) : innerWidth);
   const quotaParts = truncateCells(quota, rightWidth).split(" · ");
-  const quotaNode = (
+  const quotaNode = quotaSegments?.length ? (
+    <Text wrap="truncate-end">
+      {quotaSegments.map((segment, index) => (
+        <Text key={segment.label}>
+          {index > 0 ? <Text color={theme.border}>{"   "}</Text> : null}
+          <Text color={theme.muted}>{segment.label} </Text>
+          <Text color={blendColor(theme.secondary, theme.bg, quotaOpacity)}>{segment.value.padEnd(segment.width)}</Text>
+        </Text>
+      ))}
+    </Text>
+  ) : (
     <Text wrap="truncate-end">
       {quotaParts.map((part, index) => {
         const split = part.indexOf(" ");

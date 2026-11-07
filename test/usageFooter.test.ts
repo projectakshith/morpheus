@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import React from "react";
 import { renderToString } from "ink";
-import { UsageFooter, UsageFooterContent, remainingPercent, quotaSummary, contextUsageText } from "../src/cli/components/UsageFooter";
+import { UsageFooter, UsageFooterContent, remainingPercent, quotaSummary, quotaWindowValues, contextUsageText } from "../src/cli/components/UsageFooter";
 
 test("quota percentages preserve zero and reject absent or invalid accounting", () => {
   assert.equal(remainingPercent(0), "100%");
@@ -33,6 +33,23 @@ test("quota labels stay in place when percentages change", () => {
   const after = quotaSummary("codex", { fiveHourUsedPercent: 99.9, weeklyUsedPercent: 72.3 });
   assert.equal(before.indexOf("5h"), after.indexOf("5h"));
   assert.equal(before.indexOf("weekly"), after.indexOf("weekly"));
+});
+
+test("quota reset values animate in fixed five hour and weekly slots", () => {
+  const details = {
+    fiveHourUsedPercent: "1%",
+    fiveHourResetsAt: "2026-11-07T17:28:00Z",
+    weeklyUsedPercent: "0%",
+    weeklyResetsAt: "2026-11-14T12:30:00Z",
+  };
+  const remaining = quotaWindowValues(details, false);
+  const resets = quotaWindowValues(details, true);
+  assert.deepEqual(remaining.map(({ label }) => label), ["5h", "weekly"]);
+  assert.deepEqual(resets.map(({ label }) => label), ["5h", "weekly"]);
+  assert.deepEqual(remaining.map(({ width }) => width), resets.map(({ width }) => width));
+  assert.match(remaining[0].value, /99% left/);
+  assert.match(resets[0].value, /↻/);
+  assert.match(resets[1].value, /↻/);
 });
 
 test("footer shows session totals and measured peak context below the composer", () => {
