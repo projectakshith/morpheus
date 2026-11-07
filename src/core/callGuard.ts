@@ -24,6 +24,7 @@ interface CachedCall {
 interface CachedRead extends CachedCall {
   resolvedPath: string;
   consecutiveSkips: number;
+  lastSkipStep?: number;
 }
 
 export type GuardVerdict =
@@ -59,8 +60,11 @@ export class ToolCallGuard {
     if (toolName === "read_file") {
       const readKey = this.readKey(args);
       const cached = readKey ? this.reads.get(readKey) : undefined;
-      if (cached && cached.consecutiveSkips < 2 && this.isVisible(cached, step, visibleMessages)) {
-        cached.consecutiveSkips++;
+      if (cached && step - cached.step <= 2 && cached.consecutiveSkips < 2 && this.isVisible(cached, step, visibleMessages)) {
+        if (cached.lastSkipStep !== step) {
+          cached.consecutiveSkips++;
+          cached.lastSkipStep = step;
+        }
         return { skip: true, repeat: true, notice: "[This file was already read and has not changed; the earlier result is still visible.]" };
       }
     }
