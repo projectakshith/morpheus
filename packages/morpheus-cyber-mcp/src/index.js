@@ -15,13 +15,14 @@ const PROTOCOL_VERSION = "2024-11-05";
 
 const chapters = ["behavior", "contract", "doctrine", "doors", "exfil", "backdoor", "secrets", "evidence", "status"];
 const domains = [
+  "api/rest-graphql",
   "web/map", "web/express", "web/django-flask", "web/spring",
   "auth/jwt", "auth/oauth-sso", "vulns/sqli", "vulns/ssrf", "vulns/idor",
   "infra/cloud-metadata", "network/surface", "system/privesc", "cloud/infra"
 ];
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const securityRoot = path.resolve(__dirname, "../../../src/security");
+const securityRoot = path.resolve(__dirname, "../resources/security");
 
 async function loadPlaybook(section) {
   const name = String(section || "full").toLowerCase().trim().replace(/^\.?\/+/, "");

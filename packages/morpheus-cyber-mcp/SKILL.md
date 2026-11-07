@@ -29,7 +29,7 @@ Execute iteratively: **Establish → Map → Rank → Validate → Chain → Con
 - **Phase 1 (Passive Recon)**: CT logs, DNS records, public OSINT (zero network packets to target).
 - **Phase 2 (Active Surface)**: TCP/UDP sweeps, HTTP headers, cookies, API discovery, route cataloging.
 - **Phase 3 (Access Analysis)**: Authentication endpoints, session lifecycle, token tampering.
-- **Phase 4 (Vulnerability Research)**: Advisory preconditions verification (`query_cve`), falsifiable hypotheses.
+- **Phase 4 (Vulnerability Research)**: Verify advisory preconditions against primary sources and record falsifiable hypotheses. The MCP bridge does not provide a CVE lookup tool.
 - **Phase 5 (Chaining & Proof)**: Execute discriminating probes paired with negative controls.
 - **Phase 6 (Reporting & Exit)**: Dump unredacted loot to `loot/credentials/`, compile findings into `REPORT.md`.
 
