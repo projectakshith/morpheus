@@ -600,10 +600,10 @@ export function buildThreadFeedLines({
       const activeThinkingStep = thread.steps.find((s) => s.type === "thinking" && s.isRunning);
       const rawSec = ((Date.now() - (thread.startTime || Date.now())) / 1000).toFixed(1);
 
-      // A response can contain completed narration while the agent is waiting on or
-      // running a tool. Once text reveal settles, keep showing activity until the
-      // thread itself finishes. An active thought already has its own scanner.
-      if (!thread.isStreaming && !activeThinkingStep) {
+      // Keep a persistent activity cue even while response text is streaming;
+      // the reveal trail is transient and can settle during a long-running turn.
+      // An active thought already has its own scanner.
+      if (!activeThinkingStep) {
         let activeLabel = "";
         if (activeToolStep) {
           activeLabel = getCoolActionLabel(activeToolStep);
