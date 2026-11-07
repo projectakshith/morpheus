@@ -7,6 +7,7 @@ import { checkTarget, loadEngagement, type Engagement } from "../core/engagement
 import { formatError } from "../utils/errors";
 import { writeEvidenceFile } from "./security";
 import { waitForEngagementRequest } from "../core/engagementRateLimit";
+import { redactSensitiveData, redactSensitiveText } from "../utils/redaction";
 
 export type HttpResponseKind = "json" | "html" | "text" | "binary" | "empty";
 
@@ -222,7 +223,7 @@ function parseScopedUrl(value: unknown): URL {
 }
 
 function sanitizeScopedText(value: string): string {
-  return value
+  return redactSensitiveText(value)
     .replace(/\r\n?/g, "\n")
     .replace(/\u001b\][^\u0007]*(?:\u0007|\u001b\\)/g, "[ansi]")
     .replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, "[ansi]")
@@ -328,7 +329,7 @@ async function finalizeScopedResponse(input: {
       body: input.bodyText,
       captureTruncated: input.truncated,
       elapsedMs: Math.max(0, Date.now() - input.startedAt),
-      redactionPolicy: "sensitive headers and query values redacted; display body sanitized; raw bytes not retained",
+      redactionPolicy: "sensitive headers, structured secret fields, query credentials, and recognizable token assignments redacted; best-effort display body only; raw bytes not retained",
     }, input.evidenceRoot, input.evidenceDbPath);
   } catch (error) {
     evidenceError = formatError(error);
@@ -459,7 +460,7 @@ export async function executeScopedHttpRequest(
       : { text: await finalResponse.text(), truncated: false };
     let bodyText = body.text;
     try {
-      bodyText = JSON.stringify(JSON.parse(body.text), null, 2);
+      bodyText = JSON.stringify(redactSensitiveData(JSON.parse(body.text)), null, 2);
     } catch {
       bodyText = sanitizeScopedText(bodyText);
     }

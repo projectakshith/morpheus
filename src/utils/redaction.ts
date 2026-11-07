@@ -4,7 +4,7 @@ export function redactSensitiveText(value: string): string {
   return value
     .replace(/(Bearer\s+)[^\s"',}]+/gi, "$1[REDACTED]")
     .replace(/([?&](?:api[_-]?key|access[_-]?token|refresh[_-]?token|key|token|secret|password)=)[^&\s]+/gi, "$1[REDACTED]")
-    .replace(/((?:"?)(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret|client[_-]?secret)(?:"?)\s*[:=]\s*["']?)[^"',\s}]+/gi, "$1[REDACTED]")
+    .replace(/((?:"?)(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|secret|client[_-]?secret)(?:"?)\s*[:=]\s*["']?)[^"',\s}]+/gi, "$1[REDACTED]")
     .replace(/\b(?:sk-(?:ant-)?|AIza)[A-Za-z0-9_-]{12,}\b/g, "[REDACTED]");
 }
 

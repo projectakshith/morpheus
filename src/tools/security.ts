@@ -9,6 +9,7 @@ import type { ToolDefinition, ToolInvocationContext } from "../core/types";
 import { formatError } from "../utils/errors";
 import { waitForEngagementRequest } from "../core/engagementRateLimit";
 import packageMetadata from "../../package.json" with { type: "json" };
+import { redactSensitiveData, redactSensitiveText } from "../utils/redaction";
 
 export type ReconMode = "headers" | "paths" | "subdomains";
 
@@ -340,8 +341,8 @@ export async function runRecon(
       target: base,
       engagement: engagement.id,
       status: snapshot.status,
-      headers: snapshot.headers,
-      bodyExcerpt: snapshot.body.slice(0, 4000),
+      headers: redactSensitiveData(snapshot.headers),
+      bodyExcerpt: redactSensitiveText(snapshot.body.slice(0, 4000)),
     }, startedAt, invocation);
     return [
       `headers · ${base} · ${snapshot.status} · ${snapshot.body.length}b`,

@@ -203,8 +203,8 @@ test("scoped HTTP redacts sensitive request headers in evidence", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "morpheus-scoped-http-redact-"));
   const engagement = createEngagement({ target: "127.0.0.1", authorizedBy: "TEST-5", allowPrivateTargets: true });
   const server = http.createServer((_req, res) => {
-    res.writeHead(200, { "Content-Type": "text/plain" });
-    res.end("ok");
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ api_key: "bodysecret", note: "token=bodytoken" }));
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
@@ -218,8 +218,12 @@ test("scoped HTTP redacts sensitive request headers in evidence", async () => {
     const evidencePath = String(result.metadata?.evidence ?? "");
     assert.ok(evidencePath);
     const evidence = await fs.readFile(evidencePath, "utf8");
+    const evidenceRecord = JSON.parse(evidence);
+    const safeBody = JSON.parse(evidenceRecord.body);
     assert.match(evidence, /"Authorization": "\[redacted\]"/);
+    assert.deepEqual(safeBody, { api_key: "[REDACTED]", note: "token=[REDACTED]" });
     assert.doesNotMatch(evidence, /supersecret/);
+    assert.doesNotMatch(evidence, /bodysecret|bodytoken/);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await fs.rm(root, { recursive: true, force: true });
