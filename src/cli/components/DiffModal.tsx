@@ -1,11 +1,13 @@
 import React, { useState, useMemo, useEffect } from "react";
 import { Box, Text, useInput } from "ink";
 import path from "node:path";
+import { readFileSync } from "node:fs";
 import { execSync } from "node:child_process";
 import { theme } from "../theme";
 import { HintLine } from "./ui/kit";
 import { highlightCode, getLangFromPath } from "../highlight";
-import { visibleLength } from "../utils/text";
+import { visibleLength, wrapLine } from "../utils/text";
+import { MarkdownFormatter } from "../format";
 import type { FileEditRecord } from "../types";
 
 export interface DiffModalProps {
@@ -232,6 +234,7 @@ export function DiffModal({
   const [activeFileIndex, setActiveFileIndex] = useState(initialIndex);
   const [scrollOffset, setScrollOffset] = useState(0);
   const [fileScrollOffset, setFileScrollOffset] = useState(0);
+  const [markdownView, setMarkdownView] = useState<"preview" | "diff">("preview");
 
   const activeFile = consolidatedFiles[activeFileIndex];
   const diffLines = activeFile ? activeFile.diffLines : [];
@@ -249,7 +252,24 @@ export function DiffModal({
 
   // Code view height is full body height (maximum code area)
   const codeViewHeight = bodyHeight;
-  const maxScroll = Math.max(0, parsedLines.length - codeViewHeight);
+  const lang = activeFile ? getLangFromPath(activeFile.filePath) : "";
+  const isMarkdownPreview = lang === "markdown" && markdownView === "preview";
+  const markdownLines = useMemo(() => {
+    if (!activeFile || !isMarkdownPreview) return [];
+    try {
+      const formatter = new MarkdownFormatter(Math.max(10, leftWidth - 2));
+      const output = readFileSync(activeFile.filePath, "utf8").split(/\r?\n/)
+        .flatMap((raw) => formatter.processLine(raw));
+      output.push(...formatter.flush());
+      return output.flatMap((line) => formatter.isTableRow(line)
+        ? [line]
+        : wrapLine(line, Math.max(10, leftWidth - 2)));
+    } catch {
+      return ["Unable to load Markdown preview for this file."];
+    }
+  }, [activeFile, isMarkdownPreview, leftWidth]);
+  const activePaneLineCount = isMarkdownPreview ? markdownLines.length : parsedLines.length;
+  const maxScroll = Math.max(0, activePaneLineCount - codeViewHeight);
 
   // Files list height: bodyHeight - 2 (header + separator)
   const filesListHeight = Math.max(2, bodyHeight - 2);
@@ -384,11 +404,17 @@ export function DiffModal({
       onClose();
       return;
     }
+
+    if ((input === "m" || input === "v") && lang === "markdown") {
+      setMarkdownView((view) => view === "preview" ? "diff" : "preview");
+      setScrollOffset(0);
+      return;
+    }
   });
 
-  const visibleDiffLines = parsedLines.slice(scrollOffset, scrollOffset + codeViewHeight);
+  const visiblePaneLines = (isMarkdownPreview ? markdownLines : parsedLines)
+    .slice(scrollOffset, scrollOffset + codeViewHeight);
   const visibleFiles = consolidatedFiles.slice(fileScrollOffset, fileScrollOffset + filesListHeight);
-  const lang = activeFile ? getLangFromPath(activeFile.filePath) : "";
   const allPaths = useMemo(() => consolidatedFiles.map((f) => f.relPath), [consolidatedFiles]);
 
   const numWidth = Math.max(3, String(maxLineNum).length);
@@ -421,6 +447,7 @@ export function DiffModal({
             {activeFile?.relPath || "No modified files"}
           </Text>
           {lang ? <Text color={theme.muted}>{` · ${lang.toLowerCase()}`}</Text> : null}
+          {lang === "markdown" ? <Text color={theme.accentBright}>{isMarkdownPreview ? " · preview" : " · diff"}</Text> : null}
           {activeFile ? (
             <Text>
               {"  "}
@@ -430,7 +457,7 @@ export function DiffModal({
           ) : null}
         </Text>
         <Text color={theme.muted} wrap="truncate-end">
-          lines {scrollOffset + 1}–{Math.min(parsedLines.length, scrollOffset + codeViewHeight)} of {parsedLines.length}
+          lines {Math.min(activePaneLineCount, scrollOffset + 1)}–{Math.min(activePaneLineCount, scrollOffset + codeViewHeight)} of {activePaneLineCount}
           {maxScroll > 0 ? ` (${Math.round((scrollOffset / maxScroll) * 100)}%)` : ""}
           {"   "}<Text color={theme.secondary}>esc</Text> close
         </Text>
@@ -452,7 +479,14 @@ export function DiffModal({
               </Text>
             </Box>
           ) : (
-            visibleDiffLines.map((pLine, idx) => {
+            visiblePaneLines.map((pLine, idx) => {
+              if (typeof pLine === "string") {
+                return (
+                  <Box key={`preview_${scrollOffset + idx}`} width={leftWidth} height={1} overflow="hidden">
+                    <Text wrap="truncate-end">{pLine}</Text>
+                  </Box>
+                );
+              }
               const sanitizedCode = pLine.codeText.replace(/\t/g, "  ");
 
               if (pLine.type === "hunk") {
@@ -462,7 +496,7 @@ export function DiffModal({
                   ? `${" ".repeat(numWidth)}   ${" ".repeat(numWidth)}   ⋯   `
                   : `${" ".repeat(numWidth)}   ⋯   `;
                 return (
-                  <Box key={`diff_l_${scrollOffset + idx}`} height={1} overflow="hidden">
+                  <Box key={`diff_l_${scrollOffset + idx}`} width={leftWidth} height={1} overflow="hidden" backgroundColor={theme.bgColumn}>
                     <Text backgroundColor={theme.bgColumn} wrap="truncate-end">
                       <Text color={theme.muted}>{gutter}</Text>
                       <Text color={theme.muted} italic>
@@ -477,7 +511,7 @@ export function DiffModal({
               if (pLine.type === "change") {
                 const label = `── ${pLine.codeText} `;
                 return (
-                  <Box key={`diff_l_${scrollOffset + idx}`} height={1} overflow="hidden">
+                  <Box key={`diff_l_${scrollOffset + idx}`} width={leftWidth} height={1} overflow="hidden">
                     <Text wrap="truncate-end">
                       <Text color={theme.accentBright} bold>
                         {label}
@@ -491,7 +525,7 @@ export function DiffModal({
               if (pLine.type === "header") {
                 const padHdr = Math.max(0, leftWidth - visibleLength(pLine.raw));
                 return (
-                  <Box key={`diff_l_${scrollOffset + idx}`} height={1} overflow="hidden">
+                  <Box key={`diff_l_${scrollOffset + idx}`} width={leftWidth} height={1} overflow="hidden">
                     <Text color={theme.warning} wrap="truncate-end">
                       {pLine.raw}
                       {" ".repeat(padHdr)}
@@ -506,8 +540,8 @@ export function DiffModal({
                 const highlighted = highlightCode(sanitizedCode, lang);
                 const padCode = Math.max(0, availableCodeWidth - visibleLength(sanitizedCode));
                 return (
-                  <Box key={`diff_l_${scrollOffset + idx}`} height={1} overflow="hidden">
-                    <Text backgroundColor={theme.bgDiffAdd} wrap="truncate-end">
+                  <Box key={`diff_l_${scrollOffset + idx}`} width={leftWidth} height={1} overflow="hidden" backgroundColor={theme.bgDiffAdd}>
+                    <Text wrap="truncate-end">
                       {isDualColumn ? (
                         <>
                           <Text color={theme.muted}>{oldStr}</Text>
@@ -538,8 +572,8 @@ export function DiffModal({
                 const highlighted = highlightCode(sanitizedCode, lang);
                 const padCode = Math.max(0, availableCodeWidth - visibleLength(sanitizedCode));
                 return (
-                  <Box key={`diff_l_${scrollOffset + idx}`} height={1} overflow="hidden">
-                    <Text backgroundColor={theme.bgDiffRemove} wrap="truncate-end">
+                  <Box key={`diff_l_${scrollOffset + idx}`} width={leftWidth} height={1} overflow="hidden" backgroundColor={theme.bgDiffRemove}>
+                    <Text wrap="truncate-end">
                       {isDualColumn ? (
                         <>
                           <Text color={theme.diffRemove} bold>{oldStr}</Text>
@@ -570,7 +604,7 @@ export function DiffModal({
               const highlighted = highlightCode(sanitizedCode, lang);
               const padCode = Math.max(0, availableCodeWidth - visibleLength(sanitizedCode));
               return (
-                <Box key={`diff_l_${scrollOffset + idx}`} height={1} overflow="hidden">
+                <Box key={`diff_l_${scrollOffset + idx}`} width={leftWidth} height={1} overflow="hidden">
                   <Text wrap="truncate-end">
                     {isDualColumn ? (
                       <>
@@ -596,8 +630,8 @@ export function DiffModal({
               );
             })
           )}
-          {Array.from({ length: Math.max(0, codeViewHeight - visibleDiffLines.length) }).map((_, idx) => (
-            <Box key={`pad_code_${idx}`} height={1}>
+          {Array.from({ length: Math.max(0, codeViewHeight - visiblePaneLines.length) }).map((_, idx) => (
+            <Box key={`pad_code_${idx}`} width={leftWidth} height={1}>
               <Text color={theme.muted}> </Text>
             </Box>
           ))}
@@ -659,8 +693,8 @@ export function DiffModal({
 
                 if (isSelected) {
                   return (
-                    <Box key={file.filePath} height={1} overflow="hidden">
-                      <Text backgroundColor={theme.bgColumn} wrap="truncate-end">
+                    <Box key={file.filePath} width={rightWidth} height={1} overflow="hidden" backgroundColor={theme.bgColumn}>
+                      <Text wrap="truncate-end">
                         <Text color={theme.accentBright} bold>
                           {prefix}
                         </Text>
@@ -683,7 +717,7 @@ export function DiffModal({
                 }
 
                 return (
-                  <Box key={file.filePath} height={1} overflow="hidden">
+                  <Box key={file.filePath} width={rightWidth} height={1} overflow="hidden">
                     <Text wrap="truncate-end">
                       <Text color={theme.muted}>
                         {prefix}{numStr}
@@ -719,6 +753,7 @@ export function DiffModal({
             { keys: "←→", label: "file" },
             { keys: "1-9", label: "jump" },
             { keys: "tab", label: "pane" },
+            ...(lang === "markdown" ? [{ keys: "m", label: isMarkdownPreview ? "diff" : "preview" }] : []),
             { keys: "esc", label: "close" },
           ]}
         />
