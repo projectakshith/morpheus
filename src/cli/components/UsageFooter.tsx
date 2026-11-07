@@ -42,7 +42,6 @@ export function quotaSummary(provider: string, details?: Record<string, unknown>
   const parts: string[] = [];
   if (fiveHour !== null) parts.push(`5h ${fiveHour} left`);
   if (weekly !== null) parts.push(`weekly ${weekly} left`);
-  else if (provider === "antigravity" && fiveHour !== null) parts.push("weekly n/a");
   if (provider === "openrouter" && details) {
     const used = details.usage;
     const limit = details.limit;
@@ -55,11 +54,21 @@ export function quotaSummary(provider: string, details?: Record<string, unknown>
     if (provider === "antigravity") return "quota: not exposed by Neo";
     return "quota: unavailable";
   }
-  const fiveHourReset = resetTime(details?.fiveHourResetsAt);
-  const weeklyReset = resetTime(details?.weeklyResetsAt, true);
-  if (fiveHour !== null && fiveHourReset) parts.push(`5h resets ${fiveHourReset}`);
-  if (weekly !== null && weeklyReset) parts.push(`weekly resets ${weeklyReset}`);
   return parts.join(" · ");
+}
+
+export function quotaResetSummary(provider: string, details?: Record<string, unknown>): string | null {
+  const parts: string[] = [];
+  if (remainingPercent(details?.fiveHourUsedPercent) !== null) {
+    const reset = resetTime(details?.fiveHourResetsAt);
+    if (reset) parts.push(`5h resets ${reset}`);
+  }
+  if (remainingPercent(details?.weeklyUsedPercent) !== null) {
+    const reset = resetTime(details?.weeklyResetsAt, true);
+    if (reset) parts.push(`weekly resets ${reset}`);
+  }
+  if (provider === "openrouter" && !parts.length) return null;
+  return parts.length ? parts.join(" · ") : null;
 }
 
 export function UsageFooter({ usage, model, baseURL, isLocal, width, height }: {
@@ -72,8 +81,25 @@ export function UsageFooter({ usage, model, baseURL, isLocal, width, height }: {
 }) {
   const category = isLocal ? "local" : providerOf(model, AVAILABLE_MODELS);
   const provider = category === "cloud" ? "openrouter" : category;
-  const [quota, setQuota] = useState<{ key: string; text: string } | null>(null);
+  const [quota, setQuota] = useState<{ key: string; text: string; details?: Record<string, unknown> } | null>(null);
+  const [showResetInfo, setShowResetInfo] = useState(false);
   const key = `${baseURL}:${provider}`;
+  useEffect(() => {
+    if (provider === "local") return;
+    let resetTimer: ReturnType<typeof setTimeout>;
+    let remainingTimer: ReturnType<typeof setTimeout>;
+    const schedule = () => {
+      resetTimer = setTimeout(() => {
+        setShowResetInfo(true);
+        remainingTimer = setTimeout(() => {
+          setShowResetInfo(false);
+          schedule();
+        }, 2000);
+      }, 5000);
+    };
+    schedule();
+    return () => { clearTimeout(resetTimer); clearTimeout(remainingTimer); };
+  }, [provider, key]);
   useEffect(() => {
     if (provider === "local") return;
     let disposed = false;
@@ -85,12 +111,14 @@ export function UsageFooter({ usage, model, baseURL, isLocal, width, height }: {
       request = new AbortController();
       const timeout = setTimeout(() => request?.abort(), 4000);
       let text = "quota: status service unavailable";
+      let details: Record<string, unknown> | undefined;
       try {
         const endpoint = `${(baseURL ?? "http://127.0.0.1:8787/v1").replace(/\/$/, "").replace(/\/v1$/, "")}/v1/auth/status`;
         const response = await fetch(endpoint, { signal: request.signal });
         if (response.ok) {
           const data = await response.json() as { providers?: Array<{ provider: string; authenticated: boolean; details?: Record<string, unknown> }> };
           const entry = data.providers?.find((entry) => entry.provider === provider);
+          details = entry?.details;
           text = entry?.authenticated
             ? quotaSummary(provider, entry.details)
             : entry ? "quota: provider sign in required" : "quota: provider not configured";
@@ -99,7 +127,7 @@ export function UsageFooter({ usage, model, baseURL, isLocal, width, height }: {
         clearTimeout(timeout);
       }
       if (!disposed) {
-        setQuota({ key, text });
+        setQuota({ key, text, details });
         const quotaNotReady = (provider === "antigravity" && text === "quota: not exposed by Neo") ||
           (provider === "claude" && text === "quota: waiting for Claude usage data");
         if (quotaNotReady && initialQuotaRetries < 6) {
@@ -119,7 +147,11 @@ export function UsageFooter({ usage, model, baseURL, isLocal, width, height }: {
   const sent = canShowTotals ? `${estimatePrefix}${formatTokens(usage!.promptTokens)}` : "—";
   const received = canShowTotals ? `${estimatePrefix}${formatTokens(usage!.completionTokens)}` : "—";
   const contextText = contextUsageText(model, usage);
-  const quotaText = provider === "local" ? "quota: local" : quota?.key === key ? quota.text : "quota: checking…";
+  const quotaText = provider === "local" ? "quota: local" : quota?.key === key
+    ? showResetInfo
+      ? quotaResetSummary(provider, quota.details) ?? quota.text
+      : quota.text
+    : "quota: checking…";
   return <UsageFooterContent sent={sent} received={received} context={contextText} quota={quotaText} width={width} height={height} />;
 }
 

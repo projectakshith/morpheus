@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import React from "react";
 import { renderToString } from "ink";
-import { UsageFooter, UsageFooterContent, remainingPercent, quotaSummary, contextUsageText } from "../src/cli/components/UsageFooter";
+import { UsageFooter, UsageFooterContent, remainingPercent, quotaSummary, quotaResetSummary, contextUsageText } from "../src/cli/components/UsageFooter";
 
 test("quota percentages preserve zero and reject absent or invalid accounting", () => {
   assert.equal(remainingPercent(0), "100%");
@@ -15,17 +15,17 @@ test("quota percentages preserve zero and reject absent or invalid accounting", 
   assert.equal(quotaSummary("claude"), "quota: waiting for Claude usage data");
   assert.equal(quotaSummary("antigravity"), "quota: not exposed by Neo");
   assert.match(quotaSummary("antigravity", { fiveHourUsedPercent: "1%", weeklyUsedPercent: "0%" }), /5h 99% left · weekly 100% left/);
-  assert.equal(quotaSummary("antigravity", { fiveHourUsedPercent: "1%" }), "5h 99% left · weekly n/a");
   assert.equal(quotaSummary("claude", { fiveHourUsedPercent: "0%", weeklyUsedPercent: "5%" }), "5h 100% left · weekly 95% left");
   assert.equal(quotaSummary("codex", { fiveHourUsedPercent: 0, weeklyUsedPercent: "80" }), "5h 100% left · weekly 20% left");
-  const resets = quotaSummary("codex", {
+  const resetDetails = {
     fiveHourUsedPercent: 1,
     fiveHourResetsAt: "2026-11-07T17:28:00Z",
     weeklyUsedPercent: 0,
     weeklyResetsAt: "2026-11-14T12:30:00Z",
-  });
-  assert.match(resets, /^5h 99% left · weekly 100% left · 5h resets /);
-  assert.match(resets, / · weekly resets /);
+  };
+  assert.equal(quotaSummary("codex", resetDetails), "5h 99% left · weekly 100% left");
+  assert.match(quotaResetSummary("codex", resetDetails) ?? "", /^5h resets /);
+  assert.match(quotaResetSummary("codex", resetDetails) ?? "", / · weekly resets /);
   assert.equal(quotaSummary("openrouter", { limit: null, usage: 0 }), "quota: unavailable");
   assert.equal(quotaSummary("openrouter", { limit: 10, usage: 3 }), "credit $7.00 left");
 });
