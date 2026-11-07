@@ -70,7 +70,7 @@ test("Tools: write_file and read_file", async (t) => {
   await fs.rm(tmpDir, { recursive: true, force: true });
 });
 
-test("Tools: edit_file with exact match and fuzzy fallback", async (t) => {
+test("Tools: edit_file uses exact literal matching", async (t) => {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "morpheus-edit-"));
   const targetFile = path.join(tmpDir, "code.ts");
 
@@ -92,16 +92,24 @@ test("Tools: edit_file with exact match and fuzzy fallback", async (t) => {
     assert.match(updated, /const greeting = 'hello world';/);
   });
 
-  await t.test("fuzzy anchor fallback with whitespace drift", async () => {
+  await t.test("rejects a similar but absent anchor without changing the file", async () => {
+    const before = await fs.readFile(targetFile, "utf-8");
+    await assert.rejects(editFile({
+      filePath: targetFile,
+      oldString: "  return greetng;",
+      newString: "  return greeting.toUpperCase();",
+    }), /oldString not found/);
+    assert.equal(await fs.readFile(targetFile, "utf-8"), before);
+  });
+
+  await t.test("replacement tokens are inserted literally", async () => {
     const res = await editFile({
       filePath: targetFile,
-      oldString: "  return greeting;",
-      newString: "  return greeting.toUpperCase();",
+      oldString: "const greeting = 'hello world';",
+      newString: "const greeting = '$& $$ $` $\u0027';",
     });
     assert.match(res.output, /Successfully applied edits/);
-
-    const updated = await fs.readFile(targetFile, "utf-8");
-    assert.match(updated, /return greeting.toUpperCase\(\);/);
+    assert.match(await fs.readFile(targetFile, "utf-8"), /const greeting = '\$& \$\$ \$` \$\u0027';/);
   });
 
   await t.test("atomic hash verification rejects stale target", async () => {

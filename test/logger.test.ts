@@ -39,7 +39,9 @@ test("SessionLogger records complete session history", async () => {
   await logger.init("test task", "/test/cwd", "test-model");
   await logger.logStep(1);
   await logger.logToolCall(1, "read_file", { filePath: "src/index.ts" });
+  await logger.logToolCall(1, "http_request", { headers: { Authorization: "Bearer SYNTHETIC_AUDIT_SECRET" } });
   await logger.logToolResult(1, "read_file", "console.log('hello');", false);
+  await logger.logToolResult(1, "http_request", "password=SYNTHETIC_AUDIT_SECRET", false);
   await logger.logAssistantResponse("task finished");
   await logger.logFinish({ promptTokens: 100, completionTokens: 50, totalTokens: 150 });
 
@@ -53,6 +55,7 @@ test("SessionLogger records complete session history", async () => {
   assert.match(sessionContent, /Task: test task/);
   assert.match(sessionContent, /\[TOOL CALL\] read_file/);
   assert.match(sessionContent, /\[TOOL RESULT\] read_file \(SUCCESS\)/);
+  assert.equal(sessionContent.includes("SYNTHETIC_AUDIT_SECRET"), false);
   assert.match(sessionContent, /Token Usage: 100 in \| 50 out \| 150 total/);
   assert.equal(sessionContent, latestContent);
 });
