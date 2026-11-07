@@ -24,6 +24,7 @@ const engagement = createEngagement({ target: "example.edu", authorizedBy: "ENG-
 
 async function withDeps(run: (deps: ReconDeps, root: string) => Promise<void>) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "morpheus-recon-"));
+  let clock = NOW.getTime();
   const deps: ReconDeps = {
     fetchUrl: async (url) => ({
       status: url.endsWith("/admin") ? 200 : 404,
@@ -33,7 +34,8 @@ async function withDeps(run: (deps: ReconDeps, root: string) => Promise<void>) {
     fetchCertificates: async () => ["example.edu", "api.example.edu", "dev.example.edu"],
     resolveHost: async (host) => (host === "dev.example.edu" ? [] : ["8.8.8.8"]),
     evidenceRoot: root,
-    now: () => NOW.getTime(),
+    now: () => clock,
+    sleep: async (ms) => { clock += ms; },
   };
   try {
     await run(deps, root);
@@ -47,6 +49,22 @@ test("paths are normalized, deduplicated, and capped", () => {
   assert.equal(paths[0], "/admin");
   assert.equal(paths.filter((item) => item === "/admin").length, 1);
   assert.ok(paths.length <= 200);
+});
+
+test("paths mode paces dispatches to the engagement request rate", async () => {
+  await withDeps(async (deps) => {
+    const times: number[] = [];
+    const engagementAtTwoRps = createEngagement({
+      target: "example.edu", authorizedBy: "ENG-1", maxRequestsPerSecond: 2,
+    }, NOW);
+    const fetchUrl = deps.fetchUrl;
+    deps.fetchUrl = async (url, signal) => {
+      times.push(deps.now());
+      return fetchUrl(url, signal);
+    };
+    await runRecon({ mode: "paths", target: "example.edu", paths: ["/one", "/two", "/three"] }, engagementAtTwoRps, deps);
+    assert.deepEqual(times.slice(0, 3), [NOW.getTime(), NOW.getTime() + 500, NOW.getTime() + 1000]);
+  });
 });
 
 test("status classification keeps guardless and blocked routes", () => {

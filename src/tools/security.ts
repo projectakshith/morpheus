@@ -21,11 +21,13 @@ export interface HttpSnapshot {
 }
 
 export interface ReconDeps {
-  fetchUrl: (url: string) => Promise<HttpSnapshot>;
+  fetchUrl: (url: string, signal?: AbortSignal) => Promise<HttpSnapshot>;
   fetchCertificates: (host: string) => Promise<string[]>;
   resolveHost: (host: string) => Promise<string[]>;
   evidenceRoot: string;
   now: () => number;
+  sleep?: (ms: number) => Promise<void>;
+  signal?: AbortSignal;
 }
 
 export const DEFAULT_PATHS = [
@@ -198,13 +200,13 @@ export async function writeEvidenceFile(
   return filePath;
 }
 
-function defaultDeps(now: number): ReconDeps {
+function defaultDeps(): ReconDeps {
   return {
-    fetchUrl: async (url) => {
+    fetchUrl: async (url, signal) => {
       const response = await fetch(url, {
         method: "GET",
         redirect: "manual",
-        signal: AbortSignal.timeout(10_000),
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(10_000)]) : AbortSignal.timeout(10_000),
         headers: { Accept: "text/html,application/json,*/*", "User-Agent": "Morpheus-Security-Audit/1.0" },
       });
       const headers: Record<string, string> = {};
@@ -231,7 +233,8 @@ function defaultDeps(now: number): ReconDeps {
       }
     },
     evidenceRoot: defaultEvidenceRoot(),
-    now: () => now,
+    now: () => Date.now(),
+    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   };
 }
 
@@ -242,7 +245,7 @@ async function writeEvidence(deps: ReconDeps, host: string, payload: unknown): P
 export async function runRecon(
   params: ReconParams,
   engagement: Engagement,
-  deps: ReconDeps = defaultDeps(Date.now())
+  deps: ReconDeps = defaultDeps()
 ): Promise<string> {
   const base = baseUrl(params.target);
   const host = hostOf(params.target);
@@ -253,7 +256,7 @@ export async function runRecon(
   }
 
   if (params.mode === "headers") {
-    const snapshot = await deps.fetchUrl(base);
+    const snapshot = await deps.fetchUrl(base, deps.signal);
     const summary = summarizeHeaders(snapshot.headers);
     const title = snapshot.body.match(/<title>([^<]{1,120})<\/title>/i)?.[1]?.trim() ?? "";
     const evidence = await writeEvidence(deps, host, {
@@ -276,15 +279,23 @@ export async function runRecon(
 
   if (params.mode === "paths") {
     const paths = buildPathList(params.paths);
-    const results = await mapLimited(paths, Math.max(1, Math.min(4, engagement.maxRequestsPerSecond)), async (route) => {
+    const results = [] as Array<{ route: string; status: number; bytes: number; location: string }>;
+    const interval = 1000 / engagement.maxRequestsPerSecond;
+    let nextDispatch = deps.now();
+    for (const route of paths) {
+      if (deps.signal?.aborted) throw new Error("Recon cancelled before the next request.");
+      const wait = Math.max(0, nextDispatch - deps.now());
+      if (wait > 0) await (deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))))(wait);
+      if (deps.signal?.aborted) throw new Error("Recon cancelled before the next request.");
+      nextDispatch = Math.max(nextDispatch + interval, deps.now() + interval);
       const url = `${base}${route}`;
       try {
-        const snapshot = await deps.fetchUrl(url);
-        return { route, status: snapshot.status, bytes: snapshot.body.length, location: snapshot.headers.location ?? "" };
+        const snapshot = await deps.fetchUrl(url, deps.signal);
+        results.push({ route, status: snapshot.status, bytes: snapshot.body.length, location: snapshot.headers.location ?? "" });
       } catch (error) {
-        return { route, status: 0, bytes: 0, location: formatError(error) };
+        results.push({ route, status: 0, bytes: 0, location: formatError(error) });
       }
-    });
+    }
     const interesting = results.filter((result) => isInterestingStatus(result.status));
     const evidence = await writeEvidence(deps, host, {
       mode: params.mode,
@@ -344,7 +355,7 @@ export function createSecurityReconTool(): ToolDefinition {
       },
       required: ["mode", "target"],
     },
-    execute: async (args, cwd) => {
+    execute: async (args, cwd, signal) => {
       const engagement = await loadEngagement(cwd ?? process.cwd());
       if (!engagement) {
         return "Error: no engagement scope found. Create .morpheus/engagement.json with /attack before probing.";
@@ -360,7 +371,8 @@ export function createSecurityReconTool(): ToolDefinition {
             target: String(args.target ?? ""),
             paths: Array.isArray(args.paths) ? args.paths.map(String) : [],
           },
-          engagement
+          engagement,
+          { ...defaultDeps(), signal }
         );
       } catch (error) {
         return `Error: ${formatError(error)}`;
