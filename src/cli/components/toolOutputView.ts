@@ -54,6 +54,9 @@ export function toolOutputRows(step: ThreadStep, width: number): OutputRow[] {
       wrapCells(line || " ", width).map((text) => ({ kind: step.isError ? "error" as const : "code" as const, text }))));
   } else if (isStructured) {
     rows.push(...records(cleanOutput, width, Boolean(step.isError)));
+  } else if (step.isError) {
+    rows.push(...cleanOutput.split("\n").flatMap((line) =>
+      wrapCells(line || " ", width).map((text) => ({ kind: "error" as const, text }))));
   } else {
     const formatter = new MarkdownFormatter(Math.max(10, width));
     const formatted = cleanOutput.split("\n").flatMap((line) => formatter.processLine(line));

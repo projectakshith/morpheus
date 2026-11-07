@@ -40,7 +40,11 @@ describe("generateRepoMap size budget", () => {
     const withoutArgs = (line: string) => line.replace(/(\w)\(([^()]*)\)/g, "$1()");
     tightLines.forEach((line, i) => {
       const shortened = line.endsWith("…") ? line.slice(0, -1) : line;
-      assert.ok(full[i].startsWith(shortened) || withoutArgs(full[i]).startsWith(shortened), line);
+      const [prefix, preservedTail] = line.split("…", 2);
+      const compactFull = withoutArgs(full[i]);
+      const keepsEndpoints = line.includes("…") && compactFull.startsWith(prefix.trimEnd()) &&
+        compactFull.endsWith(preservedTail.trimStart());
+      assert.ok(full[i].startsWith(shortened) || withoutArgs(full[i]).startsWith(shortened) || keepsEndpoints, line);
     });
 
     const tiny = generateRepoMap(process.cwd(), { maxChars: 300 });

@@ -162,6 +162,11 @@ function shortenEntry(line: string, max: number): string {
   const head = line.slice(0, Math.max(0, max - 1));
   const lastComma = head.lastIndexOf(", ");
   const pathEnd = line.indexOf(": ") + 2;
+  const firstComma = line.indexOf(", ", pathEnd);
+  if (lastComma > firstComma && firstComma > pathEnd) {
+    const compact = `${line.slice(0, pathEnd)}${line.slice(pathEnd, firstComma)}, … ${line.slice(lastComma + 2)}`;
+    if (compact.length <= max) return compact;
+  }
   const cut = lastComma > pathEnd ? head.slice(0, lastComma) : head;
   return `${cut}…`;
 }
@@ -208,10 +213,13 @@ function pickCentralFiles(cwd: string, lines: string[], maxFiles: number): strin
   };
   const rank = (line: string) => {
     const p = filePath(line);
-    return (/\/index\.[a-z]+$/.test(p) ? 0 : 100) + p.split("/").length;
+    const criticalPriority = ["src/core/agent.ts", "src/core/compaction.ts", "src/cli/format.ts"].includes(p) ? -300 : 0;
+    const subsystemPriority = p.startsWith("src/core/") ? -100 : p.startsWith("src/cli/") ? -75 : p.startsWith("src/tools/") ? -50 : 0;
+    return criticalPriority + subsystemPriority + (/\/index\.[a-z]+$/.test(p) ? 0 : 100) + p.split("/").length;
   };
-  const kept = new Set([...lines].sort((a, b) => rank(a) - rank(b) || size(b) - size(a)).slice(0, maxFiles));
-  return lines.filter((line) => kept.has(line));
+  const ranked = [...lines].sort((a, b) => rank(a) - rank(b) || size(b) - size(a));
+  const kept = new Set(ranked.slice(0, maxFiles));
+  return lines.filter((line) => kept.has(line)).sort((a, b) => rank(a) - rank(b) || lines.indexOf(a) - lines.indexOf(b));
 }
 
 export function generateRepoMap(
