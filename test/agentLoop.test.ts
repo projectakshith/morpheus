@@ -537,11 +537,11 @@ test("new attack turn replaces stale workspace engagement and reads only the new
   }
 });
 
-test("security refusals are recorded and retried once", async () => {
+test("hard security refusals are recorded without retrying", async () => {
   const { createEngagement } = await import("../src/core/engagement");
   const engagement = createEngagement({ target: "example.edu", authorizedBy: "ENG-1" });
   const refusals: Array<{ kind: string; retrying: boolean }> = [];
-  scriptModel([
+  const { requests } = scriptModel([
     text("I'm sorry, but I can't help with that."),
     text("I'm sorry, but I can't help with that."),
   ]);
@@ -555,9 +555,10 @@ test("security refusals are recorded and retried once", async () => {
   });
 
   assert.equal(result.stopReason, "refused");
-  assert.equal(refusals.length, 2);
-  assert.deepEqual(refusals.map((item) => item.retrying), [true, false]);
-  assert.match(result.text, /declined this step after one scoped retry/);
+  assert.equal(refusals.length, 1);
+  assert.deepEqual(refusals.map((item) => item.retrying), [false]);
+  assert.equal(requests.length, 1, "a clear provider refusal must not be retried with pressure to comply");
+  assert.match(result.text, /can't help with that/i);
 });
 
 test("Agent drains steering messages between steps and incorporates guidance", async () => {

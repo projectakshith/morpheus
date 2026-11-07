@@ -781,6 +781,14 @@ export async function runAgent(
       const refusalKind = securityMode
         ? classifyRefusal(assistantContent, finishReason)
         : "none";
+      if (refusalKind === "hard") {
+        noteRefusal(refusalKind, assistantContent, false);
+        stopReason = "refused";
+        completedCleanly = true;
+        fullResponse = `${accumulatedResponse}${assistantContent}`;
+        workingMessages.push({ role: "assistant", content: assistantContent || "[refused]" });
+        break;
+      }
       if (refusalKind !== "none" && shouldRecover(refusalKind) && refusalRecoveries < 1) {
         refusalRecoveries++;
         noteRefusal(refusalKind, assistantContent, true);
