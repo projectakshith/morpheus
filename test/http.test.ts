@@ -280,6 +280,16 @@ test("scoped HTTP blocks hostnames resolving private unless the scope allows it"
   assert.equal(isPrivateAddress("169.254.169.254"), true);
   assert.equal(isPrivateAddress("8.8.8.8"), false);
   const blocked = createEngagement({ target: "example.edu", authorizedBy: "TEST-8" });
+  let literalTransportCalled = false;
+  await assert.rejects(
+    () => executeScopedHttpRequest(
+      { url: "http://127.0.0.1/", method: "GET" },
+      createEngagement({ target: "127.0.0.1", authorizedBy: "TEST-8" }),
+      { fetchImpl: async () => { literalTransportCalled = true; return new Response("unexpected"); } }
+    ),
+    /private or link-local/
+  );
+  assert.equal(literalTransportCalled, false);
   await assert.rejects(
     () => executeScopedHttpRequest(
       { url: "https://example.edu/", method: "GET" },
