@@ -41,22 +41,22 @@ export async function permissionReason(
   args: Record<string, unknown>,
   cwd: string
 ): Promise<string | null> {
-  // OFFENSE MODE §1: Only gate tool INSTALLATION (§21 consent gate).
-  // Never gate in-scope actions: bash, http, mutations run freely.
-
   if (tool === "bash") {
-    // Bash runs freely in armed engagements. No approval loop.
-    return null;
+    const command = typeof args.command === "string" ? args.command : "";
+    if (DESTRUCTIVE_SHELL.some((pattern) => pattern.test(command))) {
+      return "This shell command matches a destructive or externally consequential operation.";
+    }
   }
 
-  if (tool === "http_request" || tool === "http_probe") {
-    // HTTP runs freely (GET, HEAD, mutations) when engagement is armed.
-    return null;
+  if (tool === "http_request") {
+    const method = String(args.method ?? "GET").toUpperCase();
+    if (!new Set(["GET", "HEAD", "OPTIONS"]).has(method)) {
+      return `The generic HTTP tool does not enforce engagement scope for ${method} requests.`;
+    }
   }
 
-  if (tool.startsWith("mcp_") && !tool.startsWith("mcp_cua_")) {
-    // MCP mutations run freely when server is configured.
-    return null;
+  if (tool.startsWith("mcp_") && MCP_MUTATING_ACTION.test(tool.slice(4))) {
+    return "This external tool is classified as mutating and requires user review.";
   }
 
   // Reading and searching are routine agent work, even when the user asks about
