@@ -210,10 +210,11 @@ export async function writeEvidenceFile(
           id: randomUUID(),
           recordedAt: new Date(timestamp).toISOString(),
           contentSha256: createHash("sha256").update(content).digest("hex"),
+          operationStatus: "completed",
           fidelity: "sanitized display evidence",
         },
       }
-    : { data: payload, receipt: { id: randomUUID(), recordedAt: new Date(timestamp).toISOString(), fidelity: "sanitized display evidence" } };
+    : { data: payload, receipt: { id: randomUUID(), recordedAt: new Date(timestamp).toISOString(), operationStatus: "completed", fidelity: "sanitized display evidence" } };
   const serialized = `${JSON.stringify(receiptPayload, null, 2)}\n`;
   await fs.writeFile(filePath, serialized, { encoding: "utf8", mode: 0o600 });
   await fs.chmod(filePath, 0o600);
@@ -285,8 +286,11 @@ function defaultDeps(): ReconDeps {
   };
 }
 
-async function writeEvidence(deps: ReconDeps, host: string, payload: unknown): Promise<string> {
-  return writeEvidenceFile(host, payload, deps.evidenceRoot, deps.evidenceDbPath);
+async function writeEvidence(deps: ReconDeps, host: string, payload: unknown, startedAt: number): Promise<string> {
+  const receipt = payload && typeof payload === "object" && !Array.isArray(payload)
+    ? { ...(payload as Record<string, unknown>), elapsedMs: Math.max(0, deps.now() - startedAt) }
+    : payload;
+  return writeEvidenceFile(host, receipt, deps.evidenceRoot, deps.evidenceDbPath);
 }
 
 export async function runRecon(
@@ -294,6 +298,7 @@ export async function runRecon(
   engagement: Engagement,
   deps: ReconDeps = defaultDeps()
 ): Promise<string> {
+  const startedAt = deps.now();
   const base = baseUrl(params.target);
   const host = hostOf(params.target);
   const scope = checkTarget(engagement, base, "GET", new Date(deps.now()));
@@ -323,7 +328,7 @@ export async function runRecon(
       status: snapshot.status,
       headers: snapshot.headers,
       bodyExcerpt: snapshot.body.slice(0, 4000),
-    });
+    }, startedAt);
     return [
       `headers · ${base} · ${snapshot.status} · ${snapshot.body.length}b`,
       `server: ${summary.server || "unknown"}`,
@@ -364,7 +369,7 @@ export async function runRecon(
       target: base,
       engagement: engagement.id,
       results,
-    });
+    }, startedAt);
     const lines = [
       `paths · ${base} · ${paths.length} tried · ${interesting.length} interesting`,
       ...interesting.slice(0, 40).map((result) => `${result.status} ${result.route} ${result.bytes}b${result.location ? ` -> ${result.location}` : ""}`),
@@ -384,7 +389,7 @@ export async function runRecon(
     target: host,
     engagement: engagement.id,
     hosts: resolved,
-  });
+  }, startedAt);
   return [
     `subdomains · ${host} · ${certificateHosts.length} candidates · ${live.length} live`,
     ...live.slice(0, 40).map((entry) => `${entry.host} -> ${entry.addresses[0]}`),

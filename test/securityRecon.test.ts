@@ -117,6 +117,10 @@ test("headers mode returns a summary and writes evidence", async () => {
     assert.match(result, /missing headers: content-security-policy/);
     const files = await fs.readdir(path.join(root, "example.edu", "evidence"));
     assert.equal(files.length, 1);
+    const artifact = JSON.parse(await fs.readFile(path.join(root, "example.edu", "evidence", files[0]), "utf8"));
+    assert.equal(artifact.receipt.operationStatus, "completed");
+    assert.equal(artifact.elapsedMs, 0);
+    assert.match(artifact.receipt.contentSha256, /^[a-f0-9]{64}$/);
   });
 });
 
