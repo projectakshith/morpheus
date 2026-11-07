@@ -1,5 +1,6 @@
 import path from "node:path";
 import fs from "node:fs/promises";
+import fsSync from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 
 export interface EvidenceRecord {
@@ -22,6 +23,15 @@ export class SQLiteEvidenceStore {
 
   public async init(): Promise<void> {
     await fs.mkdir(path.dirname(this.dbPath), { recursive: true });
+    this.initializeDatabase();
+  }
+
+  public initSync(): void {
+    fsSync.mkdirSync(path.dirname(this.dbPath), { recursive: true });
+    this.initializeDatabase();
+  }
+
+  private initializeDatabase(): void {
     this.db = new DatabaseSync(this.dbPath);
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS evidence (

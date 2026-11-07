@@ -26,14 +26,16 @@ export function formatSecurityBrief(options: SecurityBriefOptions = {}): string 
   const nextSteps = options.nextSteps ?? [];
   const dbPath = options.evidenceDbPath ?? defaultEvidenceDbPath();
 
-  let count = options.evidenceCount;
+  let count: number | string | undefined = options.evidenceCount;
   if (count === undefined) {
+    const store = new SQLiteEvidenceStore(dbPath);
     try {
-      const store = new SQLiteEvidenceStore(dbPath);
-      // Synchronous attempt or default
+      store.initSync();
       count = options.engagementId ? store.countByEngagement(options.engagementId) : 0;
-    } catch {
-      count = 0;
+    } catch (error) {
+      count = `unavailable: ${error instanceof Error ? error.message : String(error)}`;
+    } finally {
+      store.close();
     }
   }
 
