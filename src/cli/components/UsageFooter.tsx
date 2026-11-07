@@ -73,14 +73,16 @@ export function UsageFooter({ usage, model, baseURL, isLocal, width, height }: {
     const refresh = async () => {
       request = new AbortController();
       const timeout = setTimeout(() => request?.abort(), 4000);
-      let text = "quota: unavailable";
+      let text = "quota: status service unavailable";
       try {
         const endpoint = `${(baseURL ?? "http://127.0.0.1:8787/v1").replace(/\/$/, "").replace(/\/v1$/, "")}/v1/auth/status`;
         const response = await fetch(endpoint, { signal: request.signal });
         if (response.ok) {
           const data = await response.json() as { providers?: Array<{ provider: string; authenticated: boolean; details?: Record<string, unknown> }> };
-          const entry = data.providers?.find((entry) => entry.provider === provider && entry.authenticated);
-          text = quotaSummary(provider, entry?.details);
+          const entry = data.providers?.find((entry) => entry.provider === provider);
+          text = entry?.authenticated
+            ? quotaSummary(provider, entry.details)
+            : entry ? "quota: provider sign in required" : "quota: provider not configured";
         }
       } catch {} finally {
         clearTimeout(timeout);
