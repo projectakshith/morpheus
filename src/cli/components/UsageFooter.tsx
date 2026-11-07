@@ -92,7 +92,9 @@ export function UsageFooter({ usage, model, baseURL, isLocal, width, height }: {
       }
       if (!disposed) {
         setQuota({ key, text });
-        if (provider === "antigravity" && text === "quota: not exposed by Neo" && initialQuotaRetries < 6) {
+        const quotaNotReady = (provider === "antigravity" && text === "quota: not exposed by Neo") ||
+          (provider === "claude" && text === "quota: waiting for Claude usage data");
+        if (quotaNotReady && initialQuotaRetries < 6) {
           initialQuotaRetries++;
           retryTimer = setTimeout(() => void refresh(), 10_000);
         }
