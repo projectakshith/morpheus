@@ -15,7 +15,7 @@ API observed
  └─ Business workflow/state transition? → test sequencing, replay, concurrency only when justified
 ```
 
-Available first-party capabilities include `security_recon` modes `headers`, `paths`, and `subdomains` (GET-oriented and engagement-bound); `http_probe` for a single method/URL/headers/body request; `field_guide` for branch loading; and `security_state` for progress. These do not provide automatic full API schema exploration or an authorization matrix: use captured application requests and operator-provided API docs, then make focused probes with the actual tools. `httpx`, `nuclei`, and other registered scanners are leads; inspect their schemas and scope enforcement before use. Do not claim unavailable scanner capabilities.
+Available first-party capabilities include `security_recon` modes `headers`, `paths`, and `subdomains` (GET-oriented and engagement-bound); `http_probe` for a single method/URL/headers/body request; `field_guide` for branch loading; and `security_state` for progress. These do not provide automatic full API schema exploration or an authorization matrix: use captured application requests and operator-provided API docs, then make focused probes with the actual tools. Automated scanners are not currently available through the built-in tool registry.
 
 ## Step 1 — Discover and normalize operations
 

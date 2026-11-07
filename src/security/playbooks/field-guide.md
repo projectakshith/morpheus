@@ -45,9 +45,9 @@ Use the narrowest registered capability that answers the current question:
 | Is the named URL/service reachable and what does it return? | `http_probe` | URL, method, status, selected headers/body evidence, redirects, timing |
 | What paths or likely technologies are visible? | `security_recon` paths/tech modes | Exact in-scope host, paths, fingerprints and limitations |
 | What does the host resolve to? | `security_recon` DNS mode | Record type, answer, resolver/context, timestamp |
-| Which passive candidates exist? | passive recon mode / `subfinder` when registered | Candidate list with attribution; candidates remain unapproved until scoped |
-| What does an HTTP scanner report? | registered scanner, e.g. `nuclei` | Template, target, severity and raw evidence; treat as hypothesis |
-| What does a token contain or permit? | `jwt_hack` / token specialist | Redacted claims/metadata; never log raw token material |
+| Which passive candidates exist? | `security_recon` in subdomain mode | Candidate list with attribution; candidates remain unapproved until scoped |
+| What does an HTTP scanner report? | No scanner adapter is currently available | Do not imply automated coverage; use focused, authorized `http_probe` requests |
+| What does a token contain or permit? | No JWT analysis adapter is currently available | Inspect only with an available, authorized method; never log raw token material |
 | What does the code itself reveal? | repository/file tools, Semgrep if registered | File/line, dataflow, reachable condition and testable consequence |
 | What changed or remains covered? | `security_state` and finding/evidence tools | Case state, coverage denominator, evidence refs, next step |
 
@@ -92,7 +92,7 @@ For a selected hypothesis:
 5. **Interpret:** distinguish server-side effect from reflection, generic errors, cache, WAF, client-side rendering, timing noise, and unrelated state.
 6. **Decide:** promote only to the state earned: candidate → needs-validation → confirmed, or rejected. If blocked or ambiguous, record it as inconclusive in coverage and choose a new method only if it tests a different hypothesis.
 
-A positive scanner result triggers manual confirmation. A negative automated scan is only a bounded observation of that scanner’s templates, target reachability, credentials, and configuration; it is not proof of absence. No OOB callback is inconclusive, not a negative proof. Stop or back off on unexpected instability, rate limiting, data exposure beyond the objective, or an engagement stop condition.
+A scanner result supplied by an external source triggers manual confirmation. Morpheus does not currently provide automated scanner coverage. A missing scanner result is not evidence of absence. No OOB callback is inconclusive, not a negative proof. Stop or back off on unexpected instability, rate limiting, data exposure beyond the objective, or an engagement stop condition.
 
 ## Phase 5 — Assess impact and chain demonstrated transitions
 
