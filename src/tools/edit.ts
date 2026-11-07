@@ -2,7 +2,6 @@ import fs from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { createPatch } from "diff";
 import { resolvePath, resolvePathWithFallbacks, exists, detectLineEnding, normalizeLineEndings } from "../utils/filesystem";
-import { similarity } from "../utils/levenshtein";
 import type { ToolDefinition, ToolResult } from "../core/types";
 import { formatError } from "../utils/errors";
 
@@ -12,42 +11,6 @@ export interface EditFileParams {
   newString: string;
   replaceAll?: boolean;
   expectedHash?: string;
-}
-
-/* Fallback fuzzy block finder when exact substring match fails.
- * Scans line windows for the highest similarity match above threshold. */
-function findFuzzyMatch(
-  sourceLines: string[],
-  targetLines: string[],
-  threshold = 0.65
-): { startIndex: number; endIndex: number } | null {
-  if (targetLines.length === 0 || sourceLines.length < targetLines.length) {
-    return null;
-  }
-
-  const windowSize = targetLines.length;
-  const targetBlock = targetLines.join("\n").trim();
-  let bestScore = 0;
-  let bestIndex = -1;
-
-  for (let i = 0; i <= sourceLines.length - windowSize; i++) {
-    const candidateBlock = sourceLines.slice(i, i + windowSize).join("\n").trim();
-    const score = similarity(candidateBlock, targetBlock);
-
-    if (score > bestScore) {
-      bestScore = score;
-      bestIndex = i;
-    }
-  }
-
-  if (bestScore >= threshold && bestIndex !== -1) {
-    return {
-      startIndex: bestIndex,
-      endIndex: bestIndex + windowSize,
-    };
-  }
-
-  return null;
 }
 
 export async function editFile(
@@ -85,6 +48,8 @@ export async function editFile(
   const normalizedOld = normalizeLineEndings(params.oldString);
   const normalizedNew = normalizeLineEndings(params.newString);
 
+  if (!normalizedOld) throw new Error("oldString must not be empty.");
+
   let updatedContent: string;
 
   if (normalized.includes(normalizedOld)) {
@@ -96,27 +61,14 @@ export async function editFile(
       );
     }
 
+    const replaceLiteral = () => normalizedNew;
     updatedContent = params.replaceAll
-      ? normalized.replaceAll(normalizedOld, normalizedNew)
-      : normalized.replace(normalizedOld, normalizedNew);
+      ? normalized.replaceAll(normalizedOld, replaceLiteral)
+      : normalized.replace(normalizedOld, replaceLiteral);
   } else {
-    const sourceLines = normalized.split("\n");
-    const targetLines = normalizedOld.split("\n");
-    const fuzzyHit = findFuzzyMatch(sourceLines, targetLines);
-
-    if (!fuzzyHit) {
-      throw new Error(
-        `oldString not found in ${params.filePath}. Ensure you have read the file recently and preserved exact indentation.`
-      );
-    }
-
-    const newLines = normalizedNew.split("\n");
-    sourceLines.splice(
-      fuzzyHit.startIndex,
-      fuzzyHit.endIndex - fuzzyHit.startIndex,
-      ...newLines
+    throw new Error(
+      `oldString not found in ${params.filePath}. Ensure you have read the file recently and preserved exact indentation.`
     );
-    updatedContent = sourceLines.join("\n");
   }
 
   const finalContent = ending === "\r\n"
@@ -144,7 +96,7 @@ export function createEditTool(cwd: string = process.cwd(), allowFallback = fals
   return {
     name: "edit_file",
     description:
-      "Perform exact string replacement in an existing file. Must have read the file before editing. Supports expectedHash for atomic concurrency checking.",
+      "Perform exact literal string replacement in an existing file. Must have read the file before editing. expectedHash detects stale snapshots; it is not a lock against concurrent writers.",
     parameters: {
       type: "object",
       properties: {

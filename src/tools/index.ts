@@ -27,7 +27,6 @@ import {
   createUplinkTools,
 } from "./uplink";
 
-import { OFFENSIVE_SCANNERS } from "./offensiveScanners";
 
 export {
   createReadTool,
@@ -128,8 +127,6 @@ export function createTools(
   }
 
   if (options.delegateTool) tools.delegate_tasks = options.delegateTool;
-
-    Object.assign(tools, OFFENSIVE_SCANNERS);
 
   return tools;
 }

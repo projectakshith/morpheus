@@ -11,8 +11,8 @@ export interface CveRecord {
 }
 
 /**
- * Built-in verified offline advisory catalog.
- * Provides confirmed advisory preconditions without relying on LLM training cutoff.
+ * Small, curated offline advisory catalog. Results are reference material, not
+ * proof that a deployment is affected or that the catalog is complete/current.
  */
 const VERIFIED_ADVISORIES: CveRecord[] = [
   {
@@ -69,15 +69,6 @@ const VERIFIED_ADVISORIES: CveRecord[] = [
     summary: "HTTP/2 Rapid Reset: Resource exhaustion via rapid stream reset frames.",
     prerequisites: ["HTTP/2 protocol enabled on edge gateway"],
   },
-  {
-    cveId: "CVE-2023-38606",
-    component: "express",
-    affectedVersions: "Express < 4.19.2",
-    cvss: 7.5,
-    severity: "HIGH",
-    summary: "Open redirect and routing ambiguity in Express path matching.",
-    prerequisites: ["Express < 4.19.2", "User input routed to res.redirect() without origin checks"],
-  },
 ];
 
 export function searchAdvisories(query: string, component?: string): CveRecord[] {
@@ -98,7 +89,7 @@ export function createQueryCveTool(): ToolDefinition {
   return {
     name: "query_cve",
     description:
-      "Search verified security advisories and CVE bulletins for confirmed component versions and preconditions. Use before asserting that a version banner indicates a vulnerability.",
+      "Search a small curated offline advisory catalog. It may be incomplete or stale; results are reference material and do not establish that a deployment is vulnerable. Verify against primary sources before reporting.",
     parallelSafe: true,
     parameters: {
       type: "object",
@@ -120,7 +111,7 @@ export function createQueryCveTool(): ToolDefinition {
       const results = searchAdvisories(query, component);
 
       if (results.length === 0) {
-        return `No verified offline advisories found matching '${query}'${component ? ` for component '${component}'` : ""}. Do not assert vulnerability without verified preconditions.`;
+        return `No match in the limited offline catalog for '${query}'${component ? ` for component '${component}'` : ""}. This does not establish whether a vulnerability exists.`;
       }
 
       const formatted = results.map((r) => [
@@ -130,7 +121,7 @@ export function createQueryCveTool(): ToolDefinition {
         `**Required Preconditions:**\n${r.prerequisites.map((p) => `- ${p}`).join("\n")}`,
       ].join("\n")).join("\n\n---\n\n");
 
-      return `Found ${results.length} verified advisory match(es):\n\n${formatted}`;
+      return `Found ${results.length} match(es) in the limited offline catalog; verify details against primary sources:\n\n${formatted}`;
     },
   };
 }
