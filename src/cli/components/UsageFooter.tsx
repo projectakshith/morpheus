@@ -115,13 +115,29 @@ export function UsageFooter({ usage, model, baseURL, isLocal, width, height }: {
     if (provider === "local") return;
     const startedAt = Date.now();
     const timer = setInterval(() => {
-      const time = (Date.now() - startedAt) % 9100;
-      if (time < 6000) setQuotaAnimation({ showResets: false, opacity: 1 });
-      else if (time < 6300) setQuotaAnimation({ showResets: false, opacity: 1 - (time - 6000) / 300 });
-      else if (time < 6600) setQuotaAnimation({ showResets: true, opacity: (time - 6300) / 300 });
-      else if (time < 8500) setQuotaAnimation({ showResets: true, opacity: 1 });
-      else if (time < 8800) setQuotaAnimation({ showResets: true, opacity: 1 - (time - 8500) / 300 });
-      else setQuotaAnimation({ showResets: false, opacity: (time - 8800) / 300 });
+      const time = (Date.now() - startedAt) % 12800;
+      const ease = (progress: number) => progress * progress * (3 - 2 * progress);
+      let showResets = false;
+      let opacity = 1;
+      if (time < 6000) {
+        opacity = 1;
+      } else if (time < 6700) {
+        opacity = 1 - ease((time - 6000) / 700);
+      } else if (time < 7400) {
+        showResets = true;
+        opacity = ease((time - 6700) / 700);
+      } else if (time < 11400) {
+        showResets = true;
+        opacity = 1;
+      } else if (time < 12100) {
+        showResets = true;
+        opacity = 1 - ease((time - 11400) / 700);
+      } else {
+        opacity = ease((time - 12100) / 700);
+      }
+      setQuotaAnimation((current) => current.showResets === showResets && Math.abs(current.opacity - opacity) < 0.01
+        ? current
+        : { showResets, opacity });
     }, 40);
     return () => clearInterval(timer);
   }, [provider, key]);
@@ -191,10 +207,9 @@ export function UsageFooterContent({ sent, received, context, quota, quotaSegmen
 }) {
   const innerWidth = Math.max(0, width - 4);
   const contextLabel = width < 70 ? "peak ctx" : "peak context";
-  const leftText = `↑ ${sent}  ↓ ${received}    ${contextLabel} ${context}`;
   const quotaSegmentsWidth = quotaSegments?.reduce((total, segment) => total + cellWidth(segment.label) + 1 + segment.width, Math.max(0, quotaSegments.length - 1) * 3) ?? 0;
-  const rightWidth = Math.min(quotaSegments?.length ? quotaSegmentsWidth : cellWidth(quota), height === 1 ? Math.max(0, innerWidth - cellWidth(leftText) - 4) : innerWidth);
-  const quotaParts = truncateCells(quota, rightWidth).split(" · ");
+  const quotaWidth = Math.min(quotaSegments?.length ? quotaSegmentsWidth : cellWidth(quota), innerWidth);
+  const quotaParts = truncateCells(quota, quotaWidth).split(" · ");
   const quotaNode = quotaSegments?.length ? (
     <Text wrap="truncate-end">
       {quotaSegments.map((segment, index) => (
@@ -219,19 +234,27 @@ export function UsageFooterContent({ sent, received, context, quota, quotaSegmen
       })}
     </Text>
   );
+  const tokenNode = (
+    <Text wrap="truncate-end">
+      <Text color={theme.muted}>↑ </Text><Text color={sent === "—" ? theme.muted : theme.text}>{sent}</Text>
+      <Text color={theme.muted}>  ↓ </Text><Text color={received === "—" ? theme.muted : theme.text}>{received}</Text>
+    </Text>
+  );
+  const contextNode = (
+    <Text wrap="truncate-end">
+      <Text color={theme.muted}>{`${contextLabel} `}</Text><Text color={context === "—" ? theme.muted : theme.secondary}>{context}</Text>
+    </Text>
+  );
   return (
     <Box width={width} height={height} paddingX={2} flexDirection="column" backgroundColor={theme.bg} overflow="hidden">
-      <Box height={1} width={innerWidth} justifyContent="space-between" overflow="hidden">
-        <Box flexShrink={0}>
-          <Text wrap="truncate-end">
-            <Text color={theme.muted}>↑ </Text><Text color={sent === "—" ? theme.muted : theme.text}>{sent}</Text>
-            <Text color={theme.muted}>  ↓ </Text><Text color={received === "—" ? theme.muted : theme.text}>{received}</Text>
-            <Text color={theme.muted}>{`    ${contextLabel} `}</Text><Text color={context === "—" ? theme.muted : theme.secondary}>{context}</Text>
-          </Text>
-        </Box>
-        {height === 1 ? <Box width={rightWidth} justifyContent="flex-end" overflow="hidden">{quotaNode}</Box> : null}
+      <Box height={1} width={innerWidth} justifyContent="space-between" alignItems="center" overflow="hidden">
+        <Box flexShrink={0}>{tokenNode}</Box>
+        {height === 1 ? (
+          <Box flexGrow={1} flexShrink={1} justifyContent="center" overflow="hidden">{quotaNode}</Box>
+        ) : null}
+        <Box flexShrink={0}>{contextNode}</Box>
       </Box>
-      {height > 1 ? <Box width={innerWidth} height={1} justifyContent="flex-end" overflow="hidden">{quotaNode}</Box> : null}
+      {height > 1 ? <Box width={innerWidth} height={1} justifyContent="center" overflow="hidden">{quotaNode}</Box> : null}
     </Box>
   );
 }

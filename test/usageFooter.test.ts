@@ -57,7 +57,8 @@ test("footer shows session totals and measured peak context below the composer",
     model: "local/test", isLocal: true, width: 80, height: 2,
     usage: { promptTokens: 1200, completionTokens: 300, totalTokens: 1500, peakContextTokens: 1000, contextLimit: 10000, reported: true },
   }), { columns: 80 });
-  assert.match(output, /↑ 1\.2k  ↓ 300    peak context 1k\/10k \(10%\)/);
+  assert.match(output, /↑ 1\.2k  ↓ 300/);
+  assert.match(output, /peak context 1k\/10k \(10%\)/);
   assert.match(output, /quota: local/);
   assert.equal(output.split("\n").length, 2);
 });
@@ -71,13 +72,14 @@ test("unreported token counts are never presented as real zero usage", () => {
   assert.equal(output.split("\n").length, 1);
 });
 
-test("wide footer aligns quotas to the right and insets metrics to the composer", () => {
+test("wide footer centers quotas between token totals and peak context", () => {
   const output = renderToString(React.createElement(UsageFooterContent, {
     sent: "1.2k", received: "300", context: "1k/10k (10%)", quota: "5h 84% left · weekly 97% left", width: 160, height: 1,
   }), { columns: 160 });
   assert.ok(output.startsWith("  ↑ 1.2k"));
   assert.match(output, /5h 84% left   weekly 97% left/);
-  assert.ok(output.indexOf("5h") > 100);
+  assert.ok(output.indexOf("5h") > output.indexOf("↓"));
+  assert.ok(output.indexOf("5h") < output.indexOf("peak context"));
 });
 
 test("context starts at zero with the selected model maximum and updates on model switches", () => {
