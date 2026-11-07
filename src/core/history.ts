@@ -20,6 +20,12 @@ export interface HistoryCheckpoint {
   createdAt: number;
 }
 
+/** Persisted request-only history view used after a provider rejects a long archive. */
+export interface RequestHistoryFallback {
+  messages: ChatMessage[];
+  throughId: string;
+}
+
 export function identifyMessages(messages: ChatMessage[]): ChatMessage[] {
   return messages.map(message => message.id ? message : {
     ...message, id: `msg_${randomUUID()}`, recordedAt: Date.now(),

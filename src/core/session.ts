@@ -26,6 +26,7 @@ export interface SessionData {
   history: ChatMessage[];
   taskState?: import("./history").TaskState;
   historyCheckpoint?: import("./history").HistoryCheckpoint;
+  requestHistoryFallback?: import("./history").RequestHistoryFallback;
   findings: Finding[];
   fileEdits: FileEditRecord[];
   tokenUsage?: TokenUsage;

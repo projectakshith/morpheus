@@ -74,6 +74,7 @@ export class SessionHost {
   private history: ChatMessage[];
   private taskState: TaskState;
   private historyCheckpoint?: HistoryCheckpoint;
+  private requestHistoryFallback?: import("../core/history").RequestHistoryFallback;
   private titleSource: TitleSource;
   private log: MorpheusEvent[] = [];
   private listeners = new Set<(event: MorpheusEvent) => void>();
@@ -124,6 +125,7 @@ export class SessionHost {
     this.history = restoreSessionHistory(data?.history ?? [], data?.threads ?? []);
     this.taskState = data?.taskState ?? { constraints: [], nextSteps: [], evidenceIds: [], updatedAt: now };
     this.historyCheckpoint = data?.historyCheckpoint;
+    this.requestHistoryFallback = data?.requestHistoryFallback;
     this.titleSource = data?.titleSource ?? (data?.title && data.title !== PLACEHOLDER_TITLE ? "generated" : "placeholder");
   }
 
@@ -398,6 +400,7 @@ export class SessionHost {
         history: this.history,
         taskState: this.taskState,
         historyCheckpoint: this.historyCheckpoint,
+        requestHistoryFallback: this.requestHistoryFallback,
         findings: s.findings,
         fileEdits: s.fileEdits,
         tokenUsage: s.usage,
@@ -490,6 +493,11 @@ export class SessionHost {
         taskState: this.taskState,
         onTaskState: state => { this.taskState = state; void this.persist(); },
         onHistoryCheckpoint: checkpoint => { this.historyCheckpoint = checkpoint; },
+        requestHistoryFallback: this.requestHistoryFallback,
+        onRequestHistoryFallback: fallback => {
+          this.requestHistoryFallback = fallback;
+          void this.persist();
+        },
         onHistoryUpdate: messages => { this.history = messages; void this.persist(); },
         cwd: this.taskState.workspace ?? this.state.cwd,
         model,

@@ -507,8 +507,13 @@ export async function runAgent(
   await logger.init(prompt, cwd, operator.getModel(), runTokenBudget, options.sessionId);
 
   let lastEstimatedInputTokens = 0;
-  let fallbackHistoryBase: ChatMessage[] | undefined;
+  let fallbackHistoryBase = options.requestHistoryFallback?.messages;
   let fallbackHistoryWorkingIndex = 0;
+  if (fallbackHistoryBase && options.requestHistoryFallback) {
+    const throughIndex = workingMessages.findIndex(message => message.id === options.requestHistoryFallback!.throughId);
+    if (throughIndex >= 0) fallbackHistoryWorkingIndex = throughIndex + 1;
+    else fallbackHistoryBase = undefined;
+  }
   const prepareRequest = (system: string, requestTools: Record<string, ToolDefinition>, extra: ChatMessage[] = []) => {
     persistTranscript();
     const overhead = Math.ceil(Buffer.byteLength(system + JSON.stringify(requestTools), "utf8") / 3);
@@ -684,6 +689,8 @@ export async function runAgent(
           requestMessages = reduced;
           fallbackHistoryBase = reduced;
           fallbackHistoryWorkingIndex = workingMessages.length;
+          const throughId = workingMessages.at(-1)?.id;
+          if (throughId) options.onRequestHistoryFallback?.({ messages: reduced, throughId });
           options.onNarration?.("The provider rejected the full conversation history. Retrying once with the latest exchange; saved history is unchanged.");
           assistantContent = "";
           toolCalls.length = 0;

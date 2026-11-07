@@ -152,6 +152,8 @@ export interface AgentOptions {
   onHistoryUpdate?: (messages: ChatMessage[]) => void;
   onTaskState?: (state: import("./history").TaskState) => void;
   onHistoryCheckpoint?: (checkpoint: import("./history").HistoryCheckpoint) => void;
+  requestHistoryFallback?: import("./history").RequestHistoryFallback;
+  onRequestHistoryFallback?: (fallback: import("./history").RequestHistoryFallback) => void;
   cwd?: string;
   model?: string;
   apiKey?: string;
