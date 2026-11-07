@@ -102,7 +102,7 @@ function trimSchemaDescriptions(schema: unknown): unknown {
   return output;
 }
 
-function asSchema(value: unknown, isCua = false): ToolDefinition["parameters"] {
+export function normalizeMcpToolSchema(value: unknown, isCua = false): ToolDefinition["parameters"] {
   if (!value || typeof value !== "object") return { type: "object", properties: {} };
   const schema = value as Record<string, unknown>;
   let properties = schema.properties && typeof schema.properties === "object"
@@ -115,12 +115,15 @@ function asSchema(value: unknown, isCua = false): ToolDefinition["parameters"] {
     properties = trimSchemaDescriptions(properties) as Record<string, ToolParameterSchema>;
   }
   const required = Array.isArray(schema.required)
-    ? schema.required.filter((item): item is string => typeof item === "string" && item in properties)
+    ? isCua
+      ? schema.required.filter((item): item is string => typeof item === "string" && item in properties)
+      : schema.required.filter((item): item is string => typeof item === "string")
     : undefined;
   return {
+    ...(isCua ? trimSchemaDescriptions(schema) as Record<string, unknown> : schema),
     type: "object",
     properties,
-    ...(required && required.length > 0 ? { required } : {}),
+    ...(required ? { required } : {}),
   };
 }
 
@@ -572,8 +575,8 @@ async function buildRegistry(config: McpConfig, key: string): Promise<McpRegistr
           description: `[MCP ${serverName}] ${toolDescription(isCua, remote.name, remote.description)}${parallelSafe ? "\n\nMorpheus: read-only tool; may be batched with independent read-only calls." : ""}`,
           parallelSafe,
           parameters: supportsRepo
-            ? schemaWithResolvedRepo(asSchema(remote.inputSchema, isCua))
-            : asSchema(remote.inputSchema, isCua),
+            ? schemaWithResolvedRepo(normalizeMcpToolSchema(remote.inputSchema, isCua))
+            : normalizeMcpToolSchema(remote.inputSchema, isCua),
           execute: async (args, cwd, signal) => {
             if (signal?.aborted) return { output: "[MCP tool cancelled before execution.]", metadata: { cancelled: true } };
             let callArgs = args;

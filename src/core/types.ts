@@ -36,12 +36,20 @@ export interface ToolResult<TMetadata = Record<string, unknown>> {
 }
 
 export interface ToolParameterSchema {
-  type: string;
+  type: string | string[];
   description?: string;
-  enum?: string[];
+  enum?: unknown[];
   items?: ToolParameterSchema;
   properties?: Record<string, ToolParameterSchema>;
   required?: string[];
+  [keyword: string]: unknown;
+}
+
+export interface ToolJsonSchema {
+  type: "object";
+  properties: Record<string, ToolParameterSchema>;
+  required?: string[];
+  [keyword: string]: unknown;
 }
 
 export interface ToolDefinition {
@@ -49,11 +57,7 @@ export interface ToolDefinition {
   description: string;
   /** MCP read-only hint; safe to run beside other independent reads. */
   parallelSafe?: boolean;
-  parameters: {
-    type: "object";
-    properties: Record<string, ToolParameterSchema>;
-    required?: string[];
-  };
+  parameters: ToolJsonSchema;
   execute: (args: Record<string, any>, cwd?: string, signal?: AbortSignal) => Promise<ToolResult | string>;
 }
 
