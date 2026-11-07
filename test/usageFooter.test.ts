@@ -72,14 +72,13 @@ test("unreported token counts are never presented as real zero usage", () => {
   assert.equal(output.split("\n").length, 1);
 });
 
-test("wide footer centers quotas between token totals and peak context", () => {
+test("wide footer places quotas after peak context on the right", () => {
   const output = renderToString(React.createElement(UsageFooterContent, {
     sent: "1.2k", received: "300", context: "1k/10k (10%)", quota: "5h 84% left · weekly 97% left", width: 160, height: 1,
   }), { columns: 160 });
   assert.ok(output.startsWith("  ↑ 1.2k"));
   assert.match(output, /5h 84% left   weekly 97% left/);
-  assert.ok(output.indexOf("5h") > output.indexOf("↓"));
-  assert.ok(output.indexOf("5h") < output.indexOf("peak context"));
+  assert.ok(output.indexOf("5h") > output.indexOf("peak context"));
 });
 
 test("context starts at zero with the selected model maximum and updates on model switches", () => {

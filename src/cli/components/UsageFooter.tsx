@@ -207,8 +207,13 @@ export function UsageFooterContent({ sent, received, context, quota, quotaSegmen
 }) {
   const innerWidth = Math.max(0, width - 4);
   const contextLabel = width < 70 ? "peak ctx" : "peak context";
+  const tokenText = `↑ ${sent}  ↓ ${received}`;
+  const contextText = `${contextLabel} ${context}`;
+  const tokenWidth = cellWidth(tokenText);
+  const contextWidth = cellWidth(contextText);
   const quotaSegmentsWidth = quotaSegments?.reduce((total, segment) => total + cellWidth(segment.label) + 1 + segment.width, Math.max(0, quotaSegments.length - 1) * 3) ?? 0;
-  const quotaWidth = Math.min(quotaSegments?.length ? quotaSegmentsWidth : cellWidth(quota), innerWidth);
+  const quotaNaturalWidth = Math.min(quotaSegments?.length ? quotaSegmentsWidth : cellWidth(quota), innerWidth);
+  const quotaWidth = Math.min(quotaNaturalWidth, Math.max(0, innerWidth - tokenWidth - contextWidth - 6));
   const quotaParts = truncateCells(quota, quotaWidth).split(" · ");
   const quotaNode = quotaSegments?.length ? (
     <Text wrap="truncate-end">
@@ -245,16 +250,24 @@ export function UsageFooterContent({ sent, received, context, quota, quotaSegmen
       <Text color={theme.muted}>{`${contextLabel} `}</Text><Text color={context === "—" ? theme.muted : theme.secondary}>{context}</Text>
     </Text>
   );
+  const rightNode = (
+    <Box flexDirection="row" flexShrink={0} overflow="hidden">
+      <Box flexShrink={0}>{contextNode}</Box>
+      {quotaWidth > 0 ? <Text color={theme.border}>   </Text> : null}
+      {quotaWidth > 0 ? <Box width={quotaWidth} justifyContent="flex-end" overflow="hidden">{quotaNode}</Box> : null}
+    </Box>
+  );
   return (
     <Box width={width} height={height} paddingX={2} flexDirection="column" backgroundColor={theme.bg} overflow="hidden">
       <Box height={1} width={innerWidth} justifyContent="space-between" alignItems="center" overflow="hidden">
         <Box flexShrink={0}>{tokenNode}</Box>
-        {height === 1 ? (
-          <Box flexGrow={1} flexShrink={1} justifyContent="center" overflow="hidden">{quotaNode}</Box>
-        ) : null}
-        <Box flexShrink={0}>{contextNode}</Box>
+        {height === 1 ? rightNode : <Box flexShrink={0}>{contextNode}</Box>}
       </Box>
-      {height > 1 ? <Box width={innerWidth} height={1} justifyContent="center" overflow="hidden">{quotaNode}</Box> : null}
+      {height > 1 && quotaWidth > 0 ? (
+        <Box width={innerWidth} height={1} justifyContent="flex-end" overflow="hidden">
+          <Box width={quotaWidth} justifyContent="flex-end" overflow="hidden">{quotaNode}</Box>
+        </Box>
+      ) : null}
     </Box>
   );
 }
