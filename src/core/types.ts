@@ -30,8 +30,27 @@ export interface ChatMessage {
 
 export type CoreMessage = ChatMessage;
 
+export type ToolOutcomeStatus =
+  | "success"
+  | "error"
+  | "invalid_arguments"
+  | "cancelled"
+  | "timed_out"
+  | "unavailable"
+  | "conflict"
+  | "partial"
+  | "unknown";
+
+export interface ToolInvocationContext {
+  invocationId: string;
+  sessionId?: string;
+  startedAt: number;
+  signal?: AbortSignal;
+}
+
 export interface ToolResult<TMetadata = Record<string, unknown>> {
   output: string;
+  status?: ToolOutcomeStatus;
   metadata?: TMetadata;
 }
 
@@ -58,7 +77,7 @@ export interface ToolDefinition {
   /** MCP read-only hint; safe to run beside other independent reads. */
   parallelSafe?: boolean;
   parameters: ToolJsonSchema;
-  execute: (args: Record<string, any>, cwd?: string, signal?: AbortSignal) => Promise<ToolResult | string>;
+  execute: (args: Record<string, any>, cwd?: string, signal?: AbortSignal, context?: ToolInvocationContext) => Promise<ToolResult | string>;
 }
 
 export interface TokenUsage {

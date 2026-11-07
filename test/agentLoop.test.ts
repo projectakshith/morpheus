@@ -675,7 +675,7 @@ test("Agent bounds large edit output and retains capture metadata", async () => 
   ]);
   let metadata: Record<string, unknown> | undefined;
   const result = await runAgent("replace the content", [], {
-    cwd: workspace, baseURL: "https://example.test/v1", apiKey: "k",
+    cwd: workspace, baseURL: "https://example.test/v1", apiKey: "k", sessionId: "session_fixture",
     onToolResult: (_name, result) => { metadata = result.metadata; },
   });
   const output = String(toolResults(result.messages)[0].content);
@@ -683,6 +683,10 @@ test("Agent bounds large edit output and retains capture metadata", async () => 
   assert.ok(Buffer.byteLength(output) < 34 * 1024);
   assert.equal(metadata?.truncated, true);
   assert.equal(metadata?.changed, true);
+  assert.equal(metadata?.status, "success");
+  assert.equal(metadata?.sessionId, "session_fixture");
+  assert.equal(typeof metadata?.invocationId, "string");
+  assert.equal(typeof metadata?.durationMs, "number");
   assert.equal(typeof metadata?.outputPath, "string");
   assert.equal(fs.readFileSync(path.join(workspace, "large-edit.txt"), "utf8"), newString);
 });

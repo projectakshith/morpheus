@@ -33,6 +33,7 @@ import {
 } from "./stepBudget";
 import type {
   AgentOptions,
+  ToolOutcomeStatus,
   AgentRunResult,
   ChatMessage,
   Finding,
@@ -169,47 +170,62 @@ function missingArgumentMessage(tool: ToolDefinition, missing: string[]): string
   return `Error: Tool '${tool.name}' was not run because required argument${missing.length === 1 ? " is" : "s are"} missing: ${details.join(", ")}. Retry with the required value${missing.length === 1 ? "" : "s"} from the user's request or prior tool results.`;
 }
 
+function isFailureStatus(status: ToolOutcomeStatus): boolean {
+  return status === "error" || status === "invalid_arguments" || status === "cancelled" ||
+    status === "timed_out" || status === "unavailable" || status === "conflict";
+}
+
 async function executeToolSafely(
   tool: ToolDefinition,
   args: Record<string, unknown>,
   cwd: string,
-  signal?: AbortSignal
-): Promise<{ output: string; isError: boolean; metadata?: Record<string, unknown> }> {
+  signal?: AbortSignal,
+  invocationId: string = randomUUID(),
+  sessionId?: string
+): Promise<{ output: string; isError: boolean; status: ToolOutcomeStatus; metadata?: Record<string, unknown> }> {
+  const startedAt = Date.now();
+  const invocation = { invocationId, sessionId, startedAt, signal };
   const missing = missingRequiredArguments(tool, args);
   if (missing.length > 0) {
     return {
       output: missingArgumentMessage(tool, missing),
       isError: true,
-      metadata: { invalidArguments: true, missingArguments: missing },
+      status: "invalid_arguments",
+      metadata: { invalidArguments: true, missingArguments: missing, invocationId, sessionId, startedAt },
     };
   }
 
   const invalid = invalidToolArguments(tool, args);
-  if (invalid.length) return { output: `Error: Invalid arguments for ${tool.name}: ${invalid.join("; ")}`, isError: true };
-  if (signal?.aborted) return { output: "[Tool cancelled before execution.]", isError: true, metadata: { cancelled: true } };
+  if (invalid.length) return { output: `Error: Invalid arguments for ${tool.name}: ${invalid.join("; ")}`, isError: true, status: "invalid_arguments", metadata: { invocationId, sessionId, startedAt } };
+  if (signal?.aborted) return { output: "[Tool cancelled before execution.]", isError: true, status: "cancelled", metadata: { cancelled: true, invocationId, sessionId, startedAt } };
 
   try {
-    const res = await tool.execute(args, cwd, signal);
+    const res = await tool.execute(args, cwd, signal, invocation);
     const output = redactSensitiveText(typeof res === "string" ? res : res.output);
-    const isError = isToolError(
+    const resultStatus = typeof res === "string" ? undefined : res.status;
+    const fallbackError = isToolError(
       output,
       typeof res === "object" ? (res.metadata?.isError as boolean) : undefined
     );
-    const metadata = typeof res === "object" ? res.metadata : undefined;
+    const status: ToolOutcomeStatus = resultStatus ?? (fallbackError ? "error" : "success");
+    const isError = resultStatus ? isFailureStatus(status) : fallbackError;
+    const metadata = { ...(typeof res === "object" ? res.metadata : undefined), invocationId, sessionId, startedAt, durationMs: Date.now() - startedAt };
     // Apply the same text budget to built-ins and connected tools. A capture
     // failure must not turn an already-completed mutation into an action error.
     try {
       const bounded = await truncateOutput(output, { toolName: tool.name });
-      return { output: bounded.content, isError, metadata: {
+      return { output: bounded.content, isError, status, metadata: {
         ...metadata,
+        status,
         ...(bounded.truncated ? { truncated: true, outputPath: bounded.outputPath } : {}),
       } };
     } catch {
-      return { output: `${Buffer.from(output).subarray(0, 24 * 1024).toString("utf8")}\n[Output preview limited; full capture could not be saved.]`, isError,
-        metadata: { ...metadata, truncated: true, captureFailed: true } };
+      return { output: `${Buffer.from(output).subarray(0, 24 * 1024).toString("utf8")}\n[Output preview limited; full capture could not be saved.]`, isError, status,
+        metadata: { ...metadata, status, truncated: true, captureFailed: true } };
     }
   } catch (err: unknown) {
-    return { output: `Error: ${redactSensitiveText(formatError(err))}`, isError: true };
+    const status: ToolOutcomeStatus = signal?.aborted ? "cancelled" : "error";
+    return { output: `Error: ${redactSensitiveText(formatError(err))}`, isError: true, status, metadata: { invocationId, sessionId, startedAt, durationMs: Date.now() - startedAt, status } };
   }
 }
 
@@ -937,7 +953,7 @@ export async function runAgent(
           const startedAt = Date.now();
           parallelResults.set(
             item.call.id,
-            executeToolSafely(item.tool, item.args, cwd, options.abortSignal).then((result) => {
+            executeToolSafely(item.tool, item.args, cwd, options.abortSignal, item.call.id, options.sessionId).then((result) => {
               parallelDurations.set(item.call.id, Date.now() - startedAt);
               return result;
             })
@@ -1037,16 +1053,16 @@ export async function runAgent(
             const approvalStep = stepCount;
             let approvalAction!: Promise<void>;
             approvalAction = decision.then(async (approved) => {
-              let result: { output: string; isError: boolean };
+              let result: { output: string; isError: boolean; status?: ToolOutcomeStatus; metadata?: Record<string, unknown> };
               if (approved !== "allow") {
-                result = { output: `[Permission denied: ${reason} The action was not run.]`, isError: true };
+                result = { output: `[Permission denied: ${reason} The action was not run.]`, isError: true, status: "error" };
               } else if (actionController.signal.aborted || options.abortSignal?.aborted) {
-                result = { output: "[Action cancelled before execution.]", isError: true };
+                result = { output: "[Action cancelled before execution.]", isError: true, status: "cancelled" };
               } else {
-                result = await executeToolSafely(targetTool, parsedArgs, cwd, actionController.signal);
+                result = await executeToolSafely(targetTool, parsedArgs, cwd, actionController.signal, toolCall.id, options.sessionId);
               }
               await logger.logToolResult(approvalStep, toolName, result.output, result.isError);
-              options.onPermissionResult?.(toolName, { output: result.output, metadata: { isError: result.isError } }, toolCall.id);
+              options.onPermissionResult?.(toolName, { output: result.output, status: result.status, metadata: { ...result.metadata, isError: result.isError } }, toolCall.id);
               const outcome = approved !== "allow" || actionController.signal.aborted || options.abortSignal?.aborted
                 ? "denied or cancelled"
                 : result.isError ? "approved but action failed" : "approved and executed";
@@ -1065,7 +1081,7 @@ export async function runAgent(
           const parallelResult = parallelResults.get(toolCall.id);
           const executed = parallelResult
             ? await parallelResult
-            : await executeToolSafely(targetTool, parsedArgs, cwd, options.abortSignal);
+            : await executeToolSafely(targetTool, parsedArgs, cwd, options.abortSignal, toolCall.id, options.sessionId);
           outputStr = executed.output;
           isError = executed.isError;
           resultMetadata = executed.metadata ?? {};
@@ -1109,7 +1125,7 @@ export async function runAgent(
         }
       }
 
-      if (!deferredPermission) options.onToolResult?.(toolName, { output: outputStr, metadata: { ...resultMetadata, isError } }, toolCall.id);
+      if (!deferredPermission) options.onToolResult?.(toolName, { output: outputStr, status: (resultMetadata.status as ToolOutcomeStatus | undefined) ?? (isError ? "error" : "success"), metadata: { ...resultMetadata, isError } }, toolCall.id);
       await logger.logToolResult(stepCount, toolName, outputStr, isError);
       if (options.abortSignal?.aborted) wasAborted = true;
 

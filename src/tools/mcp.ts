@@ -578,7 +578,7 @@ async function buildRegistry(config: McpConfig, key: string): Promise<McpRegistr
             ? schemaWithResolvedRepo(normalizeMcpToolSchema(remote.inputSchema, isCua))
             : normalizeMcpToolSchema(remote.inputSchema, isCua),
           execute: async (args, cwd, signal) => {
-            if (signal?.aborted) return { output: "[MCP tool cancelled before execution.]", metadata: { cancelled: true } };
+            if (signal?.aborted) return { output: "[MCP tool cancelled before execution.]", status: "cancelled", metadata: { cancelled: true } };
             let callArgs = args;
             if (supportsRepo) {
               const requestedRepo = typeof args.repo === "string" && args.repo.trim() ? args.repo.trim() : undefined;
@@ -586,6 +586,7 @@ async function buildRegistry(config: McpConfig, key: string): Promise<McpRegistr
               if (!repo) {
                 return {
                   output: "This MCP tool needs a Git repository. Pass `repo` as the absolute path when the requested repository differs from the active checkout.",
+                  status: "invalid_arguments",
                   metadata: { isError: true },
                 };
               }
@@ -601,7 +602,7 @@ async function buildRegistry(config: McpConfig, key: string): Promise<McpRegistr
             const formatted = formatResult(result, remote.name, isCua);
             const repoNote = supportsRepo && typeof callArgs.repo === "string" ? `[MCP repo: ${callArgs.repo}]\n` : "";
             const output = `${repoNote}${notes.length > 0 ? `${notes.join("\n")}\n` : ""}${formatted.text}`;
-            return { output, metadata: { isError: Boolean(result?.isError), mcpImages: formatted.images } };
+            return { output, status: result?.isError ? "error" : "success", metadata: { isError: Boolean(result?.isError), mcpImages: formatted.images } };
           },
         };
         added++;

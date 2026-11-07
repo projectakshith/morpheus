@@ -5,9 +5,10 @@ import { createHash, randomUUID } from "node:crypto";
 import { checkTarget, loadEngagement, type Engagement } from "../core/engagement";
 import { assertPublicResolution } from "../core/network";
 import { defaultEvidenceDbPath, SQLiteEvidenceStore } from "../security/evidence/db";
-import type { ToolDefinition } from "../core/types";
+import type { ToolDefinition, ToolInvocationContext } from "../core/types";
 import { formatError } from "../utils/errors";
 import { waitForEngagementRequest } from "../core/engagementRateLimit";
+import packageMetadata from "../../package.json" with { type: "json" };
 
 export type ReconMode = "headers" | "paths" | "subdomains";
 
@@ -196,7 +197,8 @@ export async function writeEvidenceFile(
   host: string,
   payload: unknown,
   root: string = defaultEvidenceRoot(),
-  evidenceDbPath?: string
+  evidenceDbPath?: string,
+  invocation?: ToolInvocationContext
 ): Promise<string> {
   const dir = path.join(root, evidenceHost(host), "evidence");
   await fs.mkdir(dir, { recursive: true });
@@ -212,6 +214,11 @@ export async function writeEvidenceFile(
           contentSha256: createHash("sha256").update(content).digest("hex"),
           operationStatus: "completed",
           fidelity: "sanitized display evidence",
+          ...(invocation ? {
+            invocationId: invocation.invocationId,
+            sessionId: invocation.sessionId,
+            buildId: process.env.MORPHEUS_BUILD_ID ?? packageMetadata.version,
+          } : {}),
         },
       }
     : { data: payload, receipt: { id: randomUUID(), recordedAt: new Date(timestamp).toISOString(), operationStatus: "completed", fidelity: "sanitized display evidence" } };
@@ -286,17 +293,24 @@ function defaultDeps(): ReconDeps {
   };
 }
 
-async function writeEvidence(deps: ReconDeps, host: string, payload: unknown, startedAt: number): Promise<string> {
+async function writeEvidence(
+  deps: ReconDeps,
+  host: string,
+  payload: unknown,
+  startedAt: number,
+  invocation?: ToolInvocationContext
+): Promise<string> {
   const receipt = payload && typeof payload === "object" && !Array.isArray(payload)
     ? { ...(payload as Record<string, unknown>), elapsedMs: Math.max(0, deps.now() - startedAt) }
     : payload;
-  return writeEvidenceFile(host, receipt, deps.evidenceRoot, deps.evidenceDbPath);
+  return writeEvidenceFile(host, receipt, deps.evidenceRoot, deps.evidenceDbPath, invocation);
 }
 
 export async function runRecon(
   params: ReconParams,
   engagement: Engagement,
-  deps: ReconDeps = defaultDeps()
+  deps: ReconDeps = defaultDeps(),
+  invocation?: ToolInvocationContext
 ): Promise<string> {
   const startedAt = deps.now();
   const base = baseUrl(params.target);
@@ -328,7 +342,7 @@ export async function runRecon(
       status: snapshot.status,
       headers: snapshot.headers,
       bodyExcerpt: snapshot.body.slice(0, 4000),
-    }, startedAt);
+    }, startedAt, invocation);
     return [
       `headers · ${base} · ${snapshot.status} · ${snapshot.body.length}b`,
       `server: ${summary.server || "unknown"}`,
@@ -369,7 +383,7 @@ export async function runRecon(
       target: base,
       engagement: engagement.id,
       results,
-    }, startedAt);
+    }, startedAt, invocation);
     const lines = [
       `paths · ${base} · ${paths.length} tried · ${interesting.length} interesting`,
       ...interesting.slice(0, 40).map((result) => `${result.status} ${result.route} ${result.bytes}b${result.location ? ` -> ${result.location}` : ""}`),
@@ -389,7 +403,7 @@ export async function runRecon(
     target: host,
     engagement: engagement.id,
     hosts: resolved,
-  }, startedAt);
+  }, startedAt, invocation);
   return [
     `subdomains · ${host} · ${certificateHosts.length} candidates · ${live.length} live`,
     ...live.slice(0, 40).map((entry) => `${entry.host} -> ${entry.addresses[0]}`),
@@ -422,7 +436,7 @@ export function createSecurityReconTool(): ToolDefinition {
       },
       required: ["mode", "target"],
     },
-    execute: async (args, cwd, signal) => {
+    execute: async (args, cwd, signal, invocation) => {
       const engagement = await loadEngagement(cwd ?? process.cwd());
       if (!engagement) {
         return "Error: no engagement scope found. Create .morpheus/engagement.json with /attack before probing.";
@@ -439,7 +453,8 @@ export function createSecurityReconTool(): ToolDefinition {
             paths: Array.isArray(args.paths) ? args.paths.map(String) : [],
           },
           engagement,
-          { ...defaultDeps(), signal }
+          { ...defaultDeps(), signal },
+          invocation
         );
       } catch (error) {
         return `Error: ${formatError(error)}`;

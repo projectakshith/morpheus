@@ -111,7 +111,9 @@ test("out-of-scope targets are refused", async () => {
 
 test("headers mode returns a summary and writes evidence", async () => {
   await withDeps(async (deps, root) => {
-    const result = await runRecon({ mode: "headers", target: "example.edu" }, engagement, deps);
+    const result = await runRecon({ mode: "headers", target: "example.edu" }, engagement, deps, {
+      invocationId: "call_fixture_1", sessionId: "session_fixture_1", startedAt: NOW,
+    });
     assert.match(result, /nginx/);
     assert.match(result, /PHP\/8.2/);
     assert.match(result, /missing headers: content-security-policy/);
@@ -119,6 +121,9 @@ test("headers mode returns a summary and writes evidence", async () => {
     assert.equal(files.length, 1);
     const artifact = JSON.parse(await fs.readFile(path.join(root, "example.edu", "evidence", files[0]), "utf8"));
     assert.equal(artifact.receipt.operationStatus, "completed");
+    assert.equal(artifact.receipt.invocationId, "call_fixture_1");
+    assert.equal(artifact.receipt.sessionId, "session_fixture_1");
+    assert.equal(typeof artifact.receipt.buildId, "string");
     assert.equal(artifact.elapsedMs, 0);
     assert.match(artifact.receipt.contentSha256, /^[a-f0-9]{64}$/);
   });
