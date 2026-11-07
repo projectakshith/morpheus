@@ -196,6 +196,7 @@ export interface ScopedHttpDeps {
   now?: () => Date;
   evidenceRoot?: string;
   resolveHost?: (host: string) => Promise<string[]>;
+  signal?: AbortSignal;
 }
 
 export { isPrivateAddress };
@@ -247,7 +248,7 @@ function displayUrl(value: string): string {
   }
 }
 
-async function throttle(key: string, requestsPerSecond: number): Promise<void> {
+async function throttle(key: string, requestsPerSecond: number, signal?: AbortSignal): Promise<void> {
   const limit = Math.max(1, Math.floor(requestsPerSecond));
   while (true) {
     const now = Date.now();
@@ -258,7 +259,12 @@ async function throttle(key: string, requestsPerSecond: number): Promise<void> {
       return;
     }
     const waitMs = Math.max(5, 1000 - (now - recent[0]) + 5);
-    await new Promise((resolve) => setTimeout(resolve, waitMs));
+    await new Promise<void>((resolve, reject) => {
+      if (signal?.aborted) return reject(new Error("Scoped HTTP request cancelled while rate limited."));
+      const timer = setTimeout(() => { signal?.removeEventListener("abort", abort); resolve(); }, waitMs);
+      const abort = () => { clearTimeout(timer); signal?.removeEventListener("abort", abort); reject(new Error("Scoped HTTP request cancelled while rate limited.")); };
+      signal?.addEventListener("abort", abort, { once: true });
+    });
   }
 }
 
@@ -357,7 +363,6 @@ export async function executeScopedHttpRequest(
   deps: ScopedHttpDeps = {}
 ): Promise<ToolResult> {
   const fetchImpl = deps.fetchImpl ?? fetch;
-  const now = deps.now?.() ?? new Date();
   const method = String(params.method ?? "GET").trim().toUpperCase();
   if (!(SCOPED_HTTP_METHODS as readonly string[]).includes(method)) {
     throw new Error(`Unsupported HTTP method: ${method}`);
@@ -396,6 +401,9 @@ export async function executeScopedHttpRequest(
 
   const timeoutMs = Math.min(60_000, Math.max(1_000, Number(params.timeoutMs ?? 15_000) || 15_000));
   const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  if (deps.signal?.aborted) controller.abort();
+  else deps.signal?.addEventListener("abort", onAbort, { once: true });
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const redirects: Array<{ from: string; status: number; to: string }> = [];
   let finalResponse: Response | null = null;
@@ -404,12 +412,12 @@ export async function executeScopedHttpRequest(
   try {
     for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
       const parsed = parseScopedUrl(currentUrl);
-      const decision = checkTarget(engagement, parsed.toString(), currentMethod, now);
+      const decision = checkTarget(engagement, parsed.toString(), currentMethod, deps.now?.() ?? new Date());
       if (!decision.allowed) {
         throw new Error(`Scope denied for ${parsed.hostname}: ${decision.reason}`);
       }
       await assertPublicResolution(parsed.hostname, engagement, deps);
-      await throttle(`${engagement.id}:${parsed.hostname}`, engagement.maxRequestsPerSecond);
+      await throttle(`${engagement.id}:${parsed.hostname}`, engagement.maxRequestsPerSecond, controller.signal);
       const response = await fetchImpl(parsed.toString(), {
         method: currentMethod,
         headers: currentHeaders,
@@ -463,12 +471,14 @@ export async function executeScopedHttpRequest(
       evidenceRoot: deps.evidenceRoot,
     });
   } catch (error) {
+    if (deps.signal?.aborted) throw new Error("Scoped HTTP request cancelled.");
     if (error instanceof Error && error.name === "AbortError") {
       throw new Error(`Scoped HTTP request timed out after ${timeoutMs}ms.`);
     }
     throw error;
   } finally {
     clearTimeout(timer);
+    deps.signal?.removeEventListener("abort", onAbort);
   }
 }
 
@@ -492,13 +502,13 @@ export function createSecurityHttpTool(): ToolDefinition {
       },
       required: ["url"],
     },
-    execute: async (args, cwd) => {
+    execute: async (args, cwd, signal) => {
       const engagement = await loadEngagement(cwd ?? process.cwd());
       if (!engagement) {
         return "Error: no engagement scope found. Run `/attack <host> --auth <reference>` before probing.";
       }
       try {
-        return await executeScopedHttpRequest(args as unknown as HttpRequestParams, engagement);
+        return await executeScopedHttpRequest(args as unknown as HttpRequestParams, engagement, { signal });
       } catch (error) {
         return `Error: ${formatError(error)}`;
       }

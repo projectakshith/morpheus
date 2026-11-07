@@ -74,7 +74,7 @@ test("scoped HTTP checks the engagement and follows in-scope redirects", async (
   const { createEngagement } = await import("../src/core/engagement");
   const { executeScopedHttpRequest } = await import("../src/tools/http");
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "morpheus-scoped-http-"));
-  const engagement = createEngagement({ target: "127.0.0.1", authorizedBy: "TEST-1" });
+  const engagement = createEngagement({ target: "127.0.0.1", authorizedBy: "TEST-1", allowPrivateTargets: true });
   const server = http.createServer((req, res) => {
     if (req.url === "/start") {
       res.writeHead(302, { Location: "/final" });
@@ -104,11 +104,29 @@ test("scoped HTTP checks the engagement and follows in-scope redirects", async (
   }
 });
 
+test("scoped HTTP propagates caller cancellation to an in-flight request", async () => {
+  const { createEngagement } = await import("../src/core/engagement");
+  const { executeScopedHttpRequest } = await import("../src/tools/http");
+  const controller = new AbortController();
+  const engagement = createEngagement({ target: "example.edu", authorizedBy: "TEST-CANCEL" });
+  const request = executeScopedHttpRequest({ url: "https://example.edu/", method: "GET" }, engagement, {
+    signal: controller.signal,
+    fetchImpl: async (_url, init) => await new Promise<Response>((_resolve, reject) => {
+      const signal = init?.signal as AbortSignal;
+      const abort = () => reject(new DOMException("aborted", "AbortError"));
+      if (signal.aborted) abort();
+      else signal.addEventListener("abort", abort, { once: true });
+    }),
+  });
+  setTimeout(() => controller.abort(), 10);
+  await assert.rejects(request, /cancelled/);
+});
+
 test("scoped HTTP blocks a redirect that leaves the engagement", async () => {
   const { createEngagement } = await import("../src/core/engagement");
   const { executeScopedHttpRequest } = await import("../src/tools/http");
   const os = await import("node:os");
-  const engagement = createEngagement({ target: "127.0.0.1", authorizedBy: "TEST-2" });
+  const engagement = createEngagement({ target: "127.0.0.1", authorizedBy: "TEST-2", allowPrivateTargets: true });
   let finalRequests = 0;
   const server = http.createServer((req, res) => {
     if (req.url === "/hop") {
@@ -139,7 +157,7 @@ test("scoped HTTP blocks a redirect that leaves the engagement", async () => {
 test("scoped HTTP rejects methods outside the engagement", async () => {
   const { createEngagement } = await import("../src/core/engagement");
   const { executeScopedHttpRequest } = await import("../src/tools/http");
-  const engagement = createEngagement({ target: "127.0.0.1", authorizedBy: "TEST-3" });
+  const engagement = createEngagement({ target: "127.0.0.1", authorizedBy: "TEST-3", allowPrivateTargets: true });
   await assert.rejects(
     () => executeScopedHttpRequest({ url: "http://127.0.0.1:1/", method: "POST" }, engagement),
     /Method POST is not allowed/
@@ -149,7 +167,7 @@ test("scoped HTTP rejects methods outside the engagement", async () => {
 test("scoped HTTP rejects credential URLs and Host overrides", async () => {
   const { createEngagement } = await import("../src/core/engagement");
   const { executeScopedHttpRequest } = await import("../src/tools/http");
-  const engagement = createEngagement({ target: "127.0.0.1", authorizedBy: "TEST-4" });
+  const engagement = createEngagement({ target: "127.0.0.1", authorizedBy: "TEST-4", allowPrivateTargets: true });
   await assert.rejects(
     () => executeScopedHttpRequest({ url: "http://user:pass@127.0.0.1/", method: "GET" }, engagement),
     /Credentials in the URL/
@@ -167,7 +185,7 @@ test("scoped HTTP redacts sensitive request headers in evidence", async () => {
   const { createEngagement } = await import("../src/core/engagement");
   const { executeScopedHttpRequest } = await import("../src/tools/http");
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "morpheus-scoped-http-redact-"));
-  const engagement = createEngagement({ target: "127.0.0.1", authorizedBy: "TEST-5" });
+  const engagement = createEngagement({ target: "127.0.0.1", authorizedBy: "TEST-5", allowPrivateTargets: true });
   const server = http.createServer((_req, res) => {
     res.writeHead(200, { "Content-Type": "text/plain" });
     res.end("ok");
@@ -195,7 +213,7 @@ test("scoped HTTP redacts sensitive request headers in evidence", async () => {
 test("scoped HTTP neutralizes terminal escape sequences from target bodies", async () => {
   const { createEngagement } = await import("../src/core/engagement");
   const { executeScopedHttpRequest } = await import("../src/tools/http");
-  const engagement = createEngagement({ target: "127.0.0.1", authorizedBy: "TEST-6" });
+  const engagement = createEngagement({ target: "127.0.0.1", authorizedBy: "TEST-6", allowPrivateTargets: true });
   const server = http.createServer((_req, res) => {
     res.writeHead(200, { "Content-Type": "text/plain" });
     res.end("\u001b[31mowned\u001b[0m");
@@ -218,7 +236,7 @@ test("scoped HTTP neutralizes terminal escape sequences from target bodies", asy
 test("scoped HTTP strips credentials when a redirect changes origin", async () => {
   const { createEngagement } = await import("../src/core/engagement");
   const { executeScopedHttpRequest } = await import("../src/tools/http");
-  const engagement = createEngagement({ target: "127.0.0.1", authorizedBy: "TEST-7" });
+  const engagement = createEngagement({ target: "127.0.0.1", authorizedBy: "TEST-7", allowPrivateTargets: true });
   let finalAuthorization: string | undefined;
   let firstAuthorization: string | undefined;
   const finalServer = http.createServer((req, res) => {
