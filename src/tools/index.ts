@@ -84,6 +84,11 @@ export function createTools(
   }
 
   if (getSecuritySession().active) {
+    // Attack-mode network traffic must use the engagement-scoped adapter.
+    // Shell can launch arbitrary network clients and cannot inherit that scope.
+    delete tools.http_request;
+    delete tools.bash;
+    delete tools.uplink_browse;
     tools.arm_engagement = createArmEngagementTool(options.operatorMessages ?? [], options.onEngagementArmed);
     tools.http_probe = createSecurityHttpTool();
     tools.security_recon = createSecurityReconTool();
