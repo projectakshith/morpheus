@@ -40,7 +40,11 @@ export function quotaSummary(provider: string, details?: Record<string, unknown>
       parts.push(`credit $${Math.max(0, limit - used).toFixed(2)} left`);
     }
   }
-  if (!parts.length) return "quota: unavailable";
+  if (!parts.length) {
+    if (provider === "claude") return "quota: waiting for Claude usage data";
+    if (provider === "antigravity") return "quota: not exposed by Neo";
+    return "quota: unavailable";
+  }
   if (fiveHour !== null && typeof details?.fiveHourResetsAt === "string") {
     const reset = new Date(details.fiveHourResetsAt);
     if (Number.isFinite(reset.getTime())) {
@@ -58,7 +62,7 @@ export function UsageFooter({ usage, model, baseURL, isLocal, width, height }: {
   width: number;
   height: number;
 }) {
-  const category = isLocal ? "local" : providerOf(model);
+  const category = isLocal ? "local" : providerOf(model, AVAILABLE_MODELS);
   const provider = category === "cloud" ? "openrouter" : category;
   const [quota, setQuota] = useState<{ key: string; text: string } | null>(null);
   const key = `${baseURL}:${provider}`;
