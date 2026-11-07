@@ -101,6 +101,24 @@ test("security state saves with owner-only permissions and reloads", async () =>
   });
 });
 
+test("security state compare-and-swap rejects a stale concurrent revision", async () => {
+  await withDir(async (dir) => {
+    const initial = updateSecurityState(emptySecurityState("eng-cas", NOW), { objective: "initial" }, NOW);
+    await saveSecurityState(initial, dir);
+    const left = updateSecurityState(initial, { objective: "left" }, NOW);
+    const right = updateSecurityState(initial, { objective: "right" }, NOW);
+    const results = await Promise.allSettled([
+      saveSecurityState(left, dir, initial.revision),
+      saveSecurityState(right, dir, initial.revision),
+    ]);
+    assert.equal(results.filter((result) => result.status === "fulfilled").length, 1);
+    assert.equal(results.filter((result) => result.status === "rejected").length, 1);
+    const loaded = await loadSecurityState("eng-cas", dir);
+    assert.equal(loaded.revision, 2);
+    assert.ok(["left", "right"].includes(loaded.objective));
+  });
+});
+
 test("security state isolates engagements and migrates matching legacy ledgers", async () => {
   await withDir(async (dir) => {
     await saveSecurityState(updateSecurityState(emptySecurityState("eng-1", NOW), { objective: "first" }, NOW), dir);

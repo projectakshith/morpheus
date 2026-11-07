@@ -1,7 +1,9 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { createHash } from "node:crypto";
 import type { ToolDefinition } from "./types";
 import { formatError } from "../utils/errors";
+import { commitFileSnapshot } from "../utils/atomicFile";
 import { loadEngagement } from "./engagement";
 import { sanitizePromptValue } from "./securityPrompt";
 
@@ -218,14 +220,32 @@ export async function loadSecurityState(engagementId: string, cwd: string = proc
   );
 }
 
-export async function saveSecurityState(state: SecurityState, cwd: string = process.cwd()): Promise<string> {
+export async function saveSecurityState(
+  state: SecurityState,
+  cwd: string = process.cwd(),
+  expectedRevision?: number
+): Promise<string> {
   const next = normalize(state);
   const filePath = securityStatePath(cwd, next.engagementId);
   await fs.mkdir(path.dirname(filePath), { recursive: true });
-  const tmpPath = `${filePath}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`;
-  await fs.writeFile(tmpPath, `${JSON.stringify(next, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
-  await fs.chmod(tmpPath, 0o600);
-  await fs.rename(tmpPath, filePath);
+  let currentRaw: string | null = null;
+  try {
+    currentRaw = await fs.readFile(filePath, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  if (expectedRevision !== undefined) {
+    const actualRevision = currentRaw === null ? 0 : Number((JSON.parse(currentRaw) as { revision?: unknown }).revision);
+    if (actualRevision !== expectedRevision) {
+      throw new Error(`Security state changed since revision ${expectedRevision}; re-read and retry.`);
+    }
+    if (next.revision !== expectedRevision + 1) {
+      throw new Error(`Security state update must advance revision ${expectedRevision} to ${expectedRevision + 1}.`);
+    }
+  }
+  const expectedHash = currentRaw === null ? null : createHash("sha256").update(currentRaw).digest("hex");
+  await commitFileSnapshot(filePath, `${JSON.stringify(next, null, 2)}\n`, expectedHash);
+  await fs.chmod(filePath, 0o600);
   return filePath;
 }
 
@@ -522,7 +542,7 @@ export function createSecurityStateTool(onState?: (state: SecurityState) => void
         } else {
           throw new Error(`Unknown action: ${action}.`);
         }
-        const filePath = await saveSecurityState(state, cwd);
+        const filePath = await saveSecurityState(state, cwd, state.revision - 1);
         onState?.(state);
         return {
           output: `${formatSecurityStateBlock(state, true)}\nstate file: ${path.relative(cwd, filePath)}`,
