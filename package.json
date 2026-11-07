@@ -3,15 +3,16 @@
   "version": "0.1.0",
   "description": "Agentic coding harness inspired by The Matrix",
   "type": "module",
+  "files": ["bin/morpheus.mjs", "src/", "dist/", "README.md", "LICENSE"],
   "bin": {
-    "morpheus": "./bin/morpheus.mjs"
+    "morpheus": "./dist/bin/morpheus.js"
   },
-  "main": "./dist/index.js",
-  "types": "./dist/index.d.ts",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "default": "./dist/index.js"
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
     },
     "./client": "./src/client/index.ts"
   },
@@ -19,7 +20,8 @@
     "dev": "tsx bin/morpheus.ts",
     "test": "tsx --test \"test/**/*.test.ts\"",
     "eval:format": "tsx evals/formatEval.ts",
-    "build": "tsc && node scripts/copy-field-guide.mjs",
+    "build": "tsc && node scripts/fix-esm-imports.mjs && node scripts/copy-field-guide.mjs",
+    "prepack": "npm run build",
     "typecheck": "tsc --noEmit"
   },
   "keywords": [
