@@ -14,6 +14,15 @@ export function diagramViewport(lines: string[], x: number, y: number, width: nu
   return lines.slice(y, y + height).map(line => sliceCells(line, x, width));
 }
 
+export function diagramWheelAction(button: number): { axis: "x" | "y"; delta: number } | null {
+  const wheel = button & ~28;
+  if (wheel === 64) return { axis: "y", delta: -3 };
+  if (wheel === 65) return { axis: "y", delta: 3 };
+  if (wheel === 66) return { axis: "x", delta: -3 };
+  if (wheel === 67) return { axis: "x", delta: 3 };
+  return null;
+}
+
 export function DiagramModal({ source, width, height, onClose, externalOffset = 0, onScrollChange, externalX = 0, onScrollXChange, zoom = 1, onZoomChange }: {
   source: string; width: number; height: number; onClose: () => void;
   externalOffset?: number; onScrollChange: (offset: number) => void;
@@ -68,12 +77,15 @@ export function DiagramModal({ source, width, height, onClose, externalOffset = 
         ? pending.slice(trailingEscape)
         : "";
       for (const button of events) {
-        const wheel = button & ~28;
-        if (wheel === 64 || wheel === 65) {
-          if (button & 16) zoomTo(Math.max(0.6, Math.min(2, zoom + (wheel === 64 ? -0.1 : 0.1))));
-          else onScrollChange(Math.max(0, y + (wheel === 64 ? -3 : 3)));
-        } else if (wheel === 66) onScrollXChange(Math.max(0, x - 3));
-        else if (wheel === 67) onScrollXChange(x + 3);
+        const action = diagramWheelAction(button);
+        if (!action) continue;
+        if (action.axis === "y" && button & 16) {
+          zoomTo(Math.max(0.6, Math.min(2, zoom + (action.delta < 0 ? -0.1 : 0.1))));
+        } else if (action.axis === "y") {
+          onScrollChange(Math.max(0, y + action.delta));
+        } else {
+          onScrollXChange(Math.max(0, x + action.delta));
+        }
       }
     };
     process.stdin.on("data", onData);

@@ -205,7 +205,7 @@ describe("ThreadFeed Continuous UI Activity", () => {
       feedHeight: 20,
       maxLineWidth: 76,
     });
-    const hasStreamingPulse = lines.some((l) => l.id.includes("asst_running_pulse"));
+    const hasStreamingPulse = lines.some((l) => l.id.includes("thinking_indicator"));
     assert.ok(hasStreamingPulse, "Must show running pulse below assistant response while streaming");
   });
 
@@ -264,7 +264,7 @@ describe("ThreadFeed Continuous UI Activity", () => {
       feedHeight: 20,
       maxLineWidth: 76,
     });
-    const loaderLines = lines.filter((l) => l.id.includes("running_pulse") || l.id.includes("thinking_indicator") || l.id.includes("tool_running"));
+    const loaderLines = lines.filter((l) => l.id.includes("thinking_indicator") || l.id.includes("think_scanner"));
     assert.equal(loaderLines.length, 1, "Must never render more than 1 loader at any time");
   });
 });

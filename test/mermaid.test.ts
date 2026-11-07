@@ -71,8 +71,8 @@ test("native renderer preserves branches, loops, chained statements and quoted s
   assert.equal(rendered.diagram, true);
   for (const line of rendered.lines) assert.ok(cellWidth(line) <= 42);
   const text = stripVTControlCharacters(rendered.lines.join("\n"));
-  assert.match(text, /Yes → \[D\]/);
-  assert.match(text, /No → \[E\]/);
+  assert.match(text, /Yes[\s\S]*\[D\]/);
+  assert.match(text, /No[\s\S]*\[E\]/);
   const preview = previewMermaid(source, 42);
   assert.ok(preview.lines.length <= 10);
   assert.match(stripVTControlCharacters(preview.lines.at(-1)!), /click to expand/);

@@ -65,8 +65,9 @@ describe("formatCuaWindowState", () => {
 describe("tool screenshots in history", () => {
   it("keeps only the newest screenshot attached", () => {
     const pruned = dropOldToolVisuals([visual(1), { role: "assistant", content: "ok" }, visual(2)], 1);
-    assert.equal(typeof pruned[0].content, "string");
-    assert.match(String(pruned[0].content), /Image removed/);
+    assert.ok(Array.isArray(pruned[0].content));
+    assert.ok(!pruned[0].content.some((part: any) => part?.type === "image_url" || part?.type === "image"));
+    assert.ok(pruned[0].content.some((part: any) => part?.type === "text" && /Earlier image omitted/.test(part.text)));
     assert.ok(Array.isArray(pruned[2].content));
     assert.ok(isToolVisualMessage(pruned[0]));
   });

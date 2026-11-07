@@ -122,7 +122,7 @@ test("delegate_tasks tool parses tasks with Matrix program and auto-infers role"
     process.cwd()
   );
 
-  assert.ok(result.includes("⬡ Merovingian (explore) · coordinator-model"));
+  assert.ok(result.includes("Merovingian · explore · coordinator-model"));
   assert.ok(result.includes("Causality map completed: 2 dependents identified."));
   assert.ok(executedPrompt.includes("Matrix Program: ⬡ The Merovingian (Merovingian)"));
   assert.ok(executedPrompt.includes("Check downstream callers of handleStream"));

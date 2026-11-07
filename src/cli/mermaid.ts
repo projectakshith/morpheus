@@ -95,7 +95,7 @@ function color(hex: string, text: string): string {
 
 /** Spatial, layered terminal chart with boxed nodes and orthogonal connectors. */
 export function terminalMermaid(source: string, availableWidth: number, previewDepth = Number.POSITIVE_INFINITY, zoom = 1): { lines: string[]; diagram: boolean } {
-  const width = Math.max(20, Math.min(Number.isFinite(availableWidth) ? availableWidth : 100, 600));
+  const width = Math.max(16, Math.min(Number.isFinite(availableWidth) ? availableWidth : 100, 600));
   const ascii = getGlyphMode() === "ascii";
   try {
     const graph = parseFlowchart(source);
@@ -153,9 +153,9 @@ export function terminalMermaid(source: string, availableWidth: number, previewD
       return count;
     };
     const totalLeaves = Math.max(1, layoutRoots.reduce((sum, root) => sum + leafCount(root), 0));
-    const baseGap = 4;
-    const baseCardWidth = Math.max(18, Math.min(46, Math.floor((width - baseGap * (totalLeaves - 1)) / totalLeaves)));
-    const gap = Math.max(2, Math.round(baseGap * zoom));
+    const baseGap = 2;
+    const baseCardWidth = Math.max(6, Math.min(46, Math.floor((width - baseGap * (totalLeaves - 1)) / totalLeaves)));
+    const gap = Math.max(1, Math.round(baseGap * zoom));
     // Zoom changes chart spacing only; keep card geometry and label wrapping stable.
     const cardWidth = baseCardWidth;
     const naturalWidth = totalLeaves * (cardWidth + gap) - gap;
@@ -184,7 +184,7 @@ export function terminalMermaid(source: string, availableWidth: number, previewD
     for (const node of graph.nodes) {
       if (!visited.has(node.id)) continue;
       const boxWidth = cardWidth;
-      const inner = Math.max(10, boxWidth - 4);
+      const inner = Math.max(1, boxWidth - 4);
       const label = `[${node.id}] ${node.decision ? (ascii ? "? " : "◇ ") : ""}${node.label}`;
       const content = wrapCells(label, inner);
       const top = ascii ? `+${"-".repeat(boxWidth - 2)}+` : `┌${"─".repeat(boxWidth - 2)}┐`;
@@ -284,7 +284,7 @@ export function terminalMermaid(source: string, availableWidth: number, previewD
         output.push(color(theme.muted, wrapCells(label, width)[0] ?? label));
       }
     }
-    return { lines: output, diagram: true };
+    return { lines: output.map(line => cellWidth(line) > width ? truncateCells(line, width) : line), diagram: true };
   } catch {
     return { lines: ["Source view · unsupported or incomplete flowchart", ...source.split("\n").flatMap(line => wrapCells(sanitizeOutputLine(line), width))], diagram: false };
   }
@@ -299,6 +299,6 @@ export function previewMermaid(source: string, width: number): { lines: string[]
   const graph = (() => { try { return parseFlowchart(source); } catch { return undefined; } })();
   const summary = graph ? `${graph.nodes.length} nodes · ${graph.edges.length} connections` : "Mermaid source";
   const safeWidth = Math.max(1, width);
-  const lines = result.lines.slice(0, 12).map(line => sliceCells(line, 0, safeWidth));
+  const lines = result.lines.slice(0, 9).map(line => sliceCells(line, 0, safeWidth));
   return { lines: [...lines, color(theme.muted, wrapCells(`${summary} · click to expand`, safeWidth)[0])], diagram: true };
 }
