@@ -2,16 +2,12 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import type { TokenUsage } from "./types";
+import { redactSensitiveData, redactSensitiveText } from "../utils/redaction";
 
 export const LOGS_DIR = path.join(os.homedir(), ".morpheus", "logs");
 
 function redactError(error: string): string {
-  return error
-    .replace(/(Bearer\s+)[^\s"',}]+/gi, "$1[REDACTED]")
-    .replace(/([?&](?:api[_-]?key|access[_-]?token|refresh[_-]?token|key|token)=)[^&\s]+/gi, "$1[REDACTED]")
-    .replace(/((?:api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret)\s*["']?\s*[:=]\s*["']?)[^"',\s}]+/gi, "$1[REDACTED]")
-    .replace(/\b(?:sk-(?:ant-)?|AIza)[A-Za-z0-9_-]{12,}\b/g, "[REDACTED]")
-    .slice(0, 2000);
+  return redactSensitiveText(error).slice(0, 2000);
 }
 
 export class SessionLogger {
@@ -66,7 +62,7 @@ export class SessionLogger {
   }
 
   async logToolCall(step: number, name: string, args: Record<string, unknown>) {
-    const serializedArgs = redactError(JSON.stringify(args, null, 2));
+    const serializedArgs = redactError(JSON.stringify(redactSensitiveData(args), null, 2));
     this.buffer.push(`[TOOL CALL] ${name}\nArguments:\n${serializedArgs}`);
     await this.flush();
   }

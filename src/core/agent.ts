@@ -22,6 +22,7 @@ import { createDelegateTasksTool, createSubagentRunnerOptions, resolveSubagentOp
 import { classifyTaskArchetype, getWorkflow, formatWorkflowPrompt } from "./workflows";
 import { saveWorkflowArtifact } from "./artifacts";
 import { parseToolArguments, invalidToolArguments } from "./toolArguments";
+import { redactSensitiveText, redactToolArguments } from "../utils/redaction";
 import { permissionReason } from "./permissions";
 import {
   calculateInitialStepBudget,
@@ -189,7 +190,7 @@ async function executeToolSafely(
 
   try {
     const res = await tool.execute(args, cwd, signal);
-    const output = typeof res === "string" ? res : res.output;
+    const output = redactSensitiveText(typeof res === "string" ? res : res.output);
     const isError = isToolError(
       output,
       typeof res === "object" ? (res.metadata?.isError as boolean) : undefined
@@ -208,7 +209,7 @@ async function executeToolSafely(
         metadata: { ...metadata, truncated: true, captureFailed: true } };
     }
   } catch (err: unknown) {
-    return { output: `Error: ${formatError(err)}`, isError: true };
+    return { output: `Error: ${redactSensitiveText(formatError(err))}`, isError: true };
   }
 }
 
@@ -857,7 +858,10 @@ export async function runAgent(
     workingMessages.push({
       role: "assistant",
       content: assistantContent || null,
-      tool_calls: toolCalls,
+      tool_calls: toolCalls.map((call) => ({
+        ...call,
+        function: { ...call.function, arguments: redactToolArguments(call.function.arguments) },
+      })),
     });
 
     /* Start consecutive independent reads/fetches and non-conflicting file edits
