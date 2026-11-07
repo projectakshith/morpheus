@@ -402,9 +402,10 @@ class McpConnection {
     return client;
   }
 
-  async call(name: string, args: Record<string, unknown>): Promise<any> {
+  async call(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<any> {
     const client = await this.connect();
-    return client.callTool({ name, arguments: args });
+    if (signal?.aborted) throw new Error("MCP call cancelled before dispatch.");
+    return client.callTool({ name, arguments: args }, signal ? { signal } : undefined);
   }
 
   async close(): Promise<void> {
@@ -416,10 +417,11 @@ class McpConnection {
 async function callCua(
   connection: McpConnection,
   name: string,
-  args: Record<string, unknown>
+  args: Record<string, unknown>,
+  signal?: AbortSignal
 ): Promise<{ result: any; notes: string[] }> {
   const notes: string[] = [];
-  let result = await connection.call(name, args);
+  let result = await connection.call(name, args, signal);
   const structured = result?.structuredContent as Record<string, any> | undefined;
 
   if (
@@ -436,7 +438,7 @@ async function callCua(
       target: { kind: "window", pid: center.pid, window_id: center.windowId },
     };
     for (const key of ["element_token", "action", "pid", "window_id", "scope"]) delete retryArgs[key];
-    result = await connection.call(name, retryArgs);
+    result = await connection.call(name, retryArgs, signal);
     notes.push(`[Morpheus] The accessibility press looked like a no-op, so it was retried as a pixel click at (${center.x}, ${center.y}).`);
   } else if (
     name === "type_text" &&
@@ -450,7 +452,7 @@ async function callCua(
       delete retryArgs.x;
       delete retryArgs.y;
     }
-    result = await connection.call(name, retryArgs);
+    result = await connection.call(name, retryArgs, signal);
     if (result?.structuredContent?.code === "type_text_incomplete" && Number(result.structuredContent.delivered_chars) === 0) {
       notes.push("[Morpheus] Keystrokes are not reaching this app in background or foreground mode. Do not retry typing here: use a URL with a query (shell `open`), set_value on a native field, or ask the user to run `cua-driver permissions grant`.");
     }
@@ -461,7 +463,7 @@ async function callCua(
     args.delivery_mode !== "foreground" &&
     /foreground/i.test(JSON.stringify(result?.content ?? ""))
   ) {
-    result = await connection.call(name, { ...args, delivery_mode: "foreground" });
+    result = await connection.call(name, { ...args, delivery_mode: "foreground" }, signal);
     notes.push(`[Morpheus] Background key delivery was refused, so it was retried with delivery_mode "foreground".`);
   }
   return { result, notes };
@@ -591,8 +593,8 @@ async function buildRegistry(config: McpConfig, key: string): Promise<McpRegistr
               callArgs = { ...args, repo };
             }
             const { result, notes } = isCua
-              ? await callCua(connection, remote.name, normalizeCuaArgs(callArgs, supportsTarget))
-              : { result: await connection.call(remote.name, callArgs), notes: [] as string[] };
+              ? await callCua(connection, remote.name, normalizeCuaArgs(callArgs, supportsTarget), signal)
+              : { result: await connection.call(remote.name, callArgs, signal), notes: [] as string[] };
             const formatted = formatResult(result, remote.name, isCua);
             const repoNote = supportsRepo && typeof callArgs.repo === "string" ? `[MCP repo: ${callArgs.repo}]\n` : "";
             const output = `${repoNote}${notes.length > 0 ? `${notes.join("\n")}\n` : ""}${formatted.text}`;
