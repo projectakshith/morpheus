@@ -173,6 +173,23 @@ test("Tools: bash execution", async () => {
   assert.equal(res.output.trim(), "morpheus test");
 });
 
+test("bash keeps bounded full output in the spill and redacts before persistence", async () => {
+  const fs = await import("node:fs/promises");
+  const result = await executeBash({
+    command: `python3 -c 'import sys; sys.stdout.write("A"*40000 + "MIDDLE_MARKER\\nTOKEN=syntheticsecret\\n" + "B"*40000)'`,
+  });
+  assert.equal(result.status, "success");
+  assert.equal(result.metadata?.captureTruncated, false);
+  assert.equal(result.metadata?.captureLimitBytes, 16 * 1024 * 1024);
+  assert.equal(typeof result.metadata?.outputPath, "string");
+  const outputPath = String(result.metadata?.outputPath);
+  const spill = await fs.readFile(outputPath, "utf8");
+  assert.match(spill, /MIDDLE_MARKER/);
+  assert.match(spill, /TOKEN=\[REDACTED\]/);
+  assert.doesNotMatch(spill, /syntheticsecret/);
+  await fs.rm(outputPath, { force: true });
+});
+
 test("Tools: listDir tree traversal", async (t) => {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "morpheus-list-"));
   await fs.mkdir(path.join(tmpDir, "src", "nested"), { recursive: true });

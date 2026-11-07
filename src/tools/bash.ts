@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import path from "node:path";
 import { truncateOutput } from "./construct";
+import { redactSensitiveText } from "../utils/redaction";
 import type { ToolDefinition, ToolResult } from "../core/types";
 import { formatError } from "../utils/errors";
 
@@ -216,7 +217,7 @@ export async function executeBash(
 ): Promise<ToolResult> {
   const timeoutMs = params.timeoutMs ?? 60_000;
   if (signal?.aborted) {
-    return { output: "[Command cancelled before execution.]", metadata: { cancelled: true } };
+    return { output: "[Command cancelled before execution.]", status: "cancelled", metadata: { cancelled: true, effect: "none" } };
   }
 
   return new Promise((resolve) => {
@@ -233,9 +234,10 @@ export async function executeBash(
     const HEAD_LIMIT = 32 * 1024;
     const TAIL_LIMIT = 96 * 1024;
     const streams = {
-      stdout: { head: "", tail: "", bytes: 0 },
-      stderr: { head: "", tail: "", bytes: 0 },
+      stdout: { head: "", tail: "", bytes: 0, full: [] as Buffer[], fullBytes: 0 },
+      stderr: { head: "", tail: "", bytes: 0, full: [] as Buffer[], fullBytes: 0 },
     };
+    const MAX_CAPTURE_BYTES = 16 * 1024 * 1024;
     let settled = false;
     let stopReason: "timeout" | "cancelled" | undefined;
     let killTimer: NodeJS.Timeout | undefined;
@@ -243,6 +245,12 @@ export async function executeBash(
     const capture = (name: "stdout" | "stderr", chunk: Buffer) => {
       const stream = streams[name];
       stream.bytes += chunk.length;
+      const remaining = Math.max(0, MAX_CAPTURE_BYTES - stream.fullBytes);
+      if (remaining > 0) {
+        const retained = chunk.subarray(0, remaining);
+        stream.full.push(retained);
+        stream.fullBytes += retained.length;
+      }
       const text = chunk.toString("utf-8");
       const headRoom = Math.max(0, HEAD_LIMIT - stream.head.length);
       stream.head += text.slice(0, headRoom);
@@ -297,19 +305,19 @@ export async function executeBash(
     proc.stderr.on("data", (chunk: Buffer) => capture("stderr", chunk));
 
     proc.on("error", (err) => {
-      finish({ output: `Error: ${formatError(err)}`, metadata: { isError: true } });
+      finish({ output: `Error: ${redactSensitiveText(formatError(err))}`, status: "error", metadata: { isError: true } });
     });
 
     const formatStream = (name: "stdout" | "stderr") => {
       const stream = streams[name];
-      const retained = Buffer.byteLength(stream.head + stream.tail, "utf-8");
-      const omitted = Math.max(0, stream.bytes - retained);
-      return `${stream.head}${omitted > 0 ? `\n... [${omitted} bytes omitted from ${name}] ...\n` : ""}${stream.tail}`.trim();
+      const omitted = Math.max(0, stream.bytes - stream.fullBytes);
+      const captured = Buffer.concat(stream.full).toString("utf-8");
+      return `${captured}${omitted > 0 ? `\n... [capture limit reached; ${omitted} bytes not retained from ${name}] ...` : ""}`.trim();
     };
 
     proc.on("close", async (code) => {
       if (stopReason === "cancelled") {
-        finish({ output: "[Command cancelled by user.]", metadata: { cancelled: true } });
+        finish({ output: "[Command cancelled by user.]", status: "cancelled", metadata: { isError: true, cancelled: true, effect: "unknown" } });
         return;
       }
       if (stopReason === "timeout") {
@@ -319,11 +327,11 @@ export async function executeBash(
         ]
           .filter(Boolean)
           .join("\n\n");
-        let diagnostic = partialOutput;
+        let diagnostic = redactSensitiveText(partialOutput);
         let outputPath: string | undefined;
         try {
           if (partialOutput) {
-            const captured = await truncateOutput(partialOutput, { toolName: "bash" });
+            const captured = await truncateOutput(diagnostic, { toolName: "bash" });
             diagnostic = captured.content;
             outputPath = captured.outputPath;
           }
@@ -332,12 +340,13 @@ export async function executeBash(
         }
         finish({
           output: [
-            `Error: Command timed out after ${timeoutMs / 1000}s: ${params.command}`,
+            `Error: Command timed out after ${timeoutMs / 1000}s: ${redactSensitiveText(params.command)}`,
             diagnostic,
           ]
             .filter(Boolean)
             .join("\n\n"),
           metadata: { isError: true, timedOut: true, outputPath },
+          status: "timed_out",
         });
         return;
       }
@@ -351,16 +360,18 @@ export async function executeBash(
 
       const raw = compactAbsolutePathListing(combined || "(command completed with no output)");
       const captureTruncated = Object.values(streams).some((stream) =>
-        stream.bytes > Buffer.byteLength(stream.head + stream.tail, "utf-8")
+        stream.bytes > stream.fullBytes
       );
+      const safeRaw = redactSensitiveText(raw);
       let processed: Awaited<ReturnType<typeof truncateOutput>>;
       try {
-        processed = await truncateOutput(raw, { toolName: "bash" });
+        processed = await truncateOutput(safeRaw, { toolName: "bash" });
       } catch (err: unknown) {
-        const preview = raw.slice(0, 50 * 1024);
+        const preview = safeRaw.slice(0, 50 * 1024);
         finish({
           output: `${preview}\n... [capture could not be saved: ${formatError(err)}]`,
-          metadata: { isError: code !== 0, exitCode: code, captureTruncated: true },
+          status: code !== 0 ? "error" : "partial",
+          metadata: { isError: code !== 0, exitCode: code, captureTruncated: true, captureLimitBytes: MAX_CAPTURE_BYTES },
         });
         return;
       }
@@ -368,14 +379,16 @@ export async function executeBash(
       if (code !== 0) {
         finish({
           output: `Command exited with code ${code}\n${processed.content}`,
-          metadata: { isError: true, exitCode: code, truncated: processed.truncated, captureTruncated },
+          status: "error",
+          metadata: { isError: true, exitCode: code, truncated: processed.truncated, captureTruncated, captureLimitBytes: MAX_CAPTURE_BYTES, outputPath: processed.outputPath },
         });
         return;
       }
 
       finish({
         output: processed.content,
-        metadata: { exitCode: 0, truncated: processed.truncated, captureTruncated },
+        status: captureTruncated ? "partial" : "success",
+        metadata: { exitCode: 0, truncated: processed.truncated, captureTruncated, captureLimitBytes: MAX_CAPTURE_BYTES, outputPath: processed.outputPath },
       });
     });
   });
