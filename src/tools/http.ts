@@ -1,5 +1,6 @@
 import { truncateOutput } from "./construct";
 import { assertPublicResolution, isPrivateAddress } from "../core/network";
+import { fetchPinnedAddress } from "../core/pinnedHttp";
 import type { ToolDefinition, ToolResult } from "../core/types";
 import { checkTarget, loadEngagement, type Engagement } from "../core/engagement";
 import { formatError } from "../utils/errors";
@@ -362,7 +363,7 @@ export async function executeScopedHttpRequest(
   engagement: Engagement,
   deps: ScopedHttpDeps = {}
 ): Promise<ToolResult> {
-  const fetchImpl = deps.fetchImpl ?? fetch;
+  const fetchImpl = deps.fetchImpl;
   const method = String(params.method ?? "GET").trim().toUpperCase();
   if (!(SCOPED_HTTP_METHODS as readonly string[]).includes(method)) {
     throw new Error(`Unsupported HTTP method: ${method}`);
@@ -416,15 +417,20 @@ export async function executeScopedHttpRequest(
       if (!decision.allowed) {
         throw new Error(`Scope denied for ${parsed.hostname}: ${decision.reason}`);
       }
-      await assertPublicResolution(parsed.hostname, engagement, deps);
+      const approvedAddresses = await assertPublicResolution(parsed.hostname, engagement, deps);
       await throttle(`${engagement.id}:${parsed.hostname}`, engagement.maxRequestsPerSecond, controller.signal);
-      const response = await fetchImpl(parsed.toString(), {
+      const requestInit: RequestInit = {
         method: currentMethod,
         headers: currentHeaders,
         body: currentBody,
         redirect: "manual",
         signal: controller.signal,
-      });
+      };
+      const response = fetchImpl
+        ? await fetchImpl(parsed.toString(), requestInit)
+        : approvedAddresses.length > 0
+          ? await fetchPinnedAddress(parsed.toString(), requestInit, approvedAddresses[0])
+          : await fetch(parsed.toString(), requestInit);
       if (!REDIRECT_STATUSES.has(response.status)) {
         finalResponse = response;
         finalUrl = parsed.toString();

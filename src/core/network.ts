@@ -72,14 +72,14 @@ export async function assertPublicResolution(
   hostname: string,
   engagement: Engagement,
   deps: NetworkGuardDeps = {}
-): Promise<void> {
-  if (engagement.allowPrivateTargets) return;
+): Promise<string[]> {
+  if (engagement.allowPrivateTargets) return [];
   const host = hostname.replace(/^\[|\]$/g, "");
   if (net.isIP(host)) {
     if (isPrivateAddress(host)) {
       throw new Error(`Target ${host} is a private or link-local address. Re-arm with --allow-private if this is authorized.`);
     }
-    return;
+    return [host];
   }
   let addresses: string[];
   try {
@@ -92,4 +92,5 @@ export async function assertPublicResolution(
   if (blocked) {
     throw new Error(`Target ${host} resolves to a private or link-local address (${blocked}). Re-arm with --allow-private if this is authorized.`);
   }
+  return addresses;
 }

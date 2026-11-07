@@ -104,6 +104,22 @@ test("scoped HTTP checks the engagement and follows in-scope redirects", async (
   }
 });
 
+test("pinned HTTP keeps the requested host while connecting to the approved address", async () => {
+  const { fetchPinnedAddress } = await import("../src/core/pinnedHttp");
+  const server = http.createServer((request, response) => {
+    response.writeHead(200, { "Content-Type": "text/plain" });
+    response.end(request.headers.host ?? "missing-host");
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address() as import("node:net").AddressInfo;
+  try {
+    const response = await fetchPinnedAddress(`http://fixture.invalid:${address.port}/`, { method: "GET" }, "127.0.0.1");
+    assert.equal(await response.text(), `fixture.invalid:${address.port}`);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
 test("scoped HTTP propagates caller cancellation to an in-flight request", async () => {
   const { createEngagement } = await import("../src/core/engagement");
   const { executeScopedHttpRequest } = await import("../src/tools/http");
