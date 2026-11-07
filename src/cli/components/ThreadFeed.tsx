@@ -600,10 +600,10 @@ export function buildThreadFeedLines({
       const activeThinkingStep = thread.steps.find((s) => s.type === "thinking" && s.isRunning);
       const rawSec = ((Date.now() - (thread.startTime || Date.now())) / 1000).toFixed(1);
 
-      // If streaming text or response exists, response card is already actively rendering!
-      // If a thinking step is active and open, the thought card already has the oscillating bar!
-      // Only show a clean initial indicator when waiting before any step or response has started:
-      if (!thread.isStreaming && !thread.response && !activeThinkingStep) {
+      // A response can contain completed narration while the agent is waiting on or
+      // running a tool. Once text reveal settles, keep showing activity until the
+      // thread itself finishes. An active thought already has its own scanner.
+      if (!thread.isStreaming && !activeThinkingStep) {
         let activeLabel = "";
         if (activeToolStep) {
           activeLabel = getCoolActionLabel(activeToolStep);
