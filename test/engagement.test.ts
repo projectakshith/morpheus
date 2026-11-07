@@ -49,6 +49,14 @@ test("scope allows exact host grants and explicit wildcard grants", () => {
   assert.equal(checkTarget(engagement, "other.example", "GET", NOW).allowed, false);
 });
 
+test("URL grants constrain scheme and port to the approved origin", () => {
+  const engagement = createEngagement({ target: "https://example.edu:8443/path", authorizedBy: "ENG-ORIGIN" }, NOW);
+  assert.deepEqual(engagement.allowedOrigins, ["https://example.edu:8443"]);
+  assert.equal(checkTarget(engagement, "https://example.edu:8443/api", "GET", NOW).allowed, true);
+  assert.equal(checkTarget(engagement, "http://example.edu:8443/api", "GET", NOW).allowed, false);
+  assert.equal(checkTarget(engagement, "https://example.edu/api", "GET", NOW).allowed, false);
+});
+
 test("scope denies unlisted methods and expired engagements", () => {
   const engagement = createEngagement({ target: "example.edu", authorizedBy: "ENG-1" }, NOW);
   assert.equal(checkTarget(engagement, "example.edu", "POST", NOW).allowed, false);

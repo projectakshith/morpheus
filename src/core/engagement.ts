@@ -11,6 +11,7 @@ export interface Engagement {
   target: string;
   authorizedBy: string;
   allowedHosts: string[];
+  allowedOrigins: string[];
   allowedMethods: EngagementMethod[];
   maxRequestsPerSecond: number;
   allowPrivateTargets: boolean;
@@ -27,6 +28,7 @@ export interface EngagementInput {
   target: string;
   authorizedBy: string;
   allowedHosts?: string[];
+  allowedOrigins?: string[];
   allowedMethods?: string[];
   maxRequestsPerSecond?: number;
   allowPrivateTargets?: boolean;
@@ -72,6 +74,15 @@ function normalizeAllowedHost(input: string): string {
   return normalizeHost(raw);
 }
 
+function normalizeOrigin(input: string): string {
+  let url: URL;
+  try { url = new URL(input); } catch { throw new Error(`Invalid allowed origin: ${input}`); }
+  if (!/^https?:$/.test(url.protocol) || url.username || url.password || url.pathname !== "/" || url.search || url.hash) {
+    throw new Error(`Allowed origin must contain only an http(s) scheme, host, and optional port: ${input}`);
+  }
+  return url.origin;
+}
+
 export function normalizeMethods(methods: string[] = ["GET", "HEAD"]): EngagementMethod[] {
   const normalized = methods
     .map((method) => String(method || "").trim().toUpperCase())
@@ -100,6 +111,11 @@ export function createEngagement(input: EngagementInput, now: Date = new Date())
   );
   const requestedDays = Number(input.days ?? 30);
   const days = Math.min(90, Math.max(1, Math.floor(Number.isFinite(requestedDays) ? requestedDays : 30)));
+  const targetHasOrigin = /^[a-z][a-z0-9+.-]*:\/\//i.test(input.target);
+  const allowedOrigins = (input.allowedOrigins?.length
+    ? input.allowedOrigins
+    : targetHasOrigin ? [new URL(input.target).origin] : [])
+    .map(normalizeOrigin);
   const createdAt = now.toISOString();
   const expiresAt = new Date(now.getTime() + days * 24 * 60 * 60 * 1000).toISOString();
   return {
@@ -107,6 +123,7 @@ export function createEngagement(input: EngagementInput, now: Date = new Date())
     target,
     authorizedBy,
     allowedHosts: [...new Set(allowedHosts)],
+    allowedOrigins: [...new Set(allowedOrigins)],
     allowedMethods,
     maxRequestsPerSecond,
     allowPrivateTargets: Boolean(input.allowPrivateTargets),
@@ -129,6 +146,13 @@ export function validateEngagement(value: unknown): Engagement | null {
   const allowedHosts = Array.isArray(record.allowedHosts)
     ? record.allowedHosts.map((host) => normalizeAllowedHost(String(host))).filter(Boolean)
     : [];
+  let allowedOrigins: string[] = [];
+  try {
+    if (record.allowedOrigins !== undefined) {
+      if (!Array.isArray(record.allowedOrigins)) return null;
+      allowedOrigins = [...new Set(record.allowedOrigins.map((origin) => normalizeOrigin(String(origin))))];
+    }
+  } catch { return null; }
   const allowedMethods = normalizeMethods(
     Array.isArray(record.allowedMethods) ? record.allowedMethods.map(String) : []
   );
@@ -143,11 +167,16 @@ export function validateEngagement(value: unknown): Engagement | null {
     const base = host.startsWith("*.") ? host.slice(2) : host;
     return base !== target && !base.endsWith(`.${target}`);
   })) return null;
+  if (allowedOrigins.some((origin) => {
+    const originHost = new URL(origin).hostname;
+    return !allowedHosts.some((allowed) => isHostWithinScope(originHost, allowed));
+  })) return null;
   return {
     id: typeof record.id === "string" && record.id ? record.id : randomUUID(),
     target,
     authorizedBy,
     allowedHosts: [...new Set(allowedHosts)],
+    allowedOrigins,
     allowedMethods,
     maxRequestsPerSecond: Math.min(MAX_REQUESTS_PER_SECOND, Math.floor(maxRequestsPerSecond)),
     allowPrivateTargets: record.allowPrivateTargets === true,
@@ -200,6 +229,14 @@ export function checkTarget(
   if (!host) return { allowed: false, reason: "Target is not a valid host or URL." };
   const inScope = engagement.allowedHosts.some((allowed) => isHostWithinScope(host, allowed));
   if (!inScope) return { allowed: false, reason: `Host ${host} is not in scope.` };
+  if (engagement.allowedOrigins?.length) {
+    let origin: string;
+    try { origin = new URL(target.includes("://") ? target : `http://${target}`).origin; }
+    catch { return { allowed: false, reason: "Target is not a valid HTTP origin." }; }
+    if (!engagement.allowedOrigins.includes(origin)) {
+      return { allowed: false, reason: `Origin ${origin} is not in scope.` };
+    }
+  }
   const normalizedMethod = String(method || "").trim().toUpperCase();
   if (!engagement.allowedMethods.includes(normalizedMethod as EngagementMethod)) {
     return { allowed: false, reason: `Method ${normalizedMethod || "unknown"} is not allowed.` };

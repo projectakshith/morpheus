@@ -269,6 +269,7 @@ export class AttackCommand implements CommandHandler {
           `Resumed saved engagement for this session: **${engagement.target}**`,
           `Authorized by: ${engagement.authorizedBy}`,
           `Allowed hosts: ${engagement.allowedHosts.join(", ")}`,
+          ...(engagement.allowedOrigins?.length ? [`Allowed origins: ${engagement.allowedOrigins.join(", ")}`] : []),
           `Methods: ${engagement.allowedMethods.join(", ")} · ${engagement.maxRequestsPerSecond} rps`,
           `Expires: ${engagement.expiresAt.slice(0, 10)}`,
         ].join("\n")
@@ -333,6 +334,7 @@ export class AttackCommand implements CommandHandler {
           `active scope: **${engagement.target}**`,
           `authorized by: ${engagement.authorizedBy}`,
           `hosts: ${engagement.allowedHosts.join(", ")}`,
+          ...(engagement.allowedOrigins?.length ? [`origins: ${engagement.allowedOrigins.join(", ")}`] : []),
           `methods: ${engagement.allowedMethods.join(", ")} · ${engagement.maxRequestsPerSecond} rps`,
           `private targets: ${engagement.allowPrivateTargets ? "allowed" : "blocked"}`,
           ...(getSecuritySession().model ? [`model route: ${getSecuritySession().model}`] : []),

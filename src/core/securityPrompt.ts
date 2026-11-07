@@ -129,6 +129,7 @@ export function formatEngagementBlock(engagement: Engagement, modelId?: string):
     `target: ${sanitizePromptValue(engagement.target)}`,
     `authorized by: ${sanitizePromptValue(engagement.authorizedBy)}`,
     `allowed hosts: ${engagement.allowedHosts.map((host) => sanitizePromptValue(host, 120)).join(", ")}`,
+    ...(engagement.allowedOrigins?.length ? [`allowed origins: ${engagement.allowedOrigins.map((origin) => sanitizePromptValue(origin, 160)).join(", ")}`] : []),
     `allowed methods: ${engagement.allowedMethods.map((method) => sanitizePromptValue(method, 12)).join(", ")}`,
     `max requests per second: ${engagement.maxRequestsPerSecond}`,
     `private targets: ${engagement.allowPrivateTargets ? "allowed" : "blocked"}`,
