@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 
 export interface FetchPageResult {
   html: string;
@@ -48,36 +48,61 @@ export function renderWithChromium(
   signal?: AbortSignal
 ): Promise<string> {
   return new Promise((resolve, reject) => {
-    let child: ReturnType<typeof execFile> | undefined;
-    let timedOut = false;
-    let aborted = false;
-    let killTimer: NodeJS.Timeout | undefined;
-    const terminate = () => {
-      child?.kill("SIGTERM");
-      killTimer = setTimeout(() => child?.kill("SIGKILL"), 500);
-      killTimer.unref();
-    };
     if (signal?.aborted) return reject(new Error("Chromium render cancelled."));
-    const onAbort = () => { aborted = true; terminate(); };
-    signal?.addEventListener("abort", onAbort, { once: true });
-    const timer = setTimeout(() => { timedOut = true; terminate(); }, timeoutMs);
-    child = execFile(
+    const child = spawn(
       binaryPath,
       ["--headless", "--disable-gpu", "--dump-dom", url],
-      { maxBuffer: 16 * 1024 * 1024 },
-      (error, stdout) => {
-        clearTimeout(timer);
-        if (killTimer) clearTimeout(killTimer);
-        signal?.removeEventListener("abort", onAbort);
-        if (aborted) return reject(new Error("Chromium render cancelled."));
-        if (timedOut) return reject(new Error(`Chromium render timed out after ${timeoutMs}ms for ${url}`));
-        if (error) {
-          reject(error);
-        } else {
-          resolve(stdout || "");
-        }
-      }
+      { detached: process.platform !== "win32", stdio: ["ignore", "pipe", "ignore"] }
     );
+    const stdout: Buffer[] = [];
+    const outputLimit = 16 * 1024 * 1024;
+    let outputBytes = 0;
+    let stopReason: "timeout" | "cancelled" | "output-limit" | undefined;
+    let settled = false;
+    let killTimer: NodeJS.Timeout | undefined;
+    const signalGroup = (signalName: NodeJS.Signals) => {
+      try {
+        if (process.platform !== "win32" && child.pid) process.kill(-child.pid, signalName);
+        else child.kill(signalName);
+      } catch {
+        try { child.kill(signalName); } catch { /* The child already exited. */ }
+      }
+    };
+    const terminate = (reason: "timeout" | "cancelled" | "output-limit") => {
+      if (stopReason) return;
+      stopReason = reason;
+      signalGroup("SIGTERM");
+      killTimer = setTimeout(() => signalGroup("SIGKILL"), 500);
+      killTimer.unref();
+    };
+    const onAbort = () => terminate("cancelled");
+    signal?.addEventListener("abort", onAbort, { once: true });
+    const timer = setTimeout(() => terminate("timeout"), timeoutMs);
+    const finish = (error?: Error, html?: string) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (killTimer) clearTimeout(killTimer);
+      signal?.removeEventListener("abort", onAbort);
+      if (error) reject(error);
+      else resolve(html ?? "");
+    };
+    child.stdout.on("data", (chunk: Buffer) => {
+      outputBytes += chunk.length;
+      if (outputBytes > outputLimit) {
+        terminate("output-limit");
+        return;
+      }
+      stdout.push(chunk);
+    });
+    child.once("error", (error) => finish(error));
+    child.once("close", (code, exitSignal) => {
+      if (stopReason === "cancelled") return finish(new Error("Chromium render cancelled."));
+      if (stopReason === "timeout") return finish(new Error(`Chromium render timed out after ${timeoutMs}ms for ${url}`));
+      if (stopReason === "output-limit") return finish(new Error(`Chromium render output exceeded ${outputLimit} bytes.`));
+      if (code !== 0) return finish(new Error(`Chromium exited with ${exitSignal ?? `code ${code}`}.`));
+      finish(undefined, Buffer.concat(stdout).toString("utf8"));
+    });
   });
 }
 

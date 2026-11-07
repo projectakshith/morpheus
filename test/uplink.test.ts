@@ -9,8 +9,11 @@ import {
 import { UplinkSession } from "../src/uplink/session";
 import { formatSearchResults } from "../src/uplink/search";
 import { createUplinkSearchTool, createUplinkBrowseTool } from "../src/tools/uplink";
-import { findChromiumBinary, HttpDriver, type UplinkDriver, type FetchPageResult } from "../src/uplink/engine";
+import { findChromiumBinary, HttpDriver, renderWithChromium, type UplinkDriver, type FetchPageResult } from "../src/uplink/engine";
 import http from "node:http";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 
 class MockUplinkDriver implements UplinkDriver {
   private pages: Map<string, string>;
@@ -310,6 +313,20 @@ test("Uplink deadline covers response body streaming", async () => {
     );
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("Chromium renderer timeout terminates its subprocess group", async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "morpheus-render-timeout-"));
+  const binaryPath = path.join(directory, "fake-browser");
+  try {
+    await fs.writeFile(binaryPath, "#!/bin/sh\nsleep 30 &\nwait\n", { mode: 0o700 });
+    await fs.chmod(binaryPath, 0o700);
+    const startedAt = Date.now();
+    await assert.rejects(renderWithChromium(binaryPath, "https://fixture.invalid", 50), /timed out/);
+    assert.ok(Date.now() - startedAt < 3000, "timeout must reap the renderer process group promptly");
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true });
   }
 });
 
