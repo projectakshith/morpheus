@@ -114,6 +114,7 @@ export function useAgentRunner({
   }, [resumeSessionId]);
 
   useEffect(() => {
+    host.restoreSecurityMode();
     setSnapshot(host.snapshot());
     if (host.snapshot().model !== currentModel) setCurrentModel(host.snapshot().model);
     const { unsubscribe } = host.subscribe((event) => {

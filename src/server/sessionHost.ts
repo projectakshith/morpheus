@@ -17,13 +17,22 @@ import { applyEvent } from "../protocol/reducer";
 import type { EventBody, MorpheusEvent, SessionSnapshot } from "../protocol/types";
 import { savePreferredModel } from "../core/userSettings";
 import { loadEngagement } from "../core/engagement";
-import { deactivateSecuritySession, getSecuritySession } from "../core/securitySession";
+import { deactivateSecuritySession, getSecuritySession, setSecuritySession, type SecuritySessionState } from "../core/securitySession";
 import { validateAnswers, type QuestionSpec } from "../core/questions";
 import { acquireClosedLid, setupClosedLid, uninstallClosedLid, closedLidStatus, type PowerLease } from "../autopilot/closedLid";
 import { executeAutopilot, DEFAULT_AUTOPILOT_POLICY } from "../autopilot/runner";
 import { appendSessionJournalEntry, toSessionJournalEntry } from "../core/sessionJournal";
 
 const REPLAY_BUFFER_SIZE = 20_000;
+
+function inferLegacySecurityMode(threads: Thread[] = []): SecuritySessionState {
+  let active = false;
+  for (const thread of [...threads].sort((a, b) => a.index - b.index)) {
+    if (/^\s*\/(?:attack|engage)(?:\s|$)/i.test(thread.prompt)) active = true;
+    else if (/^\s*\/(?:normal|coding)(?:\s|$)/i.test(thread.prompt)) active = false;
+  }
+  return { active };
+}
 
 export interface SessionHostDeps {
   runAgent: typeof RunAgent;
@@ -75,6 +84,7 @@ export class SessionHost {
   private taskState: TaskState;
   private historyCheckpoint?: HistoryCheckpoint;
   private requestHistoryFallback?: import("../core/history").RequestHistoryFallback;
+  private securityMode: SecuritySessionState;
   private titleSource: TitleSource;
   private log: MorpheusEvent[] = [];
   private listeners = new Set<(event: MorpheusEvent) => void>();
@@ -126,6 +136,7 @@ export class SessionHost {
     this.taskState = data?.taskState ?? { constraints: [], nextSteps: [], evidenceIds: [], updatedAt: now };
     this.historyCheckpoint = data?.historyCheckpoint;
     this.requestHistoryFallback = data?.requestHistoryFallback;
+    this.securityMode = data?.securityMode ?? inferLegacySecurityMode(data?.threads);
     this.titleSource = data?.titleSource ?? (data?.title && data.title !== PLACEHOLDER_TITLE ? "generated" : "placeholder");
   }
 
@@ -135,6 +146,15 @@ export class SessionHost {
 
   get isRunning(): boolean {
     return this.running;
+  }
+
+  getSecurityMode(): SecuritySessionState {
+    return { ...this.securityMode };
+  }
+
+  restoreSecurityMode(): void {
+    deactivateSecuritySession();
+    if (this.securityMode.active) setSecuritySession(this.securityMode);
   }
 
   snapshot(): SessionSnapshot {
@@ -320,6 +340,7 @@ export class SessionHost {
     };
     const handled = await commandRegistry.dispatch(text, ctx);
     if (handled) {
+      target.securityMode = { ...getSecuritySession() };
       target.refreshWorkspace();
       void target.persist();
     }
@@ -401,6 +422,7 @@ export class SessionHost {
         taskState: this.taskState,
         historyCheckpoint: this.historyCheckpoint,
         requestHistoryFallback: this.requestHistoryFallback,
+        securityMode: this.securityMode,
         findings: s.findings,
         fileEdits: s.fileEdits,
         tokenUsage: s.usage,
@@ -589,6 +611,7 @@ export class SessionHost {
       } else result = await this.deps.runAgent(prompt, this.history, { ...agentOptions, inputImages: images });
 
       endThinking();
+      this.securityMode = { ...getSecuritySession() };
       this.history = identifyMessages(result.messages);
       if (result.findings && result.findings !== this.state.findings) {
         this.emit({ type: "findings", findings: result.findings });
