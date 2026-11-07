@@ -72,7 +72,7 @@ test("unreported token counts are never presented as real zero usage", () => {
   assert.equal(output.split("\n").length, 1);
 });
 
-test("wide footer places quotas after peak context on the right", () => {
+test("wide footer keeps token and context details left of quota", () => {
   const output = renderToString(React.createElement(UsageFooterContent, {
     sent: "1.2k", received: "300", context: "1k/10k (10%)", quota: "5h 84% left · weekly 97% left", width: 160, height: 1,
   }), { columns: 160 });

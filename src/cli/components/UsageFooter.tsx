@@ -39,14 +39,15 @@ function formatRemaining(value: number): string {
   return `${Math.round(value * 10) / 10}%`;
 }
 
-function compactResetTime(value: unknown, weekly: boolean): string | null {
+function compactResetTime(value: unknown): string | null {
   if (typeof value !== "string") return null;
-  const date = new Date(value);
-  if (!Number.isFinite(date.getTime())) return null;
-  const reset = date.toLocaleString([], weekly
-    ? { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }
-    : { hour: "numeric", minute: "2-digit" });
-  return `↻ ${reset.replace(/,/g, "").replace(/\s+/g, " ").trim()}`;
+  const remainingMs = Date.parse(value) - Date.now();
+  if (!Number.isFinite(remainingMs)) return null;
+  const remainingMinutes = Math.max(0, Math.ceil(remainingMs / 60_000));
+  const hours = Math.floor(remainingMinutes / 60);
+  const minutes = remainingMinutes % 60;
+  const compact = hours > 0 ? `↻${hours}h${minutes}m` : `↻${minutes}m`;
+  return compact;
 }
 
 export interface QuotaWindowValue {
@@ -61,16 +62,16 @@ export function quotaWindowValues(
 ): QuotaWindowValue[] {
   if (!details) return [];
   const windows = [
-    { label: "5h", used: details.fiveHourUsedPercent, reset: details.fiveHourResetsAt, weekly: false },
-    { label: "weekly", used: details.weeklyUsedPercent, reset: details.weeklyResetsAt, weekly: true },
+    { label: "5h", used: details.fiveHourUsedPercent, reset: details.fiveHourResetsAt },
+    { label: "weekly", used: details.weeklyUsedPercent, reset: details.weeklyResetsAt },
   ];
-  return windows.flatMap(({ label, used, reset, weekly }) => {
+  return windows.flatMap(({ label, used, reset }) => {
     const remaining = remainingValue(used);
     if (remaining === null) return [];
     const percent = `${formatRemaining(remaining)} left`;
-    const resetText = compactResetTime(reset, weekly);
+    const resetText = compactResetTime(reset);
     const value = showResets && resetText ? resetText : percent;
-    return [{ label, value, width: Math.max(percent.length, resetText?.length ?? 0) }];
+    return [{ label, value, width: Math.max(9, percent.length, resetText?.length ?? 0) }];
   });
 }
 
@@ -207,13 +208,11 @@ export function UsageFooterContent({ sent, received, context, quota, quotaSegmen
 }) {
   const innerWidth = Math.max(0, width - 4);
   const contextLabel = width < 70 ? "peak ctx" : "peak context";
-  const tokenText = `↑ ${sent}  ↓ ${received}`;
-  const contextText = `${contextLabel} ${context}`;
-  const tokenWidth = cellWidth(tokenText);
-  const contextWidth = cellWidth(contextText);
+  const leftText = `↑ ${sent}  ↓ ${received}    ${contextLabel} ${context}`;
+  const leftWidth = cellWidth(leftText);
   const quotaSegmentsWidth = quotaSegments?.reduce((total, segment) => total + cellWidth(segment.label) + 1 + segment.width, Math.max(0, quotaSegments.length - 1) * 3) ?? 0;
   const quotaNaturalWidth = Math.min(quotaSegments?.length ? quotaSegmentsWidth : cellWidth(quota), innerWidth);
-  const quotaWidth = Math.min(quotaNaturalWidth, Math.max(0, innerWidth - tokenWidth - contextWidth - 6));
+  const quotaWidth = Math.min(quotaNaturalWidth, height === 1 ? Math.max(0, innerWidth - leftWidth - 4) : innerWidth);
   const quotaParts = truncateCells(quota, quotaWidth).split(" · ");
   const quotaNode = quotaSegments?.length ? (
     <Text wrap="truncate-end">
@@ -222,7 +221,7 @@ export function UsageFooterContent({ sent, received, context, quota, quotaSegmen
           {index > 0 ? <Text color={theme.border}>{"   "}</Text> : null}
           <Text color={theme.muted}>{segment.label} </Text>
           <Text color={blendColor(theme.secondary, theme.bg, quotaOpacity)}>
-            {index < quotaSegments.length - 1 ? segment.value.padEnd(segment.width) : segment.value}
+            {segment.value.padEnd(segment.width)}
           </Text>
         </Text>
       ))}
@@ -239,29 +238,18 @@ export function UsageFooterContent({ sent, received, context, quota, quotaSegmen
       })}
     </Text>
   );
-  const tokenNode = (
+  const leftNode = (
     <Text wrap="truncate-end">
       <Text color={theme.muted}>↑ </Text><Text color={sent === "—" ? theme.muted : theme.text}>{sent}</Text>
       <Text color={theme.muted}>  ↓ </Text><Text color={received === "—" ? theme.muted : theme.text}>{received}</Text>
+      <Text color={theme.muted}>{`    ${contextLabel} `}</Text><Text color={context === "—" ? theme.muted : theme.secondary}>{context}</Text>
     </Text>
-  );
-  const contextNode = (
-    <Text wrap="truncate-end">
-      <Text color={theme.muted}>{`${contextLabel} `}</Text><Text color={context === "—" ? theme.muted : theme.secondary}>{context}</Text>
-    </Text>
-  );
-  const rightNode = (
-    <Box flexDirection="row" flexShrink={0} overflow="hidden">
-      <Box flexShrink={0}>{contextNode}</Box>
-      {quotaWidth > 0 ? <Text color={theme.border}>   </Text> : null}
-      {quotaWidth > 0 ? <Box width={quotaWidth} justifyContent="flex-end" overflow="hidden">{quotaNode}</Box> : null}
-    </Box>
   );
   return (
     <Box width={width} height={height} paddingX={2} flexDirection="column" backgroundColor={theme.bg} overflow="hidden">
       <Box height={1} width={innerWidth} justifyContent="space-between" alignItems="center" overflow="hidden">
-        <Box flexShrink={0}>{tokenNode}</Box>
-        {height === 1 ? rightNode : <Box flexShrink={0}>{contextNode}</Box>}
+        <Box flexShrink={0}>{leftNode}</Box>
+        {height === 1 && quotaWidth > 0 ? <Box width={quotaWidth} justifyContent="flex-end" overflow="hidden">{quotaNode}</Box> : null}
       </Box>
       {height > 1 && quotaWidth > 0 ? (
         <Box width={innerWidth} height={1} justifyContent="flex-end" overflow="hidden">
