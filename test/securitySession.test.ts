@@ -26,6 +26,7 @@ test("security session activates and deactivates", () => {
     active: false,
     target: undefined,
     engagementId: undefined,
+    activeSpec: undefined,
   });
 });
 
@@ -36,6 +37,7 @@ test("attack mode can begin before a scope exists", () => {
     active: true,
     target: "example.edu",
     engagementId: undefined,
+    activeSpec: undefined,
   });
   deactivateSecuritySession();
 });

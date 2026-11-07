@@ -59,7 +59,7 @@ export class ToolCallGuard {
       const readKey = this.readKey(args);
       const cached = readKey ? this.reads.get(readKey) : undefined;
       if (cached && this.isVisible(cached, step, visibleMessages)) {
-        return { skip: true, repeat: true, notice: "[Reused the unchanged file read already visible in this context.]" };
+        return { skip: true, repeat: true, notice: "[This file was already read and has not changed; the earlier result is still visible.]" };
       }
     }
     if (toolName === "bash") {

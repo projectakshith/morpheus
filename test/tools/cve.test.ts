@@ -22,5 +22,6 @@ test("query_cve tool formats advisory preconditions cleanly", async () => {
   assert.match(String(output), /Required Preconditions:/);
 
   const missing = await tool.execute({ query: "nonexistent-fake-cve" });
-  assert.match(String(missing), /No verified offline advisories found/);
+  assert.match(String(missing), /No match in the limited offline catalog/);
+  assert.match(String(missing), /does not establish whether a vulnerability exists/);
 });
