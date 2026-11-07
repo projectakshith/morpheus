@@ -66,14 +66,14 @@ export class SessionLogger {
   }
 
   async logToolCall(step: number, name: string, args: Record<string, unknown>) {
-    const serializedArgs = JSON.stringify(args, null, 2);
+    const serializedArgs = redactError(JSON.stringify(args, null, 2));
     this.buffer.push(`[TOOL CALL] ${name}\nArguments:\n${serializedArgs}`);
     await this.flush();
   }
 
   async logToolResult(step: number, name: string, output: string, isError: boolean) {
     const status = isError ? "FAILED" : "SUCCESS";
-    this.buffer.push(`[TOOL RESULT] ${name} (${status})\nOutput:\n${output}\n`);
+    this.buffer.push(`[TOOL RESULT] ${name} (${status})\nOutput:\n${redactError(output)}\n`);
     await this.flush();
   }
 
