@@ -23,6 +23,7 @@ interface CachedCall {
 
 interface CachedRead extends CachedCall {
   resolvedPath: string;
+  consecutiveSkips: number;
 }
 
 export type GuardVerdict =
@@ -58,7 +59,8 @@ export class ToolCallGuard {
     if (toolName === "read_file") {
       const readKey = this.readKey(args);
       const cached = readKey ? this.reads.get(readKey) : undefined;
-      if (cached && this.isVisible(cached, step, visibleMessages)) {
+      if (cached && cached.consecutiveSkips < 2 && this.isVisible(cached, step, visibleMessages)) {
+        cached.consecutiveSkips++;
         return { skip: true, repeat: true, notice: "[This file was already read and has not changed; the earlier result is still visible.]" };
       }
     }
@@ -86,7 +88,7 @@ export class ToolCallGuard {
     if (READ_ONLY_TOOLS.has(toolName)) {
       const key = toolName === "read_file" ? this.readKey(args) : null;
       if (key && !isError) {
-        this.reads.set(key, { toolCallId, step, output, resolvedPath: this.resolve(args.filePath as string) });
+        this.reads.set(key, { toolCallId, step, output, resolvedPath: this.resolve(args.filePath as string), consecutiveSkips: 0 });
       }
       this.seenSinceChange.add(this.callKey(toolName, args));
       return;
@@ -139,7 +141,19 @@ export class ToolCallGuard {
   private isVisible(call: CachedCall, step: number, visibleMessages: ChatMessage[]): boolean {
     if (call.step === step) return true;
     return visibleMessages.some(
-      (m) => m.role === "tool" && m.tool_call_id === call.toolCallId && m.content === call.output
+      (m) => m.role === "tool" && m.tool_call_id === call.toolCallId && this.visibleOutputMatches(m.content, call.output)
+    );
+  }
+
+  private visibleOutputMatches(content: unknown, output: string): boolean {
+    if (content === output) return true;
+    if (typeof content === "string") {
+      /* History request views prefix tool results with a transcript reference. */
+      return content.replace(/^\[transcript [^\]]+\]\n/, "") === output;
+    }
+    return Array.isArray(content) && content.some(part =>
+      part && typeof part === "object" && "text" in part && typeof part.text === "string" &&
+      this.visibleOutputMatches(part.text, output)
     );
   }
 }
