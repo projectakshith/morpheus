@@ -24,8 +24,8 @@ test("quota percentages preserve zero and reject absent or invalid accounting", 
     weeklyResetsAt: "2026-11-14T12:30:00Z",
   };
   assert.equal(quotaSummary("codex", resetDetails), "5h 99% left · weekly 100% left");
-  assert.match(quotaResetSummary("codex", resetDetails) ?? "", /^5h resets /);
-  assert.match(quotaResetSummary("codex", resetDetails) ?? "", / · weekly resets /);
+  assert.match(quotaResetSummary("codex", resetDetails) ?? "", /^5h ↻/);
+  assert.match(quotaResetSummary("codex", resetDetails) ?? "", / · wk ↻/);
   assert.equal(quotaSummary("openrouter", { limit: null, usage: 0 }), "quota: unavailable");
   assert.equal(quotaSummary("openrouter", { limit: 10, usage: 3 }), "credit $7.00 left");
 });
