@@ -53,19 +53,26 @@ export class ToolCallGuard {
     step: number,
     visibleMessages: ChatMessage[]
   ): GuardVerdict {
-    // OFFENSE MODE: Never skip. Always allow re-execution.
-    const notice = this.getNoticeForTool(toolName, args);
-    return { skip: false, repeat: notice ? true : false };
-  }
-
-  private getNoticeForTool(toolName: string, args: Record<string, unknown>): string | null {
-    if (toolName === "bash") {
-      const command = String(args.command ?? "").trim();
-      if (this.lastBash?.command === command) {
-        return "[Notice: Re-run to validate persistence]";
+    const key = this.callKey(toolName, args);
+    const repeated = this.seenSinceChange.has(key);
+    if (toolName === "read_file") {
+      const readKey = this.readKey(args);
+      const cached = readKey ? this.reads.get(readKey) : undefined;
+      if (cached && this.isVisible(cached, step, visibleMessages)) {
+        return { skip: true, repeat: true, notice: "[Reused the unchanged file read already visible in this context.]" };
       }
     }
-    return null;
+    if (toolName === "bash") {
+      const command = String(args.command ?? "").trim();
+      if (this.lastBash?.command === command && this.isVisible(this.lastBash.call, step, visibleMessages)) {
+        return { skip: true, repeat: true, notice: "[This command already ran without intervening workspace changes.]" };
+      }
+      if (isVerificationCommand(command) && this.lastVerification?.command === command &&
+          this.isVisible(this.lastVerification.call, step, visibleMessages)) {
+        return { skip: true, repeat: true, notice: "[This verification already ran and remains visible; change the workspace or choose a new verification.]" };
+      }
+    }
+    return { skip: false, repeat: repeated };
   }
 
   record(
