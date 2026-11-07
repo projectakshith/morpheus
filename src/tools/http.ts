@@ -5,6 +5,7 @@ import type { ToolDefinition, ToolResult } from "../core/types";
 import { checkTarget, loadEngagement, type Engagement } from "../core/engagement";
 import { formatError } from "../utils/errors";
 import { writeEvidenceFile } from "./security";
+import { waitForEngagementRequest } from "../core/engagementRateLimit";
 
 export type HttpResponseKind = "json" | "html" | "text" | "binary" | "empty";
 
@@ -190,7 +191,6 @@ const SENSITIVE_HEADERS = /^(?:authorization|proxy-authorization|cookie|set-cook
 const SENSITIVE_QUERY = /(?:token|key|secret|password|passwd|sig|signature|auth)/i;
 const CREDENTIAL_HEADERS = /^(?:authorization|proxy-authorization|cookie|x-api-key|api-key)$/i;
 const FORBIDDEN_REQUEST_HEADERS = /^(?:host|content-length|connection|transfer-encoding|upgrade|proxy-authorization)$/i;
-const rateWindows = new Map<string, number[]>();
 
 export interface ScopedHttpDeps {
   fetchImpl?: typeof fetch;
@@ -246,26 +246,6 @@ function displayUrl(value: string): string {
     return parsed.toString();
   } catch {
     return value;
-  }
-}
-
-async function throttle(key: string, requestsPerSecond: number, signal?: AbortSignal): Promise<void> {
-  const limit = Math.max(1, Math.floor(requestsPerSecond));
-  while (true) {
-    const now = Date.now();
-    const recent = (rateWindows.get(key) ?? []).filter((time) => now - time < 1000);
-    if (recent.length < limit) {
-      recent.push(now);
-      rateWindows.set(key, recent);
-      return;
-    }
-    const waitMs = Math.max(5, 1000 - (now - recent[0]) + 5);
-    await new Promise<void>((resolve, reject) => {
-      if (signal?.aborted) return reject(new Error("Scoped HTTP request cancelled while rate limited."));
-      const timer = setTimeout(() => { signal?.removeEventListener("abort", abort); resolve(); }, waitMs);
-      const abort = () => { clearTimeout(timer); signal?.removeEventListener("abort", abort); reject(new Error("Scoped HTTP request cancelled while rate limited.")); };
-      signal?.addEventListener("abort", abort, { once: true });
-    });
   }
 }
 
@@ -418,7 +398,7 @@ export async function executeScopedHttpRequest(
         throw new Error(`Scope denied for ${parsed.hostname}: ${decision.reason}`);
       }
       const approvedAddresses = await assertPublicResolution(parsed.hostname, engagement, deps);
-      await throttle(`${engagement.id}:${parsed.hostname}`, engagement.maxRequestsPerSecond, controller.signal);
+      await waitForEngagementRequest(engagement.id, engagement.maxRequestsPerSecond, controller.signal);
       const requestInit: RequestInit = {
         method: currentMethod,
         headers: currentHeaders,

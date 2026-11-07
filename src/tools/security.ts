@@ -5,6 +5,7 @@ import { checkTarget, loadEngagement, type Engagement } from "../core/engagement
 import { assertPublicResolution } from "../core/network";
 import type { ToolDefinition } from "../core/types";
 import { formatError } from "../utils/errors";
+import { waitForEngagementRequest } from "../core/engagementRateLimit";
 
 export type ReconMode = "headers" | "paths" | "subdomains";
 
@@ -256,6 +257,16 @@ export async function runRecon(
   }
 
   if (params.mode === "headers") {
+    await waitForEngagementRequest(engagement.id, engagement.maxRequestsPerSecond, deps.signal, {
+      now: deps.now,
+      sleep: (milliseconds, signal) => deps.sleep
+        ? deps.sleep(milliseconds)
+        : new Promise((resolve, reject) => {
+            if (signal?.aborted) return reject(new Error("Recon cancelled while rate limited."));
+            const timer = setTimeout(resolve, milliseconds);
+            signal?.addEventListener("abort", () => { clearTimeout(timer); reject(new Error("Recon cancelled while rate limited.")); }, { once: true });
+          }),
+    });
     const snapshot = await deps.fetchUrl(base, deps.signal);
     const summary = summarizeHeaders(snapshot.headers);
     const title = snapshot.body.match(/<title>([^<]{1,120})<\/title>/i)?.[1]?.trim() ?? "";
@@ -280,14 +291,19 @@ export async function runRecon(
   if (params.mode === "paths") {
     const paths = buildPathList(params.paths);
     const results = [] as Array<{ route: string; status: number; bytes: number; location: string }>;
-    const interval = 1000 / engagement.maxRequestsPerSecond;
-    let nextDispatch = deps.now();
     for (const route of paths) {
       if (deps.signal?.aborted) throw new Error("Recon cancelled before the next request.");
-      const wait = Math.max(0, nextDispatch - deps.now());
-      if (wait > 0) await (deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))))(wait);
+      await waitForEngagementRequest(engagement.id, engagement.maxRequestsPerSecond, deps.signal, {
+        now: deps.now,
+        sleep: (milliseconds, signal) => deps.sleep
+          ? deps.sleep(milliseconds)
+          : new Promise((resolve, reject) => {
+              if (signal?.aborted) return reject(new Error("Recon cancelled while rate limited."));
+              const timer = setTimeout(resolve, milliseconds);
+              signal?.addEventListener("abort", () => { clearTimeout(timer); reject(new Error("Recon cancelled while rate limited.")); }, { once: true });
+            }),
+      });
       if (deps.signal?.aborted) throw new Error("Recon cancelled before the next request.");
-      nextDispatch = Math.max(nextDispatch + interval, deps.now() + interval);
       const url = `${base}${route}`;
       try {
         const snapshot = await deps.fetchUrl(url, deps.signal);
