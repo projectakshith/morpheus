@@ -2,6 +2,7 @@ import type { ToolDefinition } from "../core/types";
 
 export interface CveRecord {
   cveId: string;
+  sourceUrl: string;
   component: string;
   affectedVersions: string;
   cvss: number;
@@ -17,6 +18,7 @@ export interface CveRecord {
 const VERIFIED_ADVISORIES: CveRecord[] = [
   {
     cveId: "CVE-2021-41773",
+    sourceUrl: "https://nvd.nist.gov/vuln/detail/CVE-2021-41773",
     component: "apache",
     affectedVersions: "2.4.49",
     cvss: 7.5,
@@ -26,6 +28,7 @@ const VERIFIED_ADVISORIES: CveRecord[] = [
   },
   {
     cveId: "CVE-2021-42013",
+    sourceUrl: "https://nvd.nist.gov/vuln/detail/CVE-2021-42013",
     component: "apache",
     affectedVersions: "2.4.49, 2.4.50",
     cvss: 9.8,
@@ -35,6 +38,7 @@ const VERIFIED_ADVISORIES: CveRecord[] = [
   },
   {
     cveId: "CVE-2022-22965",
+    sourceUrl: "https://nvd.nist.gov/vuln/detail/CVE-2022-22965",
     component: "spring",
     affectedVersions: "Spring Framework 5.3.0 to 5.3.17, 5.2.0 to 5.2.19",
     cvss: 9.8,
@@ -44,6 +48,7 @@ const VERIFIED_ADVISORIES: CveRecord[] = [
   },
   {
     cveId: "CVE-2022-22947",
+    sourceUrl: "https://nvd.nist.gov/vuln/detail/CVE-2022-22947",
     component: "spring-cloud-gateway",
     affectedVersions: "Spring Cloud Gateway < 3.1.1, < 3.0.7",
     cvss: 10.0,
@@ -53,6 +58,7 @@ const VERIFIED_ADVISORIES: CveRecord[] = [
   },
   {
     cveId: "CVE-2021-44228",
+    sourceUrl: "https://nvd.nist.gov/vuln/detail/CVE-2021-44228",
     component: "log4j",
     affectedVersions: "Log4j 2.0-beta9 to 2.14.1",
     cvss: 10.0,
@@ -62,6 +68,7 @@ const VERIFIED_ADVISORIES: CveRecord[] = [
   },
   {
     cveId: "CVE-2023-44487",
+    sourceUrl: "https://nvd.nist.gov/vuln/detail/CVE-2023-44487",
     component: "http2",
     affectedVersions: "Multiple implementations (nginx, envoy, node)",
     cvss: 7.5,
@@ -72,15 +79,12 @@ const VERIFIED_ADVISORIES: CveRecord[] = [
 ];
 
 export function searchAdvisories(query: string, component?: string): CveRecord[] {
-  const q = query.toLowerCase().trim();
+  const terms = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
   const c = (component ?? "").toLowerCase().trim();
   return VERIFIED_ADVISORIES.filter((record) => {
     const matchesComp = !c || record.component.toLowerCase().includes(c);
-    const matchesQuery = !q ||
-      record.cveId.toLowerCase().includes(q) ||
-      record.component.toLowerCase().includes(q) ||
-      record.summary.toLowerCase().includes(q) ||
-      record.affectedVersions.toLowerCase().includes(q);
+    const searchable = `${record.cveId} ${record.component} ${record.summary} ${record.affectedVersions}`.toLowerCase();
+    const matchesQuery = terms.every((term) => searchable.includes(term));
     return matchesComp && matchesQuery;
   });
 }
@@ -117,6 +121,7 @@ export function createQueryCveTool(): ToolDefinition {
       const formatted = results.map((r) => [
         `### ${r.cveId} [${r.severity} - CVSS ${r.cvss}]`,
         `**Component:** ${r.component} (${r.affectedVersions})`,
+        `**Source:** ${r.sourceUrl}`,
         `**Summary:** ${r.summary}`,
         `**Required Preconditions:**\n${r.prerequisites.map((p) => `- ${p}`).join("\n")}`,
       ].join("\n")).join("\n\n---\n\n");
