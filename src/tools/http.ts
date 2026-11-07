@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { truncateOutput } from "./construct";
 import { assertPublicResolution, isPrivateAddress } from "../core/network";
 import { fetchPinnedAddress } from "../core/pinnedHttp";
-import type { ToolDefinition, ToolResult } from "../core/types";
+import type { ToolDefinition, ToolInvocationContext, ToolResult } from "../core/types";
 import { checkTarget, loadEngagement, type Engagement } from "../core/engagement";
 import { formatError } from "../utils/errors";
 import { writeEvidenceFile } from "./security";
@@ -111,6 +111,7 @@ export async function executeHttpRequest(
     const result = await truncateOutput(outputLines.join("\n"), { toolName: "http_request" });
     return {
       output: result.content,
+      status: response.ok ? "success" : "observed_http_error",
       metadata: {
         status: response.status,
         statusText: response.statusText,
@@ -118,12 +119,12 @@ export async function executeHttpRequest(
         contentType: contentType ?? "",
         responseKind,
         truncated: result.truncated,
-        isError: !response.ok,
+        isError: false,
       },
     };
   } catch (err: unknown) {
     clearTimeout(timer);
-    if (signal?.aborted) return { output: "[HTTP request cancelled by user.]", metadata: { isError: true, cancelled: true } };
+    if (signal?.aborted) return { output: "[HTTP request cancelled by user.]", status: "cancelled", metadata: { isError: true, cancelled: true, effect: "unknown" } };
     if (controller.signal.aborted) {
       throw new Error(`HTTP request timed out after ${timeoutMs}ms: ${url}`);
     }
@@ -201,6 +202,7 @@ export interface ScopedHttpDeps {
   evidenceDbPath?: string;
   resolveHost?: (host: string) => Promise<string[]>;
   signal?: AbortSignal;
+  invocation?: ToolInvocationContext;
 }
 
 export { isPrivateAddress };
@@ -293,6 +295,7 @@ async function finalizeScopedResponse(input: {
   requestBodySha256?: string;
   evidenceRoot?: string;
   evidenceDbPath?: string;
+  invocation?: ToolInvocationContext;
 }): Promise<ToolResult> {
   const responseHeaders: Record<string, string> = {};
   input.response.headers.forEach((value, name) => {
@@ -330,7 +333,7 @@ async function finalizeScopedResponse(input: {
       captureTruncated: input.truncated,
       elapsedMs: Math.max(0, Date.now() - input.startedAt),
       redactionPolicy: "sensitive headers, structured secret fields, query credentials, and recognizable token assignments redacted; best-effort display body only; raw bytes not retained",
-    }, input.evidenceRoot, input.evidenceDbPath);
+    }, input.evidenceRoot, input.evidenceDbPath, input.invocation);
   } catch (error) {
     evidenceError = formatError(error);
   }
@@ -344,6 +347,7 @@ async function finalizeScopedResponse(input: {
   });
   return {
     output: result.content,
+    status: evidenceError ? "partial" : input.response.ok ? "success" : "observed_http_error",
     metadata: {
       status: input.response.status,
       url: displayUrl(input.url),
@@ -477,6 +481,7 @@ export async function executeScopedHttpRequest(
       requestBodySha256,
       evidenceRoot: deps.evidenceRoot,
       evidenceDbPath: deps.evidenceDbPath,
+      invocation: deps.invocation,
     });
   } catch (error) {
     if (deps.signal?.aborted) throw new Error("Scoped HTTP request cancelled.");
@@ -510,13 +515,13 @@ export function createSecurityHttpTool(): ToolDefinition {
       },
       required: ["url"],
     },
-    execute: async (args, cwd, signal) => {
+    execute: async (args, cwd, signal, invocation) => {
       const engagement = await loadEngagement(cwd ?? process.cwd());
       if (!engagement) {
         return "Error: no engagement scope found. Run `/attack <host> --auth <reference>` before probing.";
       }
       try {
-        return await executeScopedHttpRequest(args as unknown as HttpRequestParams, engagement, { signal });
+        return await executeScopedHttpRequest(args as unknown as HttpRequestParams, engagement, { signal, invocation });
       } catch (error) {
         return `Error: ${formatError(error)}`;
       }

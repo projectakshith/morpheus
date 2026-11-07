@@ -35,6 +35,25 @@ test("http_request performs GET request and parses JSON body", async () => {
     assert.ok(result.output.includes('"status": "healthy"'));
     assert.equal(result.metadata?.status, 200);
     assert.equal(result.metadata?.isError, false);
+    assert.equal(result.status, "success");
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("http_request preserves non-success HTTP responses as observed results", async () => {
+  const server = http.createServer((_req, res) => {
+    res.writeHead(404, { "Content-Type": "text/plain" });
+    res.end("not found");
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address() as import("node:net").AddressInfo;
+  try {
+    const result = await executeHttpRequest({ url: `http://127.0.0.1:${address.port}/missing` });
+    assert.equal(result.status, "observed_http_error");
+    assert.equal(result.metadata?.status, 404);
+    assert.equal(result.metadata?.isError, false);
+    assert.match(result.output, /Status: HTTP\/404/);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
@@ -364,6 +383,8 @@ test("http_request propagates cancellation after response headers", async () => 
     const result = await executeHttpRequest({ url: `http://127.0.0.1:${address.port}` }, controller.signal);
     assert.equal(result.metadata?.cancelled, true);
     assert.equal(result.metadata?.isError, true);
+    assert.equal(result.status, "cancelled");
+    assert.equal(result.metadata?.effect, "unknown");
   } finally {
     server.closeAllConnections();
     await new Promise<void>(resolve => server.close(() => resolve()));

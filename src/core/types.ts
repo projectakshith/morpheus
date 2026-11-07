@@ -38,6 +38,7 @@ export type ToolOutcomeStatus =
   | "timed_out"
   | "unavailable"
   | "conflict"
+  | "observed_http_error"
   | "partial"
   | "unknown";
 

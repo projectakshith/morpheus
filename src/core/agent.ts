@@ -197,7 +197,7 @@ async function executeToolSafely(
 
   const invalid = invalidToolArguments(tool, args);
   if (invalid.length) return { output: `Error: Invalid arguments for ${tool.name}: ${invalid.join("; ")}`, isError: true, status: "invalid_arguments", metadata: { invocationId, sessionId, startedAt } };
-  if (signal?.aborted) return { output: "[Tool cancelled before execution.]", isError: true, status: "cancelled", metadata: { cancelled: true, invocationId, sessionId, startedAt } };
+  if (signal?.aborted) return { output: "[Tool cancelled before execution.]", isError: true, status: "cancelled", metadata: { cancelled: true, effect: "none", invocationId, sessionId, startedAt } };
 
   try {
     const res = await tool.execute(args, cwd, signal, invocation);
@@ -209,7 +209,11 @@ async function executeToolSafely(
     );
     const status: ToolOutcomeStatus = resultStatus ?? (fallbackError ? "error" : "success");
     const isError = resultStatus ? isFailureStatus(status) : fallbackError;
-    const metadata = { ...(typeof res === "object" ? res.metadata : undefined), invocationId, sessionId, startedAt, durationMs: Date.now() - startedAt };
+    const metadata = {
+      ...(typeof res === "object" ? res.metadata : undefined),
+      ...(status === "cancelled" && typeof res === "object" && !res.metadata?.effect ? { effect: "unknown" } : {}),
+      invocationId, sessionId, startedAt, durationMs: Date.now() - startedAt,
+    };
     // Apply the same text budget to built-ins and connected tools. A capture
     // failure must not turn an already-completed mutation into an action error.
     try {
@@ -224,8 +228,9 @@ async function executeToolSafely(
         metadata: { ...metadata, status, truncated: true, captureFailed: true } };
     }
   } catch (err: unknown) {
-    const status: ToolOutcomeStatus = signal?.aborted ? "cancelled" : "error";
-    return { output: `Error: ${redactSensitiveText(formatError(err))}`, isError: true, status, metadata: { invocationId, sessionId, startedAt, durationMs: Date.now() - startedAt, status } };
+    const message = formatError(err);
+    const status: ToolOutcomeStatus = signal?.aborted ? "cancelled" : /\b(?:timed?\s*out|timeout)\b/i.test(message) ? "timed_out" : "error";
+    return { output: `Error: ${redactSensitiveText(message)}`, isError: true, status, metadata: { invocationId, sessionId, startedAt, durationMs: Date.now() - startedAt, status, ...(status === "cancelled" ? { effect: "unknown" } : {}) } };
   }
 }
 
