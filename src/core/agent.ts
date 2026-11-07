@@ -403,14 +403,10 @@ export async function runAgent(
   }));
   const mcp = await createMcpTools({ persistent: options.persistentMcp });
   if (options.toolAccess === "readOnly" || options.toolAccess === "scopedWrite") {
-    /* Restricted subagent workers gain access to safe code intelligence tools (Seraph) */
-    const safeWorkerMcpTools: Record<string, ToolDefinition> = {};
-    for (const [name, tool] of Object.entries(mcp.tools)) {
-      if (name.startsWith("mcp_seraph_") || name === "mcp_status") {
-        safeWorkerMcpTools[name] = tool;
-      }
-    }
-    Object.assign(tools, safeWorkerMcpTools);
+    // Remote tool names and readOnlyHint annotations do not enforce effects.
+    // Restricted workers receive connection status only; external capabilities
+    // need an explicit, enforceable grant before they can be delegated.
+    if (mcp.tools.mcp_status) tools.mcp_status = mcp.tools.mcp_status;
   } else {
     Object.assign(tools, mcp.tools);
   }

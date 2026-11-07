@@ -126,7 +126,26 @@ export function createTools(
     }
   }
 
-  if (options.delegateTool) tools.delegate_tasks = options.delegateTool;
+  if (options.access !== "readOnly" && options.access !== "scopedWrite" && options.delegateTool) {
+    tools.delegate_tasks = options.delegateTool;
+  }
+
+  // Worker roles are capability sets, not merely wrappers around file writes.
+  // Apply this after mode-specific tools have been composed so a later registry
+  // addition cannot accidentally escape the worker's grant.
+  if (options.access === "readOnly" || options.access === "scopedWrite") {
+    const readable = new Set([
+      "read_file", "list_dir", "grep_code", "outline_code", "uplink_search",
+      "field_guide", "query_cve",
+    ]);
+    if (options.access === "scopedWrite") {
+      readable.add("write_file");
+      readable.add("edit_file");
+    }
+    for (const name of Object.keys(tools)) {
+      if (!readable.has(name)) delete tools[name];
+    }
+  }
 
   return tools;
 }
