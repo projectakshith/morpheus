@@ -283,7 +283,12 @@ export class AttackCommand implements CommandHandler {
       // If this session has not armed an engagement yet, do NOT auto-activate a past session's file!
       if (!activeSession.engagementId) {
         beginSecuritySession();
-        if (engagementOnDisk && new Date(engagementOnDisk.expiresAt).getTime() > Date.now()) {
+        if (engagementOnDisk && new Date(engagementOnDisk.expiresAt).getTime() <= Date.now()) {
+          addThread(
+            ctx,
+            `saved scope for **${engagementOnDisk.target}** expired on ${engagementOnDisk.expiresAt.slice(0, 10)}. Attack mode remains active without network scope; re-arm with \`/attack <host>\`.\n\n${USAGE}`
+          );
+        } else if (engagementOnDisk) {
           addThread(
             ctx,
             [
