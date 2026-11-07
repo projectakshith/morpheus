@@ -140,13 +140,16 @@ function normalize(state: SecurityState): SecurityState {
     coverage: list(state.coverage, "coverage"),
     nextSteps: list(state.nextSteps, "nextSteps"),
     cases: state.cases.map(parseCase),
-    findings: state.findings.map(f => ({
-      id: f.id,
-      title: f.title.length > 300 ? f.title.slice(0, 300) : f.title,
-      severity: f.severity,
-      evidenceRefs: f.evidenceRefs.length > 64 ? f.evidenceRefs.slice(0, 64) : f.evidenceRefs,
-      status: f.status,
-    })),
+    findings: state.findings.map((raw) => {
+      const finding = raw as Partial<SecurityState["findings"][number]>;
+      return {
+        id: clean(String(finding.id ?? ""), 80, "finding id"),
+        title: clean(String(finding.title ?? ""), 300, "finding title"),
+        severity: finding.severity,
+        evidenceRefs: list(finding.evidenceRefs ?? [], "finding evidenceRefs").slice(0, 64),
+        status: clean(String(finding.status ?? "candidate"), 40, "finding status"),
+      };
+    }),
     updatedAt: clean(state.updatedAt, 40, "updatedAt"),
   });
 }
@@ -327,13 +330,24 @@ export function updateSecurityState(
   if (next.nextSteps.length > MAX_LIST) throw new Error(`nextSteps accepts at most ${MAX_LIST} entries.`);
   if (patch.case) next.cases = upsertCase(next, patch.case, now);
   if (patch.addFindings) {
-    next.findings = [...new Set([...next.findings, ...patch.addFindings.map(f => ({
-      id: `FIND-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-      title: f.title.length > 300 ? f.title.slice(0, 300) : f.title,
-      severity: f.severity,
-      evidenceRefs: f.evidenceRefs.length > 64 ? f.evidenceRefs.slice(0, 64) : f.evidenceRefs,
-      status: f.status,
-    }))])];
+    const merged = [...next.findings];
+    for (const f of patch.addFindings) {
+      const title = clean(String(f.title ?? ""), 300, "finding title");
+      const evidenceRefs = list(f.evidenceRefs ?? [], "finding evidenceRefs").slice(0, 64);
+      const key = `${title.toLocaleLowerCase()}\u0000${String(f.severity ?? "")}\u0000${[...evidenceRefs].sort().join("\u0000")}`;
+      const duplicate = merged.some(existing =>
+        `${existing.title.toLocaleLowerCase()}\u0000${String(existing.severity ?? "")}\u0000${[...existing.evidenceRefs].sort().join("\u0000")}` === key
+      );
+      if (duplicate) continue;
+      merged.push({
+        id: `FIND-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        title,
+        severity: f.severity,
+        evidenceRefs,
+        status: String(f.status ?? "candidate"),
+      });
+    }
+    next.findings = merged;
   }
   next.revision += 1;
   next.updatedAt = now.toISOString();
@@ -493,7 +507,14 @@ export function createSecurityStateTool(onState?: (state: SecurityState) => void
           });
         } else if (action === "add_findings") {
           if (!Array.isArray(args.findings) || args.findings.length === 0) throw new Error("findings must be a non-empty array.");
-          const validFindings = args.findings.filter(f => f.title && f.title.trim().length > 0);
+          const validFindings = args.findings.filter((f): f is Record<string, any> =>
+            !!f && typeof f === "object" && !Array.isArray(f) && typeof f.title === "string" && f.title.trim().length > 0
+          ).map(f => ({
+            title: f.title.trim(),
+            severity: typeof f.severity === "string" ? f.severity : undefined,
+            evidenceRefs: Array.isArray(f.evidenceRefs) ? arrayArg(f.evidenceRefs, "finding evidenceRefs") : [],
+            status: typeof f.status === "string" ? f.status : "candidate",
+          }));
           if (validFindings.length === 0) throw new Error("At least one finding must have a non-empty title.");
           state = updateSecurityState(state, { addFindings: validFindings });
         } else if (action === "read_findings") {
