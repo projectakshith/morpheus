@@ -224,6 +224,28 @@ test("Tools: grepCode search", async (t) => {
   await fs.rm(tmpDir, { recursive: true, force: true });
 });
 
+test("grepCode reports hidden and generated exclusions in coverage", async (t) => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "morpheus-grep-coverage-"));
+  await fs.mkdir(path.join(tmpDir, ".private"), { recursive: true });
+  await fs.writeFile(path.join(tmpDir, ".private", "hidden.ts"), "needle\n");
+  await fs.writeFile(path.join(tmpDir, "bundle.min.js"), "needle\n");
+  await fs.writeFile(path.join(tmpDir, "visible.ts"), "other\n");
+
+  try {
+    const result = await grepCode({ pattern: "needle", searchPath: tmpDir, includeDocs: true }, tmpDir);
+    assert.match(result.output, /No matches found/);
+    assert.match(result.output, /hidden directories/);
+    assert.match(result.output, /binary or generated assets/);
+    assert.match(result.output, /complete=false/);
+    assert.deepEqual(result.metadata?.excluded, {
+      "hidden directories": 1,
+      "binary or generated assets": 1,
+    });
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test("Tools: record_finding", async (t) => {
   const findings: { topic: string; takeaway: string; severity?: string; endpoint?: string }[] = [];
   const tool = createFindingTool((f) => findings.push(f));

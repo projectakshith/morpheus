@@ -76,10 +76,12 @@ async function collectFiles(
   dir: string,
   includeDocs: boolean,
   maxFiles: number = 300
-): Promise<{ files: string[]; hitLimit: boolean; unreadable: string[] }> {
+): Promise<{ files: string[]; hitLimit: boolean; unreadable: string[]; excluded: Record<string, number> }> {
   const files: string[] = [];
   const unreadable: string[] = [];
+  const excluded: Record<string, number> = {};
   let hitLimit = false;
+  const countExcluded = (reason: string) => { excluded[reason] = (excluded[reason] ?? 0) + 1; };
 
   async function walk(current: string) {
     if (files.length >= maxFiles) { hitLimit = true; return; }
@@ -96,15 +98,17 @@ async function collectFiles(
       if (files.length >= maxFiles) { hitLimit = true; break; }
 
       if (entry.isDirectory()) {
-        if (!IGNORED_DIRS.has(entry.name) && !entry.name.startsWith(".")) {
+        if (IGNORED_DIRS.has(entry.name)) countExcluded("ignored directories");
+        else if (entry.name.startsWith(".")) countExcluded("hidden directories");
+        else {
           await walk(path.join(current, entry.name));
         }
       } else if (entry.isFile()) {
-        if (IGNORED_FILES.has(entry.name)) continue;
+        if (IGNORED_FILES.has(entry.name)) { countExcluded("ignored files"); continue; }
 
         const ext = path.extname(entry.name).toLowerCase();
-        if (ASSET_OR_BINARY_EXTENSIONS.has(ext)) continue;
-        if (!includeDocs && DOC_EXTENSIONS.has(ext)) continue;
+        if (ASSET_OR_BINARY_EXTENSIONS.has(ext) || /\.min\.(?:js|css)$/i.test(entry.name)) { countExcluded("binary or generated assets"); continue; }
+        if (!includeDocs && DOC_EXTENSIONS.has(ext)) { countExcluded("documentation files"); continue; }
 
         files.push(path.join(current, entry.name));
       }
@@ -112,7 +116,7 @@ async function collectFiles(
   }
 
   await walk(dir);
-  return { files, hitLimit, unreadable };
+  return { files, hitLimit, unreadable, excluded };
 }
 
 export async function grepCode(
@@ -134,7 +138,7 @@ export async function grepCode(
   const includeDocs = Boolean(params.includeDocs) || !stat.isDirectory();
   const collection = stat.isDirectory()
     ? await collectFiles(targetPath, includeDocs)
-    : { files: [targetPath], hitLimit: false, unreadable: [] as string[] };
+    : { files: [targetPath], hitLimit: false, unreadable: [] as string[], excluded: {} as Record<string, number> };
   const filePaths = collection.files;
 
   const flags = params.caseSensitive ? "g" : "gi";
@@ -186,10 +190,11 @@ export async function grepCode(
     }
   }
 
-  const complete = !collection.hitLimit && unreadableFiles.length === 0 && totalMatches < maxMatches;
-  const coverage = `Coverage: ${filesSearched} files searched; ${unreadableFiles.length} unreadable; ${collection.hitLimit ? "file limit reached; " : ""}${totalMatches >= maxMatches ? "match limit reached; " : ""}complete=${complete}.`;
+  const complete = !collection.hitLimit && unreadableFiles.length === 0 && Object.keys(collection.excluded).length === 0 && totalMatches < maxMatches;
+  const excludedSummary = Object.entries(collection.excluded).map(([reason, count]) => `${count} ${reason}`).join(", ") || "none excluded";
+  const coverage = `Coverage: ${filesSearched} files searched; ${unreadableFiles.length} unreadable; ${excludedSummary}; ${collection.hitLimit ? "file limit reached; " : ""}${totalMatches >= maxMatches ? "match limit reached; " : ""}complete=${complete}.`;
   if (resultsByFile.size === 0) {
-    return { output: `No matches found for "${params.pattern}" in ${rawPath}.\n${coverage}`, metadata: { complete, filesSearched, unreadableFiles, hitFileLimit: collection.hitLimit } };
+    return { output: `No matches found for "${params.pattern}" in ${rawPath}.\n${coverage}`, metadata: { complete, filesSearched, unreadableFiles, excluded: collection.excluded, hitFileLimit: collection.hitLimit } };
   }
 
   const outputLines: string[] = [];
@@ -205,7 +210,7 @@ export async function grepCode(
   }
 
   outputLines.push(`\n${coverage}`);
-  return { output: outputLines.join("\n"), metadata: { complete, filesSearched, unreadableFiles, hitFileLimit: collection.hitLimit } };
+  return { output: outputLines.join("\n"), metadata: { complete, filesSearched, unreadableFiles, excluded: collection.excluded, hitFileLimit: collection.hitLimit } };
 }
 
 export function createGrepTool(cwd: string = process.cwd()): ToolDefinition {
