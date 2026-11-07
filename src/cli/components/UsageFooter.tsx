@@ -201,7 +201,9 @@ export function UsageFooterContent({ sent, received, context, quota, quotaSegmen
         <Text key={segment.label}>
           {index > 0 ? <Text color={theme.border}>{"   "}</Text> : null}
           <Text color={theme.muted}>{segment.label} </Text>
-          <Text color={blendColor(theme.secondary, theme.bg, quotaOpacity)}>{segment.value.padEnd(segment.width)}</Text>
+          <Text color={blendColor(theme.secondary, theme.bg, quotaOpacity)}>
+            {index < quotaSegments.length - 1 ? segment.value.padEnd(segment.width) : segment.value}
+          </Text>
         </Text>
       ))}
     </Text>
