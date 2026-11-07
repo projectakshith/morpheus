@@ -88,9 +88,11 @@ export function UsageFooter({ usage, model, baseURL, isLocal, width, height }: {
     return () => { disposed = true; clearInterval(timer); request?.abort(); };
   }, [baseURL, provider, key]);
 
-  const known = usage && usage.reported !== false;
-  const sent = known ? formatTokens(usage.promptTokens) : "—";
-  const received = known ? formatTokens(usage.completionTokens) : "—";
+  const hasRecordedTokens = Boolean(usage && (usage.promptTokens > 0 || usage.completionTokens > 0));
+  const canShowTotals = Boolean(usage && (usage.reported !== false || hasRecordedTokens));
+  const estimatePrefix = usage?.reported === false && hasRecordedTokens ? "~" : "";
+  const sent = canShowTotals ? `${estimatePrefix}${formatTokens(usage!.promptTokens)}` : "—";
+  const received = canShowTotals ? `${estimatePrefix}${formatTokens(usage!.completionTokens)}` : "—";
   const contextText = contextUsageText(model, usage);
   const quotaText = provider === "local" ? "quota: local" : quota?.key === key ? quota.text : "quota: checking…";
   return <UsageFooterContent sent={sent} received={received} context={contextText} quota={quotaText} width={width} height={height} />;
