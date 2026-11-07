@@ -41,13 +41,10 @@ function formatRemaining(value: number): string {
 
 function compactResetTime(value: unknown): string | null {
   if (typeof value !== "string") return null;
-  const remainingMs = Date.parse(value) - Date.now();
-  if (!Number.isFinite(remainingMs)) return null;
-  const remainingMinutes = Math.max(0, Math.ceil(remainingMs / 60_000));
-  const hours = Math.floor(remainingMinutes / 60);
-  const minutes = remainingMinutes % 60;
-  const compact = hours > 0 ? `↻${hours}h${minutes}m` : `↻${minutes}m`;
-  return compact;
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return null;
+  const time = date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }).replace(/\s/g, "").toLowerCase();
+  return `↻${time}`;
 }
 
 export interface QuotaWindowValue {

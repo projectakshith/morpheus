@@ -50,6 +50,7 @@ test("quota reset values animate in fixed five hour and weekly slots", () => {
   assert.match(remaining[0].value, /99% left/);
   assert.match(resets[0].value, /↻/);
   assert.match(resets[1].value, /↻/);
+  assert.doesNotMatch(resets[1].value, /\d+h\d+m/);
 });
 
 test("footer shows session totals and measured peak context below the composer", () => {
