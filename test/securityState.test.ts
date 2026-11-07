@@ -78,6 +78,37 @@ test("security state updates are revisioned and bounded", () => {
   assert.deepEqual(state.coverage, ["GET /", "GET /admin"]);
 });
 
+test("finding lifecycle requires evidence for confirmation and retires completed steps", () => {
+  let state = updateSecurityState(emptySecurityState("eng-findings", NOW), {
+    addFindings: [{ title: "Candidate access control issue", evidenceRefs: [] }],
+    addNextSteps: ["Reproduce as member", "Check unrelated route"],
+  }, NOW);
+  const findingId = state.findings[0].id;
+  assert.equal(state.findings[0].status, "candidate");
+  assert.throws(() => updateSecurityState(state, {
+    updateFinding: { id: findingId, status: "retest-passed" },
+  }, NOW), /Invalid finding transition/);
+  state = updateSecurityState(state, {
+    updateFinding: { id: findingId, status: "needs-validation" },
+  }, NOW);
+  assert.throws(() => updateSecurityState(state, {
+    updateFinding: { id: findingId, status: "confirmed" },
+  }, NOW), /require evidence references and a rationale/);
+  state = updateSecurityState(state, {
+    updateFinding: {
+      id: findingId,
+      status: "confirmed",
+      evidenceRefs: ["evidence/reproduction.json"],
+      rationale: "The member role received an admin-only record twice.",
+    },
+  }, NOW);
+  assert.equal(state.findings[0].status, "confirmed");
+  state = updateSecurityState(state, {
+    retireNextSteps: ["Reproduce as member"],
+  }, NOW);
+  assert.deepEqual(state.nextSteps, ["Check unrelated route"]);
+});
+
 test("security state rejects secrets, control-only values, and oversized lists", () => {
   const state = emptySecurityState("eng-1", NOW);
   assert.throws(() => updateSecurityState(state, { objective: "password=supersecret" }), /raw secret/);

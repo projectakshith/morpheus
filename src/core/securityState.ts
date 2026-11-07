@@ -9,6 +9,17 @@ import { sanitizePromptValue } from "./securityPrompt";
 
 export const SECURITY_CASE_STATUSES = ["planned", "running", "confirmed", "rejected", "blocked"] as const;
 export type SecurityCaseStatus = (typeof SECURITY_CASE_STATUSES)[number];
+export const SECURITY_FINDING_STATUSES = ["candidate", "needs-validation", "confirmed", "rejected", "inconclusive", "remediated", "retest-passed"] as const;
+export type SecurityFindingStatus = (typeof SECURITY_FINDING_STATUSES)[number];
+
+export interface SecurityFinding {
+  id: string;
+  title: string;
+  severity?: string;
+  evidenceRefs: string[];
+  rationale: string;
+  status: SecurityFindingStatus;
+}
 
 export interface SecurityCase {
   id: string;
@@ -33,7 +44,7 @@ export interface SecurityState {
   nextSteps: string[];
   cases: SecurityCase[];
   updatedAt: string;
-  findings: Array<{ id: string; title: string; severity?: string; evidenceRefs: string[]; status: string }>;
+  findings: SecurityFinding[];
 }
 
 export interface SecurityCaseInput {
@@ -54,7 +65,9 @@ export interface SecurityStatePatch {
   addCoverage?: string[];
   addNextSteps?: string[];
   case?: SecurityCaseInput;
-  addFindings?: Array<{ title: string; severity?: string; evidenceRefs: string[]; status: string }>;
+  addFindings?: Array<{ title: string; severity?: string; evidenceRefs: string[]; rationale?: string; status?: string }>;
+  updateFinding?: { id: string; status: string; evidenceRefs?: string[]; rationale?: string };
+  retireNextSteps?: string[];
 }
 
 const STATE_FILE = path.join(".morpheus", "security-state.json");
@@ -90,6 +103,16 @@ function status(value: unknown): SecurityCaseStatus {
     throw new Error(`status must be one of: ${SECURITY_CASE_STATUSES.join(", ")}.`);
   }
   return normalized as SecurityCaseStatus;
+}
+
+function findingStatus(value: unknown): SecurityFindingStatus {
+  const legacy: Record<string, SecurityFindingStatus> = { planned: "candidate", running: "needs-validation", blocked: "inconclusive" };
+  const normalized = String(value ?? "candidate").toLowerCase();
+  const mapped = legacy[normalized] ?? normalized;
+  if (!SECURITY_FINDING_STATUSES.includes(mapped as SecurityFindingStatus)) {
+    throw new Error(`finding status must be one of: ${SECURITY_FINDING_STATUSES.join(", ")}.`);
+  }
+  return mapped as SecurityFindingStatus;
 }
 
 function caseId(value: unknown): string {
@@ -143,14 +166,20 @@ function normalize(state: SecurityState): SecurityState {
     nextSteps: list(state.nextSteps, "nextSteps"),
     cases: state.cases.map(parseCase),
     findings: state.findings.map((raw) => {
-      const finding = raw as Partial<SecurityState["findings"][number]>;
-      return {
+      const finding = raw as Partial<SecurityFinding>;
+      const normalizedFinding = {
         id: clean(String(finding.id ?? ""), 80, "finding id"),
         title: clean(String(finding.title ?? ""), 300, "finding title"),
         severity: finding.severity,
         evidenceRefs: list(finding.evidenceRefs ?? [], "finding evidenceRefs").slice(0, 64),
-        status: clean(String(finding.status ?? "candidate"), 40, "finding status"),
+        rationale: clean(String(finding.rationale ?? ""), MAX_TEXT, "finding rationale", true),
+        status: findingStatus(finding.status),
       };
+      if (["confirmed", "remediated", "retest-passed"].includes(normalizedFinding.status) &&
+          (!normalizedFinding.evidenceRefs.length || !normalizedFinding.rationale)) {
+        throw new Error(`${normalizedFinding.status} findings require evidence references and a rationale.`);
+      }
+      return normalizedFinding;
     }),
     updatedAt: clean(state.updatedAt, 40, "updatedAt"),
   });
@@ -213,7 +242,7 @@ export async function loadSecurityState(engagementId: string, cwd: string = proc
         coverage: Array.isArray(record.coverage) ? record.coverage as string[] : [],
         nextSteps: Array.isArray(record.nextSteps) ? record.nextSteps as string[] : [],
         cases: Array.isArray(record.cases) ? record.cases as SecurityCase[] : [],
-        findings: Array.isArray(record.findings) ? (record.findings as Array<{ id: string; title: string; severity?: string; evidenceRefs: string[]; status: string }>) : [],
+        findings: Array.isArray(record.findings) ? record.findings as SecurityFinding[] : [],
         updatedAt: String(record.updatedAt ?? ""),
       });
     }
@@ -364,10 +393,48 @@ export function updateSecurityState(
         title,
         severity: f.severity,
         evidenceRefs,
-        status: String(f.status ?? "candidate"),
+        rationale: clean(String(f.rationale ?? ""), MAX_TEXT, "finding rationale", true),
+        status: findingStatus(f.status),
       });
     }
     next.findings = merged;
+  }
+  if (patch.updateFinding) {
+    const index = next.findings.findIndex((item) => item.id === patch.updateFinding!.id);
+    if (index < 0) throw new Error(`Unknown finding id: ${patch.updateFinding.id}.`);
+    const current = next.findings[index];
+    const requested = findingStatus(patch.updateFinding.status);
+    const transitions: Record<SecurityFindingStatus, SecurityFindingStatus[]> = {
+      candidate: ["needs-validation", "rejected", "inconclusive"],
+      "needs-validation": ["confirmed", "rejected", "inconclusive"],
+      confirmed: ["remediated"],
+      rejected: ["candidate", "needs-validation"],
+      inconclusive: ["needs-validation", "rejected"],
+      remediated: ["retest-passed", "confirmed"],
+      "retest-passed": [],
+    };
+    if (requested !== current.status && !transitions[current.status].includes(requested)) {
+      throw new Error(`Invalid finding transition: ${current.status} to ${requested}.`);
+    }
+    const updated = {
+      ...current,
+      evidenceRefs: patch.updateFinding.evidenceRefs
+        ? list(patch.updateFinding.evidenceRefs, "finding evidenceRefs").slice(0, 64)
+        : current.evidenceRefs,
+      rationale: patch.updateFinding.rationale === undefined
+        ? current.rationale
+        : clean(patch.updateFinding.rationale, MAX_TEXT, "finding rationale"),
+      status: requested,
+    };
+    if (["confirmed", "remediated", "retest-passed"].includes(requested) &&
+        (!updated.evidenceRefs.length || !updated.rationale)) {
+      throw new Error(`${requested} findings require evidence references and a rationale.`);
+    }
+    next.findings[index] = updated;
+  }
+  if (patch.retireNextSteps) {
+    const retired = new Set(list(patch.retireNextSteps, "retireNextSteps"));
+    next.nextSteps = next.nextSteps.filter((step) => !retired.has(step));
   }
   next.revision += 1;
   next.updatedAt = now.toISOString();
@@ -400,7 +467,7 @@ export function formatSecurityStateBlock(state: SecurityState, full = false): st
     for (const item of findings) {
       const evidence = item.evidenceRefs.length ? item.evidenceRefs.map((ref) => sanitizePromptValue(ref, MAX_REF)).join(", ") : "none";
       lines.push(
-        `- ${sanitizePromptValue(item.id, 40)} [${item.status}] ${sanitizePromptValue(item.title, MAX_TEXT)} | evidence: ${evidence}`
+        `- ${sanitizePromptValue(item.id, 40)} [${item.status}] ${sanitizePromptValue(item.title, MAX_TEXT)} | rationale: ${sanitizePromptValue(item.rationale || "not recorded", MAX_TEXT)} | evidence: ${evidence}`
       );
     }
   }
@@ -424,12 +491,14 @@ export function createSecurityStateTool(onState?: (state: SecurityState) => void
       properties: {
         action: {
           type: "string",
-          description: "read, set_objective, add_coverage, add_next_steps, upsert_case, update_case, add_findings, or read_findings.",
-          enum: ["read", "set_objective", "add_coverage", "add_next_steps", "upsert_case", "update_case", "add_findings", "read_findings"],
+          description: "read, set_objective, add_coverage, add_next_steps, retire_next_steps, upsert_case, update_case, add_findings, update_finding, or read_findings.",
+          enum: ["read", "set_objective", "add_coverage", "add_next_steps", "retire_next_steps", "upsert_case", "update_case", "add_findings", "update_finding", "read_findings"],
         },
         objective: { type: "string", description: "Engagement objective for set_objective." },
-        items: { type: "array", items: { type: "string" }, description: "Coverage or next-step items for add_coverage/add_next_steps." },
+        items: { type: "array", items: { type: "string" }, description: "Coverage or next-step items for add_coverage/add_next_steps/retire_next_steps." },
         caseId: { type: "string", description: "Existing case id for update_case." },
+        findingId: { type: "string", description: "Existing finding id for update_finding." },
+        rationale: { type: "string", description: "Evidence-based reasoning for the finding state." },
         hypothesis: { type: "string", description: "Test hypothesis." },
         asset: { type: "string", description: "Target asset." },
         method: { type: "string", description: "HTTP method or operation." },
@@ -439,8 +508,8 @@ export function createSecurityStateTool(onState?: (state: SecurityState) => void
         observed: { type: "string", description: "Observed result." },
         status: {
           type: "string",
-          description: "planned, running, confirmed, rejected, or blocked.",
-          enum: [...SECURITY_CASE_STATUSES],
+          description: "planned, running, confirmed, rejected, or blocked for cases; finding state for update_finding.",
+          enum: [...SECURITY_CASE_STATUSES, ...SECURITY_FINDING_STATUSES],
         },
         evidenceRefs: { type: "array", items: { type: "string" }, description: "Redacted evidence references or file paths." },
         findings: {
@@ -461,9 +530,10 @@ export function createSecurityStateTool(onState?: (state: SecurityState) => void
               },
               status: {
                 type: "string",
-                description: "planned, running, confirmed, rejected, or blocked.",
-                enum: ["planned", "running", "confirmed", "rejected", "blocked"],
+                description: "candidate, needs-validation, confirmed, rejected, inconclusive, remediated, or retest-passed.",
+                enum: [...SECURITY_FINDING_STATUSES],
               },
+              rationale: { type: "string", description: "Evidence-based rationale; required to confirm or verify remediation." },
             },
             required: ["title"],
           },
@@ -492,6 +562,8 @@ export function createSecurityStateTool(onState?: (state: SecurityState) => void
           state = updateSecurityState(state, { addCoverage: arrayArg(args.items, "items") });
         } else if (action === "add_next_steps") {
           state = updateSecurityState(state, { addNextSteps: arrayArg(args.items, "items") });
+        } else if (action === "retire_next_steps") {
+          state = updateSecurityState(state, { retireNextSteps: arrayArg(args.items, "items") });
         } else if (action === "upsert_case") {
           state = updateSecurityState(state, {
             case: {
@@ -533,10 +605,22 @@ export function createSecurityStateTool(onState?: (state: SecurityState) => void
             title: f.title.trim(),
             severity: typeof f.severity === "string" ? f.severity : undefined,
             evidenceRefs: Array.isArray(f.evidenceRefs) ? arrayArg(f.evidenceRefs, "finding evidenceRefs") : [],
+            rationale: typeof f.rationale === "string" ? f.rationale : "",
             status: typeof f.status === "string" ? f.status : "candidate",
           }));
           if (validFindings.length === 0) throw new Error("At least one finding must have a non-empty title.");
           state = updateSecurityState(state, { addFindings: validFindings });
+        } else if (action === "update_finding") {
+          if (typeof args.findingId !== "string" || !args.findingId.trim()) throw new Error("findingId is required for update_finding.");
+          if (typeof args.status !== "string") throw new Error("status is required for update_finding.");
+          state = updateSecurityState(state, {
+            updateFinding: {
+              id: args.findingId,
+              status: args.status,
+              evidenceRefs: Array.isArray(args.evidenceRefs) ? arrayArg(args.evidenceRefs, "finding evidenceRefs") : undefined,
+              rationale: typeof args.rationale === "string" ? args.rationale : undefined,
+            },
+          });
         } else if (action === "read_findings") {
           return { output: formatSecurityStateBlock(state, true), metadata: { revision: state.revision, cases: state.cases.length, findings: state.findings.length } };
         } else {
