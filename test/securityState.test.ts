@@ -8,6 +8,8 @@ import {
   emptySecurityState,
   formatSecurityStateBlock,
   loadSecurityState,
+  loadLatestCheckpoint,
+  saveCheckpoint,
   saveSecurityState,
   securityStatePath,
   updateSecurityState,
@@ -15,6 +17,31 @@ import {
 import { createEngagement, saveEngagement } from "../src/core/engagement";
 
 const NOW = new Date("2026-01-01T00:00:00.000Z");
+
+test("checkpoints load from the requested workspace and preserve engagement identity", async () => {
+  await withDir(async (dir) => {
+    const engagement = createEngagement({ target: "example.edu", authorizedBy: "ENG-A" }, NOW);
+    await saveEngagement(engagement, dir);
+    await saveSecurityState({ ...emptySecurityState(engagement.id, NOW), objective: "latest objective" }, dir);
+    await saveCheckpoint(engagement.id, dir);
+    await assert.rejects(saveCheckpoint("another-engagement", dir), /does not match/);
+
+    const checkpointDir = path.join(dir, ".morpheus", "checkpoints");
+    const otherId = "engagement-b";
+    const foreign = { ...emptySecurityState(otherId, NOW), objective: "foreign" };
+    await fs.writeFile(path.join(checkpointDir, "checkpoint-z.json"), JSON.stringify({
+      engagementId: otherId,
+      state: foreign,
+      savedAt: "2026-01-01T00:00:10.000Z",
+    }));
+    const restored = await loadLatestCheckpoint(engagement.id, dir);
+    assert.equal(restored?.engagementId, engagement.id);
+    assert.equal(restored?.objective, "latest objective");
+    const other = await loadLatestCheckpoint(otherId, dir);
+    assert.equal(other?.engagementId, otherId);
+    assert.equal(other?.objective, "foreign");
+  });
+});
 
 async function withDir(run: (dir: string) => Promise<void>) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "morpheus-security-state-"));
