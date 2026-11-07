@@ -9,7 +9,8 @@ import {
 import { UplinkSession } from "../src/uplink/session";
 import { formatSearchResults } from "../src/uplink/search";
 import { createUplinkSearchTool, createUplinkBrowseTool } from "../src/tools/uplink";
-import { findChromiumBinary, type UplinkDriver, type FetchPageResult } from "../src/uplink/engine";
+import { findChromiumBinary, HttpDriver, type UplinkDriver, type FetchPageResult } from "../src/uplink/engine";
+import http from "node:http";
 
 class MockUplinkDriver implements UplinkDriver {
   private pages: Map<string, string>;
@@ -293,6 +294,23 @@ test("Uplink Engine: Detects installed Chromium binary", () => {
   // On this Mac with Brave Browser installed, binary should be found
   assert.ok(binary);
   assert.match(binary, /Brave Browser|Google Chrome|Arc|Chromium/);
+});
+
+test("Uplink deadline covers response body streaming", async () => {
+  const server = http.createServer((_request, response) => {
+    response.writeHead(200, { "Content-Type": "text/html" });
+    response.write("partial");
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address() as import("node:net").AddressInfo;
+  try {
+    await assert.rejects(
+      new HttpDriver().fetchPage(`http://127.0.0.1:${address.port}/`, undefined, 50),
+      /timed out/
+    );
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });
 
 test("Uplink Search: Output formatting", () => {

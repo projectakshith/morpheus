@@ -44,19 +44,33 @@ export function findChromiumBinary(): string | undefined {
 export function renderWithChromium(
   binaryPath: string,
   url: string,
-  timeoutMs: number = 15000
+  timeoutMs: number = 15000,
+  signal?: AbortSignal
 ): Promise<string> {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      reject(new Error(`Chromium render timed out after ${timeoutMs}ms for ${url}`));
-    }, timeoutMs);
-
-    execFile(
+    let child: ReturnType<typeof execFile> | undefined;
+    let timedOut = false;
+    let aborted = false;
+    let killTimer: NodeJS.Timeout | undefined;
+    const terminate = () => {
+      child?.kill("SIGTERM");
+      killTimer = setTimeout(() => child?.kill("SIGKILL"), 500);
+      killTimer.unref();
+    };
+    if (signal?.aborted) return reject(new Error("Chromium render cancelled."));
+    const onAbort = () => { aborted = true; terminate(); };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    const timer = setTimeout(() => { timedOut = true; terminate(); }, timeoutMs);
+    child = execFile(
       binaryPath,
       ["--headless", "--disable-gpu", "--dump-dom", url],
       { maxBuffer: 16 * 1024 * 1024 },
       (error, stdout) => {
         clearTimeout(timer);
+        if (killTimer) clearTimeout(killTimer);
+        signal?.removeEventListener("abort", onAbort);
+        if (aborted) return reject(new Error("Chromium render cancelled."));
+        if (timedOut) return reject(new Error(`Chromium render timed out after ${timeoutMs}ms for ${url}`));
         if (error) {
           reject(error);
         } else {
@@ -135,9 +149,6 @@ export class HttpDriver implements UplinkDriver {
         redirect: "follow",
       });
 
-      clearTimeout(timer);
-      if (signal) signal.removeEventListener("abort", onAbort);
-
       const contentType = response.headers.get("content-type") || "text/html";
       let rawText = await response.text();
       let renderedWith: "http" | "chromium" = "http";
@@ -145,12 +156,15 @@ export class HttpDriver implements UplinkDriver {
       // If page is an empty client-side SPA shell and Chromium is available, hydrate with Chromium
       if (isClientSpaShell(rawText) && this.chromiumPath) {
         try {
-          const hydratedDom = await renderWithChromium(this.chromiumPath, url, timeoutMs);
+          const hydratedDom = await renderWithChromium(this.chromiumPath, url, timeoutMs, controller.signal);
           if (hydratedDom && hydratedDom.length > rawText.length) {
             rawText = hydratedDom;
             renderedWith = "chromium";
           }
         } catch {
+          if (controller.signal.aborted) throw new Error(timedOut
+            ? `Uplink request timed out after ${timeoutMs}ms for ${url}`
+            : "Uplink request cancelled by agent");
           // Gracefully retain original HTML on failure
         }
       }
@@ -163,9 +177,6 @@ export class HttpDriver implements UplinkDriver {
         renderedWith,
       };
     } catch (err: unknown) {
-      clearTimeout(timer);
-      if (signal) signal.removeEventListener("abort", onAbort);
-
       if (timedOut) {
         throw new Error(`Uplink request timed out after ${timeoutMs}ms for ${url}`);
       }
@@ -173,6 +184,9 @@ export class HttpDriver implements UplinkDriver {
         throw new Error("Uplink request aborted");
       }
       throw err;
+    } finally {
+      clearTimeout(timer);
+      if (signal) signal.removeEventListener("abort", onAbort);
     }
   }
 }
