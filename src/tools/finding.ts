@@ -25,12 +25,15 @@ export function recordFinding(
   if (!topic || !takeaway) {
     return "Error: Both 'topic' and 'takeaway' are required.";
   }
+  if (!onRecordFinding) {
+    return "Error: No session persistence handler is available; the finding was not recorded.";
+  }
   const finding: Finding = { topic, takeaway };
   const severity = normalizeSeverity(params.severity);
   if (severity) finding.severity = severity;
   const endpoint = String(params.endpoint || "").trim();
   if (endpoint) finding.endpoint = endpoint;
-  onRecordFinding?.(finding);
+  onRecordFinding(finding);
   const detail = [severity?.toUpperCase(), endpoint].filter(Boolean).join(" · ");
   return `Recorded finding [${topic}]${detail ? ` (${detail})` : ""}: ${takeaway}`;
 }

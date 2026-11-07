@@ -252,6 +252,11 @@ test("Tools: record_finding", async (t) => {
     const res = await tool.execute({ topic: "", takeaway: "test" });
     assert.match(String(res), /Error: Both 'topic' and 'takeaway' are required/);
   });
+
+  await t.test("does not claim persistence without a handler", async () => {
+    const result = recordFinding({ topic: "auth", takeaway: "a fact" });
+    assert.match(result, /Error: No session persistence handler/);
+  });
 });
 
 test("Write tools do not redirect a missing target into a sibling workspace", async () => {
