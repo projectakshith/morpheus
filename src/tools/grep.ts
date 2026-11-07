@@ -76,21 +76,24 @@ async function collectFiles(
   dir: string,
   includeDocs: boolean,
   maxFiles: number = 300
-): Promise<string[]> {
+): Promise<{ files: string[]; hitLimit: boolean; unreadable: string[] }> {
   const files: string[] = [];
+  const unreadable: string[] = [];
+  let hitLimit = false;
 
   async function walk(current: string) {
-    if (files.length >= maxFiles) return;
+    if (files.length >= maxFiles) { hitLimit = true; return; }
 
     let entries;
     try {
       entries = await fs.readdir(current, { withFileTypes: true });
     } catch {
+      unreadable.push(path.relative(dir, current) || ".");
       return;
     }
 
     for (const entry of entries) {
-      if (files.length >= maxFiles) break;
+      if (files.length >= maxFiles) { hitLimit = true; break; }
 
       if (entry.isDirectory()) {
         if (!IGNORED_DIRS.has(entry.name) && !entry.name.startsWith(".")) {
@@ -109,7 +112,7 @@ async function collectFiles(
   }
 
   await walk(dir);
-  return files;
+  return { files, hitLimit, unreadable };
 }
 
 export async function grepCode(
@@ -129,20 +132,23 @@ export async function grepCode(
 
   const stat = await fs.stat(targetPath);
   const includeDocs = Boolean(params.includeDocs) || !stat.isDirectory();
-  const filePaths = stat.isDirectory()
+  const collection = stat.isDirectory()
     ? await collectFiles(targetPath, includeDocs)
-    : [targetPath];
+    : { files: [targetPath], hitLimit: false, unreadable: [] as string[] };
+  const filePaths = collection.files;
 
   const flags = params.caseSensitive ? "g" : "gi";
   let regex: RegExp;
   try {
     regex = new RegExp(params.pattern, flags);
-  } catch {
-    regex = new RegExp(params.pattern.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), flags);
+  } catch (error) {
+    throw new Error(`Invalid regular expression: ${error instanceof Error ? error.message : String(error)}`);
   }
 
   const maxMatches = Math.min(params.maxMatches ?? 20, 50);
   let totalMatches = 0;
+  let filesSearched = 0;
+  const unreadableFiles = [...collection.unreadable];
   const resultsByFile = new Map<string, Array<{ lineNum: number; line: string }>>();
 
   for (const filePath of filePaths) {
@@ -150,6 +156,7 @@ export async function grepCode(
 
     try {
       const content = await fs.readFile(filePath, "utf-8");
+      filesSearched++;
       const lines = content.split("\n");
 
       for (let i = 0; i < lines.length; i++) {
@@ -162,19 +169,27 @@ export async function grepCode(
           if (!resultsByFile.has(rel)) {
             resultsByFile.set(rel, []);
           }
+          const matchIndex = line.search(regex);
+          const trimmed = line.trimEnd();
+          const start = Math.max(0, matchIndex - 48);
+          const prefix = start > 0 ? "…" : "";
+          const snippet = trimmed.slice(start, start + 120);
           resultsByFile.get(rel)!.push({
             lineNum: i + 1,
-            line: line.trimEnd().slice(0, 120),
+            line: `${prefix}${snippet}${trimmed.length > start + 120 ? "…" : ""}`,
           });
           totalMatches++;
         }
       }
     } catch {
+      unreadableFiles.push(path.relative(targetPath, filePath) || path.basename(filePath));
     }
   }
 
+  const complete = !collection.hitLimit && unreadableFiles.length === 0 && totalMatches < maxMatches;
+  const coverage = `Coverage: ${filesSearched} files searched; ${unreadableFiles.length} unreadable; ${collection.hitLimit ? "file limit reached; " : ""}${totalMatches >= maxMatches ? "match limit reached; " : ""}complete=${complete}.`;
   if (resultsByFile.size === 0) {
-    return { output: `No matches found for "${params.pattern}" in ${rawPath}` };
+    return { output: `No matches found for "${params.pattern}" in ${rawPath}.\n${coverage}`, metadata: { complete, filesSearched, unreadableFiles, hitFileLimit: collection.hitLimit } };
   }
 
   const outputLines: string[] = [];
@@ -189,7 +204,8 @@ export async function grepCode(
     outputLines.push(`\n[Reached limit of ${maxMatches} matches. Narrow pattern or searchPath for deeper results]`);
   }
 
-  return { output: outputLines.join("\n") };
+  outputLines.push(`\n${coverage}`);
+  return { output: outputLines.join("\n"), metadata: { complete, filesSearched, unreadableFiles, hitFileLimit: collection.hitLimit } };
 }
 
 export function createGrepTool(cwd: string = process.cwd()): ToolDefinition {
