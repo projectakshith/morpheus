@@ -229,13 +229,15 @@ export async function saveSecurityState(state: SecurityState, cwd: string = proc
 export async function saveCheckpoint(engagementId: string, cwd: string = process.cwd()): Promise<string> {
   const engagement = await loadEngagement(cwd);
   if (!engagement) throw new Error("No engagement found; cannot save checkpoint without engagement scope.");
+  if (engagement.id !== engagementId) throw new Error("Checkpoint engagement does not match the active workspace engagement.");
   const state = await loadSecurityState(engagement.id, cwd);
+  if (state.engagementId !== engagementId) throw new Error("Security state belongs to a different engagement.");
   const checkpointData = {
     engagementId,
     state,
     savedAt: new Date().toISOString(),
   };
-  const CHECKPOINT_DIR = path.join(".morpheus", "checkpoints");
+  const CHECKPOINT_DIR = path.join(cwd, ".morpheus", "checkpoints");
   await fs.mkdir(CHECKPOINT_DIR, { recursive: true });
   const checkpointId = `checkpoint-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   const checkpointPath = path.join(CHECKPOINT_DIR, `${checkpointId}.json`);
@@ -247,37 +249,38 @@ export async function saveCheckpoint(engagementId: string, cwd: string = process
 }
 
 export async function loadLatestCheckpoint(engagementId: string, cwd: string = process.cwd()): Promise<SecurityState | null> {
-  const CHECKPOINT_DIR = path.join(".morpheus", "checkpoints");
+  const CHECKPOINT_DIR = path.join(cwd, ".morpheus", "checkpoints");
   await fs.mkdir(CHECKPOINT_DIR, { recursive: true });
   const files = await fs.readdir(CHECKPOINT_DIR);
-  const checkpointFiles = files.filter((f) => f.startsWith("checkpoint-") && f.endsWith(".json"));
-  if (checkpointFiles.length === 0) return null;
-  checkpointFiles.sort((a, b) => {
-    const timeA = Number(a.replace("checkpoint-", "").replace(".json", ""));
-    const timeB = Number(b.replace("checkpoint-", "").replace(".json", ""));
-    return timeB - timeA;
-  });
-  const latestPath = path.join(CHECKPOINT_DIR, checkpointFiles[0]);
-  try {
-    const raw = await fs.readFile(latestPath, "utf8");
-    const parsed = JSON.parse(raw);
-    if (!parsed.state) return null;
-    const state: SecurityState = {
-      version: 1,
-      revision: Number(parsed.state.revision) || 0,
-      engagementId: engagementId,
-      objective: String(parsed.state.objective ?? ""),
-      coverage: Array.isArray(parsed.state.coverage) ? parsed.state.coverage as string[] : [],
-      nextSteps: Array.isArray(parsed.state.nextSteps) ? parsed.state.nextSteps as string[] : [],
-      cases: parsed.state.cases ? (parsed.state.cases as SecurityCase[]) : [],
-      findings: parsed.state.findings ? (parsed.state.findings as Array<{ id: string; title: string; severity?: string; evidenceRefs: string[]; status: string }>) : [],
-      updatedAt: String(parsed.state.updatedAt ?? ""),
-    };
-    if (!state.engagementId) throw new Error("Checkpoint missing engagement ID.");
-    return state;
-  } catch {
-    return null;
+  const checkpoints: Array<{ savedAt: number; state: SecurityState }> = [];
+  for (const file of files.filter((name) => name.startsWith("checkpoint-") && name.endsWith(".json"))) {
+    try {
+      const parsed = JSON.parse(await fs.readFile(path.join(CHECKPOINT_DIR, file), "utf8")) as {
+        engagementId?: unknown;
+        savedAt?: unknown;
+        state?: Record<string, unknown>;
+      };
+      if (parsed.engagementId !== engagementId || parsed.state?.engagementId !== engagementId) continue;
+      const savedAt = typeof parsed.savedAt === "string" ? Date.parse(parsed.savedAt) : NaN;
+      if (!Number.isFinite(savedAt)) continue;
+      const state = normalize({
+        version: 1,
+        revision: Number(parsed.state.revision),
+        engagementId,
+        objective: String(parsed.state.objective ?? ""),
+        coverage: Array.isArray(parsed.state.coverage) ? parsed.state.coverage : [],
+        nextSteps: Array.isArray(parsed.state.nextSteps) ? parsed.state.nextSteps : [],
+        cases: Array.isArray(parsed.state.cases) ? parsed.state.cases : [],
+        findings: Array.isArray(parsed.state.findings) ? parsed.state.findings : [],
+        updatedAt: String(parsed.state.updatedAt ?? ""),
+      });
+      checkpoints.push({ savedAt, state });
+    } catch {
+      // Ignore malformed or unreadable checkpoints; never relabel their identity.
+    }
   }
+  checkpoints.sort((a, b) => b.savedAt - a.savedAt);
+  return checkpoints[0]?.state ?? null;
 }
 
 function nextCaseId(cases: SecurityCase[]): string {
