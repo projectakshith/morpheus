@@ -14,6 +14,7 @@ test("quota percentages preserve zero and reject absent or invalid accounting", 
   assert.equal(quotaSummary("codex"), "quota: unavailable");
   assert.equal(quotaSummary("claude"), "quota: waiting for Claude usage data");
   assert.equal(quotaSummary("antigravity"), "quota: not exposed by Neo");
+  assert.match(quotaSummary("antigravity", { fiveHourUsedPercent: "1%", weeklyUsedPercent: "0%" }), /5h 99% left · weekly 100% left/);
   assert.equal(quotaSummary("claude", { fiveHourUsedPercent: "0%", weeklyUsedPercent: "5%" }), "5h 100% left · weekly 95% left");
   assert.equal(quotaSummary("codex", { fiveHourUsedPercent: 0, weeklyUsedPercent: "80" }), "5h 100% left · weekly 20% left");
   assert.equal(quotaSummary("openrouter", { limit: null, usage: 0 }), "quota: unavailable");

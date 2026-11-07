@@ -70,7 +70,10 @@ export function UsageFooter({ usage, model, baseURL, isLocal, width, height }: {
     if (provider === "local") return;
     let disposed = false;
     let request: AbortController | undefined;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let initialQuotaRetries = 0;
     const refresh = async () => {
+      if (retryTimer) clearTimeout(retryTimer);
       request = new AbortController();
       const timeout = setTimeout(() => request?.abort(), 4000);
       let text = "quota: status service unavailable";
@@ -87,11 +90,17 @@ export function UsageFooter({ usage, model, baseURL, isLocal, width, height }: {
       } catch {} finally {
         clearTimeout(timeout);
       }
-      if (!disposed) setQuota({ key, text });
+      if (!disposed) {
+        setQuota({ key, text });
+        if (provider === "antigravity" && text === "quota: not exposed by Neo" && initialQuotaRetries < 6) {
+          initialQuotaRetries++;
+          retryTimer = setTimeout(() => void refresh(), 10_000);
+        }
+      }
     };
     void refresh();
     const timer = setInterval(() => void refresh(), 60_000);
-    return () => { disposed = true; clearInterval(timer); request?.abort(); };
+    return () => { disposed = true; clearInterval(timer); if (retryTimer) clearTimeout(retryTimer); request?.abort(); };
   }, [baseURL, provider, key]);
 
   const hasRecordedTokens = Boolean(usage && (usage.promptTokens > 0 || usage.completionTokens > 0));
