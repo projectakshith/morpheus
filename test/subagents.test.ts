@@ -17,6 +17,8 @@ test("scoped implementation workers can edit only allowlisted files without fuzz
     access: "scopedWrite",
     allowedWritePaths: ["allowed.ts", "allowd.ts", "linked.ts"],
   });
+  assert.equal(tools.bash, undefined);
+  assert.equal(tools.delegate_tasks, undefined);
 
   const denied = await tools.write_file.execute({ filePath: "similar.ts", content: "changed\n" }, cwd);
   assert.match(typeof denied === "string" ? denied : denied.output, /may not modify/);
@@ -31,6 +33,18 @@ test("scoped implementation workers can edit only allowlisted files without fuzz
   assert.equal(await fs.readFile(path.join(cwd, "allowed.ts"), "utf8"), "export const value = 2;\n");
   await fs.rm(cwd, { recursive: true, force: true });
   await fs.rm(outside, { force: true });
+});
+
+test("read-only workers receive no mutation or delegation capabilities", async () => {
+  const tools = createTools(process.cwd(), undefined, undefined, undefined, {
+    access: "readOnly",
+    delegateTool: { name: "delegate_tasks", description: "delegate", parameters: { type: "object", properties: {} }, execute: async () => "delegated" },
+  });
+  for (const name of ["write_file", "edit_file", "bash", "http_request", "security_state", "record_finding", "delegate_tasks"]) {
+    assert.equal(tools[name], undefined, `${name} must not be exposed to read-only workers`);
+  }
+  assert.ok(tools.read_file);
+  assert.ok(tools.grep_code);
 });
 
 test("subagent policy clamps fan-out and rejects implementation paths outside workspace", () => {
