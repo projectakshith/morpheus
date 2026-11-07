@@ -79,7 +79,7 @@ export class UplinkSession {
     }
 
     if (element.tag === "button") {
-      return `Clicked button [${ref}] "${element.text}". (Static inspection mode: for dynamic form submission, verify backend endpoint or navigate to target URL).`;
+      return `Button [${ref}] "${element.text}" was not activated. This static browsing session cannot execute button actions or submit forms.`;
     }
 
     return `Element [${ref}] is a ${element.tag} (${element.text}).`;
@@ -164,9 +164,7 @@ export class UplinkSession {
       return "Cannot go back: at beginning of browser history.";
     }
 
-    this.historyIndex--;
-    const previousUrl = this.history[this.historyIndex];
-    return await this.navigate(previousUrl, signal);
+    return this.loadHistoryEntry(this.historyIndex - 1, signal);
   }
 
   /**
@@ -177,9 +175,17 @@ export class UplinkSession {
       return "Cannot go forward: at latest page in browser history.";
     }
 
-    this.historyIndex++;
-    const nextUrl = this.history[this.historyIndex];
-    return await this.navigate(nextUrl, signal);
+    return this.loadHistoryEntry(this.historyIndex + 1, signal);
+  }
+
+  private async loadHistoryEntry(index: number, signal?: AbortSignal): Promise<string> {
+    const url = this.history[index];
+    const { html, finalUrl, status } = await this.driver.fetchPage(url, signal);
+    const page = parseHtmlToAgentMarkdown(html, finalUrl, status);
+    this.activePage = page;
+    this.scrollOffset = 0;
+    this.historyIndex = index;
+    return this.renderView();
   }
 
   /**
