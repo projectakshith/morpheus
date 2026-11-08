@@ -7,6 +7,7 @@ import { formatError } from "../utils/errors";
 export function createArmEngagementTool(
   operatorMessages: string[],
   onArmed?: (engagement: Engagement) => Promise<void> | void,
+  getActiveEngagement?: () => Engagement | null,
 ): ToolDefinition {
   return {
     name: "arm_engagement",
@@ -26,9 +27,23 @@ export function createArmEngagementTool(
     execute: async (args, cwd = process.cwd()) => {
       try {
         const target = String(args.target ?? "").trim();
+        const normalizedTarget = normalizeHost(target);
+        if (!normalizedTarget) return "Error: provide a valid host or URL explicitly named by the operator.";
+
+        const activeEngagement = getActiveEngagement?.();
+        if (
+          activeEngagement &&
+          activeEngagement.target === normalizedTarget &&
+          new Date(activeEngagement.expiresAt).getTime() > Date.now()
+        ) {
+          activateSecuritySession(activeEngagement);
+          await onArmed?.(activeEngagement);
+          return `Engagement already active for ${activeEngagement.target}; methods ${activeEngagement.allowedMethods.join(", ")}; ${activeEngagement.maxRequestsPerSecond} rps. Continue within this recorded scope.`;
+        }
+
         const supplied = operatorMessages.join("\n").toLowerCase();
         const hosts = operatorMessages.flatMap((message) => message.split(/\s+/).map((part) => normalizeHost(part.replace(/[),;]+$/, ""))));
-        if (!target || !hosts.includes(normalizeHost(target))) {
+        if (!hosts.includes(normalizedTarget)) {
           return "Error: target must appear in an operator message. Ask for the target; do not invent it.";
         }
         const reference = String(args.authorizedBy ?? "").trim();
@@ -40,7 +55,7 @@ export function createArmEngagementTool(
           return "Error: private targets require explicit operator approval.";
         }
         const existing = await loadEngagement(cwd);
-        if (existing?.target === normalizeHost(target)) {
+        if (existing?.target === normalizedTarget) {
           activateSecuritySession(existing);
           await onArmed?.(existing);
           return `Engagement armed for ${existing.target}; methods ${existing.allowedMethods.join(", ")}; ${existing.maxRequestsPerSecond} rps. Existing scope reused. Continue with field_guide(full), then the in-scope task.`;

@@ -60,6 +60,7 @@ export function createTools(
     onSecurityState?: (state: SecurityState) => void;
     operatorMessages?: string[];
     onEngagementArmed?: (engagement: Engagement) => Promise<void> | void;
+    getActiveEngagement?: () => Engagement | null;
     askQuestions?: (questions: QuestionSpec[], signal?: AbortSignal) => Promise<Record<string, string>>;
   } = {}
 ): Record<string, ToolDefinition> {
@@ -89,7 +90,11 @@ export function createTools(
     delete tools.http_request;
     delete tools.bash;
     delete tools.uplink_browse;
-    tools.arm_engagement = createArmEngagementTool(options.operatorMessages ?? [], options.onEngagementArmed);
+    tools.arm_engagement = createArmEngagementTool(
+      options.operatorMessages ?? [],
+      options.onEngagementArmed,
+      options.getActiveEngagement,
+    );
     tools.http_probe = createSecurityHttpTool();
     tools.security_recon = createSecurityReconTool();
     tools.security_state = createSecurityStateTool(options.onSecurityState);

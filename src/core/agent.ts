@@ -404,6 +404,7 @@ export async function runAgent(
         currentSecurityState = state;
       },
       operatorMessages: [...history.filter((message) => message.role === "user").map((message) => String(message.content ?? "")), prompt],
+      getActiveEngagement: () => securityEngagement,
       askQuestions: options.onAskQuestions,
       onEngagementArmed: async (engagement) => {
         securityEngagement = engagement;
