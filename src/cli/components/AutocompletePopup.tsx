@@ -8,6 +8,7 @@ import { Box, Text } from "ink";
 import { theme } from "../theme";
 import type { SuggestionItem, SuggestionCategory } from "../../autocomplete/types";
 import { glyphs } from "../glyphs";
+import { cellWidth, truncateCells } from "../../display/cells";
 
 export const POPUP_ROW_COUNT = 5;
 export const POPUP_TOTAL_HEIGHT = POPUP_ROW_COUNT + 2; // 5 rows + top border + bottom border = 7
@@ -44,7 +45,7 @@ export function AutocompletePopup({
     40,
     customWidth ?? (process.stdout.columns ? process.stdout.columns : 80)
   );
-  const innerWidth = width - 4;
+  const innerWidth = width - 2;
   const total = suggestions.length;
 
   /* Calculate sliding window offset so selectedIndex is always visible in the 5 visible rows */
@@ -77,13 +78,13 @@ export function AutocompletePopup({
   const positionTag = total > 0 ? ` (${selectedIndex + 1}/${total}) ` : " ";
   const upIndicator = hasMoreAbove ? `${glyphs.arrowUp} ` : "";
   const headerPrefix = `┌─ Suggestions${positionTag}${upIndicator}`;
-  const headerPad = Math.max(0, width - headerPrefix.length - 1);
+  const headerPad = Math.max(0, width - cellWidth(headerPrefix) - 1);
   const topBorder = `${headerPrefix}${"─".repeat(headerPad)}┐`;
 
   /* Bottom Border with Down Arrow and Key Hints */
   const downIndicator = hasMoreBelow ? `${glyphs.arrowDown} ` : "";
   const footerHint = ` ${downIndicator}[Tab] accept · [↑↓] scroll · [Esc] close `;
-  const footerPad = Math.max(0, width - footerHint.length - 2);
+  const footerPad = Math.max(0, width - cellWidth(footerHint) - 3);
   const bottomBorder = `└─${"─".repeat(footerPad)}${footerHint}┘`;
 
   /* Render exactly POPUP_ROW_COUNT rows to guarantee rock-solid constant height */
@@ -92,7 +93,7 @@ export function AutocompletePopup({
   if (total === 0) {
     /* No matches notice row */
     const emptyMsg = "   No matching options found";
-    const pad = Math.max(0, innerWidth - emptyMsg.length);
+    const pad = Math.max(0, innerWidth - cellWidth(emptyMsg));
     rows.push(
       <Box key="no_matches" height={1} width={width} overflow="hidden">
         <Text backgroundColor={theme.bg} wrap="truncate-end">
@@ -127,16 +128,19 @@ export function AutocompletePopup({
         const badge = getCategoryBadge(item.category);
         const prefix = isSelected ? " ▶ " : "   ";
         const labelText = item.label;
-        const detailText = item.detail ? `  ${item.detail}` : "";
         const tagText = badge.tag;
-
-        const maxContentLen = Math.max(10, innerWidth - prefix.length - tagText.length - 1);
-        const combined = `${labelText}${detailText}`;
-        const truncatedCombined =
-          combined.length > maxContentLen
-            ? combined.slice(0, maxContentLen - 1) + "…"
-            : combined;
-        const padLen = Math.max(0, innerWidth - prefix.length - truncatedCombined.length - tagText.length);
+        const prefixWidth = cellWidth(prefix);
+        const tagWidth = cellWidth(tagText);
+        const trailingGapWidth = 1;
+        const textWidth = Math.max(0, innerWidth - prefixWidth - tagWidth - trailingGapWidth);
+        const labelColumnWidth = item.category === "command" ? 22 : Math.min(textWidth, cellWidth(labelText));
+        const visibleLabel = truncateCells(labelText, Math.min(labelColumnWidth, textWidth));
+        const labelPad = Math.max(0, labelColumnWidth - cellWidth(visibleLabel));
+        const detailWidth = Math.max(0, textWidth - labelColumnWidth);
+        const visibleDetail = item.detail
+          ? truncateCells(`  ${item.detail}`, detailWidth)
+          : "";
+        const rowPad = Math.max(0, textWidth - labelColumnWidth - cellWidth(visibleDetail));
 
         rows.push(
           <Box key={item.id} height={1} width={width} overflow="hidden">
@@ -155,14 +159,10 @@ export function AutocompletePopup({
                 color={isSelected ? theme.text : theme.secondary}
                 bold={isSelected}
               >
-                {labelText}
+                {visibleLabel}{" ".repeat(labelPad)}
               </Text>
-              {item.detail ? (
-                <Text color={theme.muted}>
-                  {truncatedCombined.slice(labelText.length)}
-                </Text>
-              ) : null}
-              <Text>{" ".repeat(padLen)}</Text>
+              {visibleDetail ? <Text color={theme.muted}>{visibleDetail}</Text> : null}
+              <Text>{" ".repeat(rowPad)}</Text>
               <Text color={badge.color}>{tagText}</Text>
               <Text> </Text>
               <Text color={theme.borderSubtle}>│</Text>

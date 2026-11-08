@@ -399,7 +399,7 @@ export function InputBox({
   return (
     <Box position="relative" flexDirection="column" width={width} height={pasteNotice ? 4 : 3}>
       {isCommandOrMention && (
-        <Box position="absolute" bottom={(pasteNotice ? 4 : 3) + popupOffset} width={width}>
+        <Box position="absolute" bottom={(pasteNotice ? 4 : 3) - popupOffset} width={width}>
           <AutocompletePopup
             suggestions={suggestions}
             selectedIndex={autoResult.selectedIndex}
