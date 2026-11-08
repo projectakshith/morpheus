@@ -3,7 +3,7 @@
  * Renders a rock-solid 7-line viewport with arrow-key scrolling and no layout jitter.
  */
 
-import React, { useEffect, useState } from "react";
+import React from "react";
 import { Box, Text } from "ink";
 import { theme } from "../theme";
 import type { SuggestionItem, SuggestionCategory } from "../../autocomplete/types";
@@ -11,18 +11,6 @@ import { glyphs } from "../glyphs";
 
 export const POPUP_ROW_COUNT = 5;
 export const POPUP_TOTAL_HEIGHT = POPUP_ROW_COUNT + 2; // 5 rows + top border + bottom border = 7
-
-function blendColor(from: string, to: string, progress: number): string {
-  const start = /^#([\da-f]{6})$/i.exec(from)?.[1];
-  const end = /^#([\da-f]{6})$/i.exec(to)?.[1];
-  if (!start || !end) return progress < 1 ? from : to;
-  const channel = (offset: number) => {
-    const a = Number.parseInt(start.slice(offset, offset + 2), 16);
-    const b = Number.parseInt(end.slice(offset, offset + 2), 16);
-    return Math.round(a + (b - a) * progress).toString(16).padStart(2, "0");
-  };
-  return `#${channel(0)}${channel(2)}${channel(4)}`;
-}
 
 export interface AutocompletePopupProps {
   suggestions: SuggestionItem[];
@@ -52,25 +40,6 @@ export function AutocompletePopup({
   selectedIndex,
   width: customWidth,
 }: AutocompletePopupProps) {
-  const [animationFrame, setAnimationFrame] = useState(0);
-  useEffect(() => {
-    const startedAt = Date.now();
-    const durationMs = 112;
-    const timer = setInterval(() => {
-      const progress = Math.min(1, (Date.now() - startedAt) / durationMs);
-      setAnimationFrame(progress);
-      if (progress >= 1) clearInterval(timer);
-    }, 16);
-    return () => clearInterval(timer);
-  }, []);
-
-  const fade = 1 - Math.pow(1 - animationFrame, 3);
-  const borderPulse = animationFrame < 0.55
-    ? animationFrame / 0.55
-    : (1 - animationFrame) / 0.45;
-  const borderColor = blendColor(theme.borderSubtle, theme.accentBright, Math.max(0, Math.min(1, borderPulse)));
-  const ink = (color: string) => blendColor(theme.bg, color, fade);
-
   const width = Math.max(
     40,
     customWidth ?? (process.stdout.columns ? process.stdout.columns : 80)
@@ -127,12 +96,12 @@ export function AutocompletePopup({
     rows.push(
       <Box key="no_matches" height={1} width={width} overflow="hidden">
         <Text backgroundColor={theme.bg} wrap="truncate-end">
-          <Text color={borderColor}>│</Text>
-          <Text color={ink(theme.muted)} italic>
+          <Text color={theme.borderSubtle}>│</Text>
+          <Text color={theme.muted} italic>
             {emptyMsg}
           </Text>
           <Text>{" ".repeat(pad)}</Text>
-          <Text color={borderColor}>│</Text>
+          <Text color={theme.borderSubtle}>│</Text>
         </Text>
       </Box>
     );
@@ -142,9 +111,9 @@ export function AutocompletePopup({
       rows.push(
         <Box key={`empty_pad_${i}`} height={1} width={width} overflow="hidden">
           <Text backgroundColor={theme.bg} wrap="truncate-end">
-            <Text color={borderColor}>│</Text>
+            <Text color={theme.borderSubtle}>│</Text>
             <Text>{" ".repeat(innerWidth)}</Text>
-            <Text color={borderColor}>│</Text>
+            <Text color={theme.borderSubtle}>│</Text>
           </Text>
         </Box>
       );
@@ -172,31 +141,31 @@ export function AutocompletePopup({
         rows.push(
           <Box key={item.id} height={1} width={width} overflow="hidden">
             <Text
-              backgroundColor={ink(isSelected ? theme.bgColumn : theme.bg)}
+              backgroundColor={isSelected ? theme.bgColumn : theme.bg}
               wrap="truncate-end"
             >
-              <Text color={borderColor}>│</Text>
+              <Text color={theme.borderSubtle}>│</Text>
               <Text
-                color={ink(isSelected ? theme.accentBright : theme.muted)}
+                color={isSelected ? theme.accentBright : theme.muted}
                 bold={isSelected}
               >
                 {prefix}
               </Text>
               <Text
-                color={ink(isSelected ? theme.text : theme.secondary)}
+                color={isSelected ? theme.text : theme.secondary}
                 bold={isSelected}
               >
                 {labelText}
               </Text>
               {item.detail ? (
-                <Text color={ink(theme.muted)}>
+                <Text color={theme.muted}>
                   {truncatedCombined.slice(labelText.length)}
                 </Text>
               ) : null}
               <Text>{" ".repeat(padLen)}</Text>
-              <Text color={ink(badge.color)}>{tagText}</Text>
+              <Text color={badge.color}>{tagText}</Text>
               <Text> </Text>
-              <Text color={borderColor}>│</Text>
+              <Text color={theme.borderSubtle}>│</Text>
             </Text>
           </Box>
         );
@@ -205,9 +174,9 @@ export function AutocompletePopup({
         rows.push(
           <Box key={`filler_${r}`} height={1} width={width} overflow="hidden">
             <Text backgroundColor={theme.bg} wrap="truncate-end">
-              <Text color={borderColor}>│</Text>
+              <Text color={theme.borderSubtle}>│</Text>
               <Text>{" ".repeat(innerWidth)}</Text>
-              <Text color={borderColor}>│</Text>
+              <Text color={theme.borderSubtle}>│</Text>
             </Text>
           </Box>
         );
@@ -217,11 +186,11 @@ export function AutocompletePopup({
 
   return (
     <Box flexDirection="column" width={width} height={POPUP_TOTAL_HEIGHT} overflow="hidden">
-      <Text color={borderColor} wrap="truncate-end">
+      <Text color={theme.borderSubtle} wrap="truncate-end">
         {topBorder}
       </Text>
       {rows}
-      <Text color={borderColor} wrap="truncate-end">
+      <Text color={theme.borderSubtle} wrap="truncate-end">
         {bottomBorder}
       </Text>
     </Box>
