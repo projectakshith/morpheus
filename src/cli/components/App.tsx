@@ -11,7 +11,7 @@ import { UsageFooter } from "./UsageFooter";
 import { DiffColumn, RIGHT_FOOTER_HEIGHT } from "./DiffColumn";
 import { buildActivityLines } from "./activity/buildActivityLines";
 import { greetingName } from "../intro/greeting";
-import { InputBox, POPUP_TOTAL_HEIGHT } from "./InputBox";
+import { InputBox } from "./InputBox";
 import { ModelSelector, AVAILABLE_MODELS } from "./ModelSelector";
 import { SessionSelector } from "./SessionSelector";
 import { SettingsSelector } from "./SettingsSelector";
@@ -205,15 +205,13 @@ export function App({
     maxLineWidth,
   } = useTerminalLayout();
 
-  const [isPopupOpen, setIsPopupOpen] = useState(false);
-  const popupHeight = isPopupOpen ? POPUP_TOTAL_HEIGHT : 0;
   const visibleQuestions = pendingQuestion?.questions ?? (activeModal === "questions" ? questions : null);
   // The question card lives above the composer, not in place of the conversation.
   // Keep the card bounded so the activity feed remains visible on short terminals.
   const questionHeight = visibleQuestions
     ? Math.min(Math.max(5, terminalHeight - 12), 9)
     : 0;
-  const effectiveWorkspaceHeight = Math.max(4, workspaceHeight - popupHeight - questionHeight);
+  const effectiveWorkspaceHeight = Math.max(4, workspaceHeight - questionHeight);
   const effectiveFeedHeight = effectiveWorkspaceHeight;
 
   useEffect(() => {
@@ -715,7 +713,6 @@ export function App({
         width={terminalWidth}
         availableModels={AVAILABLE_MODELS.map((m) => m.id)}
         cwd={process.cwd()}
-        onPopupOpenChange={setIsPopupOpen}
         onTab={handleTab}
       />
       <UsageFooter usage={usage} model={currentModel} baseURL={baseURL} isLocal={isLocal} width={terminalWidth} height={usageFooterHeight} />

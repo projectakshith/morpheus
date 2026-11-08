@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from "react";
+import React, { useState, useMemo } from "react";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { Box, Text, useInput } from "ink";
@@ -19,7 +19,6 @@ export interface InputBoxProps {
   width?: number;
   availableModels?: string[];
   cwd?: string;
-  onPopupOpenChange?: (isOpen: boolean) => void;
   onTab?: () => void;
   isThinking?: boolean;
   thinkingText?: string;
@@ -38,7 +37,6 @@ export function InputBox({
   width: customWidth,
   availableModels = [],
   cwd,
-  onPopupOpenChange,
   onTab,
   isThinking = false,
   thinkingText,
@@ -78,11 +76,6 @@ export function InputBox({
       !isPopupDismissed &&
       !isDisabled
   );
-
-  /* Notify parent container of stable open/closed state (never fluctuates per letter) */
-  useEffect(() => {
-    onPopupOpenChange?.(isCommandOrMention);
-  }, [isCommandOrMention, onPopupOpenChange]);
 
   useInput((input, key) => {
     if (isDisabled) return;
@@ -385,13 +378,15 @@ export function InputBox({
   }
 
   return (
-    <Box flexDirection="column" width={width}>
+    <Box flexDirection="column" width={width} height={pasteNotice ? 4 : 3}>
       {isCommandOrMention && (
-        <AutocompletePopup
-          suggestions={suggestions}
-          selectedIndex={autoResult.selectedIndex}
-          width={width}
-        />
+        <Box position="absolute" bottom={pasteNotice ? 4 : 3} width={width}>
+          <AutocompletePopup
+            suggestions={suggestions}
+            selectedIndex={autoResult.selectedIndex}
+            width={width}
+          />
+        </Box>
       )}
 
       <Box
