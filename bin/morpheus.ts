@@ -4,6 +4,11 @@
  * Morpheus CLI Entry Point
  */
 
+process.on("warning", (warning) => {
+  if (warning.name === "ExperimentalWarning" && /SQLite is an experimental feature/i.test(warning.message)) return;
+  console.warn(warning);
+});
+
 const [command, ...rest] = process.argv.slice(2);
 
 const main =
