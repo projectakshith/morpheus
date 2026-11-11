@@ -17,6 +17,7 @@ docs/omp-*.md
 docs/harness-deep-dive/
 
 # Local scratch proposals and one-off patch scripts.
+/scratch/
 /ARCHITECTURAL_CRITIQUE.md
 /FINAL_IMPLEMENTATION.sh
 /IMPLEMENTATION_EXACT_STEPS.sh
