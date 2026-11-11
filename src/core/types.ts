@@ -180,6 +180,7 @@ export interface AgentOptions {
   onRequestHistoryFallback?: (fallback: import("./history").RequestHistoryFallback) => void;
   cwd?: string;
   model?: string;
+  reasoningEffort?: string;
   apiKey?: string;
   baseURL?: string;
   isLocal?: boolean;

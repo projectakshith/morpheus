@@ -487,6 +487,77 @@ describe("CommandRegistry", () => {
     assert.ok(threadCreated);
     assert.ok((threadCreated as Thread).response.includes("No Active Run to Steer"));
   });
+
+  it("dispatches /effort command to view and switch reasoning effort", async () => {
+    let switchedEffort = "";
+    let threadCreated: Thread | null = null;
+    const ctx: CommandContext = {
+      taskText: "/effort high",
+      baseURL: "http://127.0.0.1:8787/v1",
+      currentModel: "claude-opus-5-5",
+      setCurrentModel: () => {},
+      currentEffort: "medium",
+      setCurrentEffort: (eff) => {
+        switchedEffort = eff;
+      },
+      setIsModelSelectorOpen: () => {},
+      setThreads: (updater) => {
+        const next = typeof updater === "function" ? updater([]) : updater;
+        threadCreated = next[0] || null;
+      },
+      setPromptHistory: () => {},
+      threadsCount: 0,
+    };
+
+    const handled = await commandRegistry.dispatch("/effort high", ctx);
+    assert.equal(handled, true);
+    assert.equal(switchedEffort, "high");
+    assert.ok(threadCreated);
+    assert.ok((threadCreated as Thread).response.includes("high"));
+
+    /* View effort without argument */
+    threadCreated = null;
+    const handledView = await commandRegistry.dispatch("/effort", {
+      ...ctx,
+      taskText: "/effort",
+      currentEffort: "high",
+    });
+    assert.equal(handledView, true);
+    assert.ok(threadCreated);
+    assert.ok((threadCreated as Thread).response.includes("Current reasoning effort"));
+  });
+
+  it("dispatches /model with effort parameter", async () => {
+    let switchedModel = "";
+    let switchedEffort = "";
+    let threadCreated: Thread | null = null;
+    const ctx: CommandContext = {
+      taskText: "/model gpt-6.1-sol max",
+      baseURL: "http://127.0.0.1:8787/v1",
+      currentModel: "flash",
+      setCurrentModel: (m) => {
+        switchedModel = m;
+      },
+      setCurrentEffort: (e) => {
+        switchedEffort = e;
+      },
+      setIsModelSelectorOpen: () => {},
+      setThreads: (updater) => {
+        const next = typeof updater === "function" ? updater([]) : updater;
+        threadCreated = next[0] || null;
+      },
+      setPromptHistory: () => {},
+      threadsCount: 0,
+    };
+
+    const handled = await commandRegistry.dispatch("/model gpt-6.1-sol max", ctx);
+    assert.equal(handled, true);
+    assert.equal(switchedModel, "gpt-6.1-sol");
+    assert.equal(switchedEffort, "max");
+    assert.ok(threadCreated);
+    assert.ok((threadCreated as Thread).response.includes("gpt-6.1-sol"));
+    assert.ok((threadCreated as Thread).response.includes("max"));
+  });
 });
 
 

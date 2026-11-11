@@ -12,6 +12,8 @@ export interface CommandContext {
   baseURL: string;
   currentModel: string;
   setCurrentModel: (model: string) => void;
+  currentEffort?: string;
+  setCurrentEffort?: (effort: string) => void;
   setIsModelSelectorOpen: (open: boolean) => void;
   setThreads: React.Dispatch<React.SetStateAction<Thread[]>>;
   setPromptHistory: React.Dispatch<React.SetStateAction<string[]>>;

@@ -19,6 +19,7 @@ export interface SessionSnapshot {
   title: string;
   cwd: string;
   model: string;
+  effort?: string;
   maxSteps?: number;
   autopilot?: boolean;
   closedLidReady?: boolean;
@@ -35,7 +36,7 @@ export interface SessionSnapshot {
 }
 
 export type EventBody =
-  | { type: "session.updated"; title?: string; model?: string; maxSteps?: number | null; autopilot?: boolean; closedLidReady?: boolean }
+  | { type: "session.updated"; title?: string; model?: string; effort?: string; maxSteps?: number | null; autopilot?: boolean; closedLidReady?: boolean }
   | { type: "session.switched"; to: string }
   | { type: "ui.request"; modal: "model" }
   | { type: "workspace"; workspace: WorkspaceInfo }

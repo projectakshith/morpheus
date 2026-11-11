@@ -7,6 +7,7 @@ export interface ParsedCLIArgs {
   isLocal: boolean;
   isNeo: boolean;
   model?: string;
+  effort?: string;
   baseURL?: string;
   maxSteps?: number;
   resumeSessionId?: string | boolean;
@@ -18,6 +19,7 @@ export function parseCLIArgs(args: string[] = process.argv.slice(2)): ParsedCLIA
   let isLocal = false;
   let isNeo = false;
   let model: string | undefined;
+  let effort: string | undefined;
   let baseURL: string | undefined;
   let maxSteps: number | undefined;
   let resumeSessionId: string | boolean | undefined;
@@ -35,6 +37,10 @@ export function parseCLIArgs(args: string[] = process.argv.slice(2)): ParsedCLIA
     } else if (arg === "-m" || arg === "--model") {
       if (i + 1 < args.length) {
         model = args[++i];
+      }
+    } else if (arg === "-e" || arg === "--effort" || arg === "--reasoning-effort") {
+      if (i + 1 < args.length) {
+        effort = args[++i];
       }
     } else if (arg === "--base-url") {
       if (i + 1 < args.length) {
@@ -67,6 +73,7 @@ export function parseCLIArgs(args: string[] = process.argv.slice(2)): ParsedCLIA
     isLocal,
     isNeo,
     model,
+    effort,
     baseURL,
     maxSteps,
     resumeSessionId,

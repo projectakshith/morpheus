@@ -13,13 +13,26 @@ export class ModelCommand implements CommandHandler {
   public async execute(trimmed: string, ctx: CommandContext): Promise<boolean> {
     const parts = trimmed.split(/\s+/);
     if (parts.length > 1 && parts[1]) {
-      const targetModel = parts[1];
+      let targetModel = parts[1];
+      let targetEffort = parts[2]?.toLowerCase();
+      if (!targetEffort && targetModel.includes(":")) {
+        const colon = targetModel.indexOf(":");
+        const suffix = targetModel.slice(colon + 1).toLowerCase();
+        if (["low", "medium", "high", "xhigh", "max", "ultra"].includes(suffix)) {
+          targetEffort = suffix;
+          targetModel = targetModel.slice(0, colon);
+        }
+      }
       ctx.setCurrentModel(targetModel);
+      if (targetEffort && ctx.setCurrentEffort) {
+        ctx.setCurrentEffort(targetEffort);
+      }
+      const effortSuffix = targetEffort ? ` (effort: \`${targetEffort}\`)` : "";
       const switchThread: Thread = {
         id: `thread_${Date.now()}`,
         index: ctx.threadsCount + 1,
         prompt: ctx.taskText,
-        response: `Switched active model to: \`${targetModel}\`\nAll future turns will route through Neo using this model.`,
+        response: `Switched active model to: \`${targetModel}\`${effortSuffix}\nAll future turns will route through Neo using this model.`,
         isStreaming: false,
         steps: [],
         isExpanded: false,

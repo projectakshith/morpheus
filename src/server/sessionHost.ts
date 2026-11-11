@@ -15,7 +15,7 @@ import { commandRegistry } from "../commands/registry";
 import type { CommandContext } from "../commands/types";
 import { applyEvent } from "../protocol/reducer";
 import type { EventBody, MorpheusEvent, SessionSnapshot } from "../protocol/types";
-import { savePreferredModel } from "../core/userSettings";
+import { savePreferredModel, savePreferredReasoningEffort } from "../core/userSettings";
 import { loadEngagement } from "../core/engagement";
 import { deactivateSecuritySession, getSecuritySession, setSecuritySession, type SecuritySessionState } from "../core/securitySession";
 import { validateAnswers, type QuestionSpec } from "../core/questions";
@@ -43,6 +43,7 @@ export interface SessionHostDeps {
   verbose?: boolean;
   subagentModels?: () => Partial<Record<SubagentRole, string>>;
   permissionMode?: () => PermissionMode;
+  reasoningEffort?: () => string | undefined;
   generateTitle?: (model: string, prompt: string, response: string) => Promise<string | null>;
   checkAuth?: (model: string, baseURL: string) => Promise<string | null>;
   sessions?: {
@@ -109,7 +110,7 @@ export class SessionHost {
 
   constructor(
     private deps: SessionHostDeps,
-    init: { cwd: string; model: string; data?: SessionData }
+    init: { cwd: string; model: string; effort?: string; data?: SessionData }
   ) {
     const data = init.data;
     const now = Date.now();
@@ -119,6 +120,7 @@ export class SessionHost {
       title: data?.title || PLACEHOLDER_TITLE,
       cwd: data?.cwd || init.cwd,
       model: data?.model || init.model,
+      effort: data?.effort ?? init.effort ?? deps.reasoningEffort?.(),
       createdAt: data?.createdAt ?? now,
       updatedAt: data?.updatedAt ?? now,
       status: "idle",
@@ -274,6 +276,12 @@ export class SessionHost {
     void this.persist();
   }
 
+  setEffort(effort: string): void {
+    this.emit({ type: "session.updated", effort });
+    void savePreferredReasoningEffort(effort).catch(() => {});
+    void this.persist();
+  }
+
   setMaxSteps(maxSteps: number | null): void {
     this.emit({ type: "session.updated", maxSteps: maxSteps && maxSteps > 0 ? Math.floor(maxSteps) : null });
   }
@@ -298,6 +306,8 @@ export class SessionHost {
       baseURL: this.deps.baseURL,
       currentModel: this.state.model,
       setCurrentModel: (model) => target.setModel(model),
+      currentEffort: this.state.effort ?? this.deps.reasoningEffort?.(),
+      setCurrentEffort: (effort) => target.setEffort(effort),
       setIsModelSelectorOpen: (open) => {
         if (open) target.emit({ type: "ui.request", modal: "model" });
       },
@@ -417,6 +427,7 @@ export class SessionHost {
         createdAt: s.createdAt,
         updatedAt: s.updatedAt,
         model: s.model,
+        effort: s.effort,
         threads: s.threads,
         history: this.history,
         taskState: this.taskState,
@@ -523,6 +534,7 @@ export class SessionHost {
         onHistoryUpdate: messages => { this.history = messages; void this.persist(); },
         cwd: this.taskState.workspace ?? this.state.cwd,
         model,
+        reasoningEffort: this.state.effort ?? this.deps.reasoningEffort?.(),
         promptCacheKey: this.promptCacheKey,
         baseURL: this.deps.baseURL,
         isLocal: this.deps.isLocal,

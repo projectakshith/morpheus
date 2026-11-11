@@ -10,6 +10,7 @@ export interface OperatorConfig {
   apiKey?: string;
   baseURL?: string;
   model?: string;
+  reasoningEffort?: string;
   defaultHeaders?: Record<string, string>;
   isLocal?: boolean;
   numCtx?: number;
@@ -43,6 +44,7 @@ export interface ChatStreamOptions {
   abortSignal?: AbortSignal;
   maxTokens?: number;
   promptCacheKey?: string;
+  reasoningEffort?: string;
 }
 
 interface AccumulatedToolCall {
@@ -191,6 +193,7 @@ export class Operator {
   private apiKey: string;
   private baseURL: string;
   private model: string;
+  private reasoningEffort?: string;
   private defaultHeaders: Record<string, string>;
   private isLocal: boolean;
   private numCtx: number;
@@ -203,6 +206,7 @@ export class Operator {
     this.maxRetries = Math.max(0, config.maxRetries ?? 3);
     this.retryBaseDelayMs = Math.max(0, config.retryBaseDelayMs ?? 1000);
     this.promptCacheKey = config.promptCacheKey;
+    this.reasoningEffort = config.reasoningEffort || process.env.MORPHEUS_REASONING_EFFORT;
     this.onRequestDiagnostic = config.onRequestDiagnostic;
 
     /* Differentiate Neo router proxy on port 8787 from local Ollama */
@@ -272,6 +276,14 @@ export class Operator {
 
   getModel(): string {
     return this.model;
+  }
+
+  getReasoningEffort(): string | undefined {
+    return this.reasoningEffort;
+  }
+
+  setReasoningEffort(effort?: string): void {
+    this.reasoningEffort = effort;
   }
 
   getBaseURL(): string {
@@ -356,12 +368,15 @@ export class Operator {
   private async *chatStreamInner(options: ChatStreamOptions, requestId: string, metrics: { httpStatus?: number; retryCount: number }): AsyncGenerator<StreamEvent> {
     const rawMessages = formatMessagesForPayload(options.messages, options.system);
 
+    const effort = options.reasoningEffort ?? this.reasoningEffort;
+
     const payload: Record<string, unknown> = {
       model: this.model,
       messages: rawMessages,
       stream: true,
       max_tokens: Math.min(options.maxTokens ?? Infinity, this.getCompletionTokenLimit()),
       stream_options: { include_usage: true },
+      ...(effort ? { reasoning_effort: effort } : {}),
     };
 
     if (this.isLocal) {
@@ -388,6 +403,7 @@ export class Operator {
         "X-Title": "Morpheus",
         ...this.defaultHeaders,
         ...(isNeoProxy ? { "X-Request-ID": requestId } : {}),
+        ...(effort ? { "X-Reasoning-Effort": effort } : {}),
       },
       body: JSON.stringify(payload),
       signal: options.abortSignal,

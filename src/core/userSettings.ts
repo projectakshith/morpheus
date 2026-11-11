@@ -34,6 +34,31 @@ export async function savePreferredModel(model: string, filePath = settingsPath(
   await fsp.rename(tmpPath, filePath);
 }
 
+export function loadPreferredReasoningEffort(filePath = settingsPath()): string | undefined {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as { preferredEffort?: unknown; reasoningEffort?: unknown };
+    const val = (parsed.preferredEffort ?? parsed.reasoningEffort);
+    return typeof val === "string" && val.trim() ? val.trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export async function savePreferredReasoningEffort(effort: string, filePath = settingsPath()): Promise<void> {
+  let existing: Record<string, unknown> = {};
+  try {
+    const value = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    if (value && typeof value === "object" && !Array.isArray(value)) existing = value as Record<string, unknown>;
+  } catch {
+    // A missing or malformed config should not prevent saving this setting.
+  }
+  const tmpPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
+  await fsp.mkdir(path.dirname(filePath), { recursive: true });
+  await fsp.writeFile(tmpPath, `${JSON.stringify({ ...existing, preferredEffort: effort }, null, 2)}\n`, "utf8");
+  await fsp.chmod(tmpPath, 0o600);
+  await fsp.rename(tmpPath, filePath);
+}
+
 export function loadPermissionMode(filePath = settingsPath()): PermissionMode {
   try {
     const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as { permissionMode?: unknown };

@@ -14,6 +14,8 @@ import type { MorpheusEvent, SessionSnapshot } from "../../protocol/types";
 export interface AgentRunnerOptions {
   currentModel: string;
   setCurrentModel: (model: string) => void;
+  currentEffort?: string;
+  setCurrentEffort?: (effort: string) => void;
   setIsModelSelectorOpen: (open: boolean) => void;
   baseURL?: string;
   isLocal?: boolean;
@@ -37,6 +39,8 @@ const LIVE_EVENTS = new Set<MorpheusEvent["type"]>(["step.started", "reasoning.d
 export function useAgentRunner({
   currentModel,
   setCurrentModel,
+  currentEffort,
+  setCurrentEffort,
   setIsModelSelectorOpen,
   baseURL = "http://127.0.0.1:8787/v1",
   isLocal = false,
@@ -58,6 +62,8 @@ export function useAgentRunner({
   subagentModelsRef.current = subagentModels;
   const permissionModeRef = useRef(permissionMode);
   permissionModeRef.current = permissionMode;
+  const effortRef = useRef(currentEffort);
+  effortRef.current = currentEffort;
   const hostsRef = useRef(new Map<string, SessionHost>());
 
   const deps = useMemo<SessionHostDeps>(() => {
@@ -74,6 +80,7 @@ export function useAgentRunner({
       checkAuth: checkProviderAuth,
       subagentModels: () => subagentModelsRef.current ?? {},
       permissionMode: () => permissionModeRef.current,
+      reasoningEffort: () => effortRef.current,
       generateTitle: (model, prompt, response) => generateSessionTitle(new Operator({ model, baseURL, isLocal }), prompt, response),
       sessions: {
         create: (from) => register(new SessionHost(d, { cwd, model: from.snapshot().model })),
@@ -117,6 +124,8 @@ export function useAgentRunner({
     host.restoreSecurityMode();
     setSnapshot(host.snapshot());
     if (host.snapshot().model !== currentModel) setCurrentModel(host.snapshot().model);
+    const snapEffort = host.snapshot().effort;
+    if (snapEffort && snapEffort !== currentEffort) setCurrentEffort?.(snapEffort);
     const { unsubscribe } = host.subscribe((event) => {
       setSnapshot(host.snapshot());
       if (event.type === "permission.requested") {

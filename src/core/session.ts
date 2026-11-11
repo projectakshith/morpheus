@@ -22,6 +22,7 @@ export interface SessionData {
   createdAt: number;
   updatedAt: number;
   model: string;
+  effort?: string;
   threads: Thread[];
   history: ChatMessage[];
   taskState?: import("./history").TaskState;

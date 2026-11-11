@@ -37,7 +37,7 @@ import { useMouseEvents } from "../hooks/useMouseEvents";
 import { useAgentRunner } from "../hooks/useAgentRunner";
 import { useStreamReveal, REDUCED_MOTION } from "../hooks/useStreamReveal";
 import type { PermissionMode, SubagentRole } from "../../core/types";
-import { loadPermissionMode, loadSubagentModels, savePermissionMode, saveSubagentModels } from "../../core/userSettings";
+import { loadPermissionMode, loadSubagentModels, savePermissionMode, saveSubagentModels, loadPreferredReasoningEffort, savePreferredReasoningEffort } from "../../core/userSettings";
 
 export type { Thread, ThreadStep, AppProps, FeedLine };
 
@@ -51,6 +51,7 @@ export function App({
   resumeSessionId,
 }: AppProps) {
   const [currentModel, setCurrentModel] = useState(model);
+  const [currentEffort, setCurrentEffort] = useState<string>(() => loadPreferredReasoningEffort() || "medium");
   const [subagentModels, setSubagentModels] = useState(() => loadSubagentModels());
   const security = useSecuritySession();
   const themeVersion = useThemeTick();
@@ -152,6 +153,8 @@ export function App({
   } = useAgentRunner({
     currentModel,
     setCurrentModel,
+    currentEffort,
+    setCurrentEffort,
     setIsModelSelectorOpen,
     baseURL,
     isLocal,
@@ -462,6 +465,7 @@ export function App({
         {activeModal === "model" ? (
           <ModelSelector
             currentModel={workerModelRole ? subagentModels[workerModelRole] ?? currentModel : currentModel}
+            currentEffort={currentEffort}
             selectionContext={workerModelRole ? `${workerModelRole} worker` : undefined}
             onInherit={workerModelRole ? () => {
               const next = { ...subagentModels };
@@ -475,7 +479,7 @@ export function App({
             width={terminalWidth}
             height={effectiveWorkspaceHeight}
             baseURL={baseURL}
-            onSelect={(selectedId) => {
+            onSelect={(selectedId, selectedEffort) => {
               if (workerModelRole) {
                 const next = { ...subagentModels, [workerModelRole]: selectedId };
                 setSubagentModels(next);
@@ -484,13 +488,18 @@ export function App({
                 setActiveModal("settings");
                 return;
               }
+              const eff = selectedEffort || currentEffort;
               setCurrentModel(selectedId);
+              if (selectedEffort) {
+                setCurrentEffort(selectedEffort);
+                void savePreferredReasoningEffort(selectedEffort).catch(() => {});
+              }
               closeModal();
               const switchThread: Thread = {
                 id: `thread_${Date.now()}`,
                 index: threads.length + 1,
                 prompt: `/model ${selectedId}`,
-                response: `switched active model to: \`${selectedId}\`\nall future turns will route through neo using this model.`,
+                response: `switched active model to: \`${selectedId}\` (effort: \`${eff}\`)\nall future turns will route through neo using this model.`,
                 isStreaming: false,
                 steps: [],
                 isExpanded: false,

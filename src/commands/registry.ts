@@ -21,6 +21,7 @@ import { rewindCommand } from "./rewind";
 import { steerCommand } from "./steer";
 import { autopilotCommand } from "./autopilot";
 import { awakeCommand } from "./awake";
+import { effortCommand } from "./effort";
 
 export class CommandRegistry {
   private handlers: CommandHandler[] = [];
@@ -30,6 +31,7 @@ export class CommandRegistry {
     this.register(sessionCommand);
     this.register(diffCommand);
     this.register(modelCommand);
+    this.register(effortCommand);
     this.register(loginCommand);
     this.register(authCommand);
     this.register(settingsCommand);

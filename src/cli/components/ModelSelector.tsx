@@ -17,6 +17,7 @@ import {
   formatTokens,
 } from "./ui/kit";
 import { loadFavoriteModels, saveFavoriteModels, favoriteModels } from "../../core/modelFavorites";
+import { loadPreferredReasoningEffort, savePreferredReasoningEffort } from "../../core/userSettings";
 import type { TokenUsage } from "../../core/types";
 
 export interface ModelOption {
@@ -30,6 +31,8 @@ export interface ModelOption {
   rateLimit: string;
   badge: string;
   speed: string;
+  default_reasoning_effort?: string;
+  supported_reasoning_efforts?: string[];
 }
 
 export const AVAILABLE_MODELS: ModelOption[] = [
@@ -83,6 +86,42 @@ export const AVAILABLE_MODELS: ModelOption[] = [
     speed: "ultra-fast",
   },
   {
+    id: "claude/claude-fable-5-2",
+    name: "claude/claude-fable-5-2",
+    description: "fable 5.2 (long-horizon reasoning & agentic work)",
+    category: "claude",
+    providerName: "claude pro (anthropic)",
+    contextLimit: "1,000,000 tokens",
+    costTier: "claude pro / oauth",
+    rateLimit: "5h rolling window",
+    badge: "1m · fable",
+    speed: "moderate",
+  },
+  {
+    id: "claude/claude-sonnet-5-5",
+    name: "claude/claude-sonnet-5-5",
+    description: "sonnet 5.5 (speed and intelligence)",
+    category: "claude",
+    providerName: "claude pro (anthropic)",
+    contextLimit: "1,000,000 tokens",
+    costTier: "claude pro / oauth",
+    rateLimit: "5h rolling window",
+    badge: "1m · sonnet",
+    speed: "ultra-fast",
+  },
+  {
+    id: "claude/claude-haiku-5-5",
+    name: "claude/claude-haiku-5-5",
+    description: "haiku 5.5 (fast, cost-effective tasks)",
+    category: "claude",
+    providerName: "claude pro (anthropic)",
+    contextLimit: "200,000 tokens",
+    costTier: "claude pro / oauth",
+    rateLimit: "5h rolling window",
+    badge: "200k · haiku",
+    speed: "lightning",
+  },
+  {
     id: "claude/claude-haiku-4-5",
     name: "claude/claude-haiku-4-5",
     description: "haiku 4.5 (low latency & concise)",
@@ -131,6 +170,30 @@ export const AVAILABLE_MODELS: ModelOption[] = [
     rateLimit: "5h rolling window",
     badge: "128k · plus",
     speed: "fast",
+  },
+  {
+    id: "codex/gpt-6-astra",
+    name: "codex/gpt-6-astra",
+    description: "gpt 6 astra (flagship, most capable)",
+    category: "codex",
+    providerName: "chatgpt plus (codex)",
+    contextLimit: "1,050,000 tokens",
+    costTier: "chatgpt plus / oauth",
+    rateLimit: "5h rolling window",
+    badge: "1m · flagship",
+    speed: "moderate",
+  },
+  {
+    id: "codex/gpt-6.1-terra",
+    name: "codex/gpt-6.1-terra",
+    description: "gpt 6.1 terra (fast visual reasoning & computer use)",
+    category: "codex",
+    providerName: "chatgpt plus (codex)",
+    contextLimit: "1,050,000 tokens",
+    costTier: "chatgpt plus / oauth",
+    rateLimit: "5h rolling window",
+    badge: "1m · fast",
+    speed: "ultra-fast",
   },
   {
     id: "codex/gpt-6-sol",
@@ -408,7 +471,8 @@ export const AVAILABLE_MODELS: ModelOption[] = [
 
 export interface ModelSelectorProps {
   currentModel: string;
-  onSelect: (modelId: string) => void;
+  currentEffort?: string;
+  onSelect: (modelId: string, effort?: string) => void;
   selectionContext?: string;
   onInherit?: () => void;
   onClose: () => void;
@@ -432,6 +496,7 @@ const CATEGORY_TABS: Array<{ key: CategoryKey; label: string; num: string }> = [
 
 export function ModelSelector({
   currentModel,
+  currentEffort,
   onSelect,
   selectionContext,
   onInherit,
@@ -441,6 +506,7 @@ export function ModelSelector({
   height = 24,
   usage,
 }: ModelSelectorProps) {
+  const [effort, setEffort] = useState<string>(() => currentEffort || loadPreferredReasoningEffort() || "medium");
   const [models, setModels] = useState<ModelOption[]>(AVAILABLE_MODELS);
   const [favorites, setFavorites] = useState(loadFavoriteModels);
   const [favoriteError, setFavoriteError] = useState(false);
@@ -511,12 +577,23 @@ export function ModelSelector({
     finally { favoriteWrite.current = false; setSavingFavorite(false); }
   };
 
+  const cycleEffort = () => {
+    const selected = tabModels[selectedIndex] || tabModels[0];
+    const supported = selected?.supported_reasoning_efforts || ["low", "medium", "high", "xhigh", "max"];
+    const curIdx = supported.indexOf(effort);
+    const nextIdx = (curIdx + 1) % supported.length;
+    const nextEffort = supported[nextIdx];
+    setEffort(nextEffort);
+    void savePreferredReasoningEffort(nextEffort).catch(() => {});
+  };
+
   useInput((input, key) => {
     if (key.escape || input === "q" || input === "Q") {
       onClose();
       return;
     }
 
+    if (input === "e" || input === "E") { cycleEffort(); return; }
     if (input === "f" || input === "F") { void toggleFavorite(); return; }
     const section = CATEGORY_TABS.find(tab => tab.num === input);
     if (section) { switchTab(section.key); return; }
@@ -550,7 +627,7 @@ export function ModelSelector({
     if (key.return) {
       const selected = tabModels[selectedIndex];
       if (selected) {
-        onSelect(selected.id);
+        onSelect(selected.id, effort);
       }
       return;
     }
@@ -629,6 +706,7 @@ export function ModelSelector({
                 <Text color={favoriteError ? theme.error : theme.muted}>{favoriteError ? "Could not save favorites · press f to retry" : savingFavorite ? "Saving favorite…" : favorites.includes(selectedModel.id) ? "★ favorite · f removes" : "f adds to favorites"}</Text>
                 {selectedIsActive ? <StatusValue status="active" detail="used for new tasks" width={rw} /> : null}
                 <KeyValue k="provider" v={selectedModel.providerName} width={rw} />
+                <KeyValue k="effort" v={`${effort} · [e] cycle`} width={rw} />
                 <KeyValue k="context" v={selectedModel.contextLimit} width={rw} />
                 <KeyValue k="speed" v={selectedModel.speed} width={rw} />
                 <KeyValue k="cost" v={selectedModel.costTier} width={rw} />

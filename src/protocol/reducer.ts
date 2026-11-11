@@ -16,6 +16,7 @@ export function applyEvent(state: SessionSnapshot, event: MorpheusEvent): Sessio
     case "session.updated":
       if (event.title !== undefined) next.title = event.title;
       if (event.model !== undefined) next.model = event.model;
+      if (event.effort !== undefined) next.effort = event.effort;
       if (event.maxSteps !== undefined) next.maxSteps = event.maxSteps ?? undefined;
       if (event.autopilot !== undefined) next.autopilot = event.autopilot;
       if (event.closedLidReady !== undefined) next.closedLidReady = event.closedLidReady;

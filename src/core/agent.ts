@@ -333,6 +333,7 @@ export async function runAgent(
   const logger = new SessionLogger();
   const operator = new Operator({
     model: options.model,
+    reasoningEffort: options.reasoningEffort,
     apiKey: options.apiKey,
     baseURL: options.baseURL,
     isLocal: options.isLocal,
