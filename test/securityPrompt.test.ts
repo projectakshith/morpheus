@@ -53,7 +53,7 @@ test("the engagement block carries scope and a sticky directive", () => {
   assert.match(block, /allowed methods: GET, HEAD/);
   assert.match(block, /max requests per second: 4/);
   assert.match(block, /Every user message in this session is a task/);
-  assert.match(block, /Autonomous execution law:/);
+  assert.match(block, /Within this armed envelope, act without repeated confirmation/);
   assert.match(block, /Two hard gates:/);
 });
 

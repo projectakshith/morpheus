@@ -6,7 +6,7 @@ import type { ToolDefinition, ToolInvocationContext, ToolResult } from "../core/
 import { checkTarget, loadEngagement, type Engagement } from "../core/engagement";
 import { formatError } from "../utils/errors";
 import { writeEvidenceFile } from "./security";
-import { waitForEngagementRequest } from "../core/engagementRateLimit";
+import { reserveEngagementRequest, waitForEngagementRequest } from "../core/engagementRateLimit";
 import { redactSensitiveData, redactSensitiveText } from "../utils/redaction";
 
 export type HttpResponseKind = "json" | "html" | "text" | "binary" | "empty";
@@ -422,6 +422,8 @@ export async function executeScopedHttpRequest(
       }
       const approvedAddresses = await assertPublicResolution(parsed.hostname, engagement, deps);
       await waitForEngagementRequest(engagement.id, engagement.maxRequestsPerSecond, controller.signal);
+      const reservedRequest = reserveEngagementRequest(engagement.id, engagement.maxTotalRequests);
+      if (!reservedRequest) throw new Error("Engagement request budget exhausted.");
       const requestInit: RequestInit = {
         method: currentMethod,
         headers: currentHeaders,

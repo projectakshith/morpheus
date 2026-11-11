@@ -29,6 +29,7 @@ test("engagement creation applies safe defaults", () => {
   assert.equal(engagement.target, "example.edu");
   assert.deepEqual(engagement.allowedMethods, ["GET", "HEAD"]);
   assert.equal(engagement.maxRequestsPerSecond, 5);
+  assert.equal(engagement.maxTotalRequests, 1000);
   assert.equal(engagement.expiresAt, "2026-01-31T00:00:00.000Z");
   assert.deepEqual(engagement.allowedHosts, ["example.edu"]);
   assert.equal(engagement.allowPrivateTargets, false);
@@ -79,6 +80,7 @@ test("validation rejects expired, inverted, over-rate, and out-of-scope host rec
   assert.equal(validateEngagement({ ...base, expiresAt: NOW.toISOString() }), null);
   assert.equal(validateEngagement({ ...base, expiresAt: "2025-12-31T00:00:00.000Z" }), null);
   assert.equal(validateEngagement({ ...base, maxRequestsPerSecond: 51 }), null);
+  assert.equal(validateEngagement({ ...base, maxTotalRequests: 100_001 }), null);
   assert.equal(validateEngagement({ ...base, allowedHosts: ["example.edu", "evil.com"] }), null);
 });
 

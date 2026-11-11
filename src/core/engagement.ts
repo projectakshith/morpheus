@@ -14,6 +14,13 @@ export interface Engagement {
   allowedOrigins: string[];
   allowedMethods: EngagementMethod[];
   maxRequestsPerSecond: number;
+  maxTotalRequests: number;
+  maxDurationMinutes: number;
+  authorizedIdentities: string[];
+  permittedEffects: string[];
+  stopOn429: boolean;
+  stopAfterConsecutiveServerErrors: number;
+  stopAfterConfirmedFindings: number;
   allowPrivateTargets: boolean;
   createdAt: string;
   expiresAt: string;
@@ -31,6 +38,13 @@ export interface EngagementInput {
   allowedOrigins?: string[];
   allowedMethods?: string[];
   maxRequestsPerSecond?: number;
+  maxTotalRequests?: number;
+  maxDurationMinutes?: number;
+  authorizedIdentities?: string[];
+  permittedEffects?: string[];
+  stopOn429?: boolean;
+  stopAfterConsecutiveServerErrors?: number;
+  stopAfterConfirmedFindings?: number;
   allowPrivateTargets?: boolean;
   days?: number;
 }
@@ -116,6 +130,8 @@ export function createEngagement(input: EngagementInput, now: Date = new Date())
     ? input.allowedOrigins
     : targetHasOrigin ? [new URL(input.target).origin] : [])
     .map(normalizeOrigin);
+  const requestedTotal = Number(input.maxTotalRequests ?? 1000);
+  const maxTotalRequests = Math.min(100_000, Math.max(1, Math.floor(Number.isFinite(requestedTotal) ? requestedTotal : 1000)));
   const createdAt = now.toISOString();
   const expiresAt = new Date(now.getTime() + days * 24 * 60 * 60 * 1000).toISOString();
   return {
@@ -126,6 +142,13 @@ export function createEngagement(input: EngagementInput, now: Date = new Date())
     allowedOrigins: [...new Set(allowedOrigins)],
     allowedMethods,
     maxRequestsPerSecond,
+    maxTotalRequests,
+    maxDurationMinutes: Math.min(30 * 24 * 60, Math.max(1, Math.floor(Number(input.maxDurationMinutes ?? days * 24 * 60)))),
+    authorizedIdentities: [...new Set((input.authorizedIdentities ?? []).map(normalizeAuthorizationReference).filter(Boolean))],
+    permittedEffects: [...new Set((input.permittedEffects ?? ["read-only"]).map((effect) => normalizeAuthorizationReference(effect).toLowerCase()).filter(Boolean))],
+    stopOn429: input.stopOn429 !== false,
+    stopAfterConsecutiveServerErrors: Math.min(10, Math.max(1, Math.floor(Number(input.stopAfterConsecutiveServerErrors ?? 3)))),
+    stopAfterConfirmedFindings: Math.min(20, Math.max(1, Math.floor(Number(input.stopAfterConfirmedFindings ?? 2)))),
     allowPrivateTargets: Boolean(input.allowPrivateTargets),
     createdAt,
     expiresAt,
@@ -159,10 +182,21 @@ export function validateEngagement(value: unknown): Engagement | null {
   const createdAt = parseDate(record.createdAt);
   const expiresAt = parseDate(record.expiresAt);
   const maxRequestsPerSecond = Number(record.maxRequestsPerSecond);
+  const maxTotalRequests = Number(record.maxTotalRequests ?? 1000);
+  const maxDurationMinutes = Number(record.maxDurationMinutes ?? 30 * 24 * 60);
+  const authorizedIdentities = Array.isArray(record.authorizedIdentities) ? record.authorizedIdentities.map(normalizeAuthorizationReference).filter(Boolean) : [];
+  const permittedEffects = Array.isArray(record.permittedEffects) ? record.permittedEffects.map((effect) => normalizeAuthorizationReference(effect).toLowerCase()).filter(Boolean) : ["read-only"];
+  const stopAfterConsecutiveServerErrors = Number(record.stopAfterConsecutiveServerErrors ?? 3);
+  const stopAfterConfirmedFindings = Number(record.stopAfterConfirmedFindings ?? 2);
   if (!target || !authorizedBy || allowedHosts.length === 0 || allowedMethods.length === 0) return null;
   if (!createdAt || !expiresAt || new Date(expiresAt).getTime() <= new Date(createdAt).getTime()) return null;
   if (!Number.isFinite(maxRequestsPerSecond) || maxRequestsPerSecond < 1) return null;
   if (maxRequestsPerSecond > MAX_REQUESTS_PER_SECOND) return null;
+  if (!Number.isInteger(maxTotalRequests) || maxTotalRequests < 1 || maxTotalRequests > 100_000) return null;
+  if (!Number.isInteger(maxDurationMinutes) || maxDurationMinutes < 1 || maxDurationMinutes > 30 * 24 * 60) return null;
+  if (!Number.isInteger(stopAfterConsecutiveServerErrors) || stopAfterConsecutiveServerErrors < 1 || stopAfterConsecutiveServerErrors > 10) return null;
+  if (!Number.isInteger(stopAfterConfirmedFindings) || stopAfterConfirmedFindings < 1 || stopAfterConfirmedFindings > 20) return null;
+  if (!Array.isArray(record.authorizedIdentities ?? []) || !Array.isArray(record.permittedEffects ?? ["read-only"])) return null;
   if (allowedHosts.some((host) => {
     const base = host.startsWith("*.") ? host.slice(2) : host;
     return base !== target && !base.endsWith(`.${target}`);
@@ -179,6 +213,13 @@ export function validateEngagement(value: unknown): Engagement | null {
     allowedOrigins,
     allowedMethods,
     maxRequestsPerSecond: Math.min(MAX_REQUESTS_PER_SECOND, Math.floor(maxRequestsPerSecond)),
+    maxTotalRequests,
+    maxDurationMinutes,
+    authorizedIdentities: [...new Set(authorizedIdentities)],
+    permittedEffects: [...new Set(permittedEffects)],
+    stopOn429: record.stopOn429 !== false,
+    stopAfterConsecutiveServerErrors,
+    stopAfterConfirmedFindings,
     allowPrivateTargets: record.allowPrivateTargets === true,
     createdAt,
     expiresAt,

@@ -1,4 +1,5 @@
 const nextDispatchAt = new Map<string, number>();
+const requestCounts = new Map<string, number>();
 
 export interface RateLimitClock {
   now?: () => number;
@@ -39,6 +40,25 @@ export async function waitForEngagementRequest(
   if (signal?.aborted) throw new Error("Request cancelled while rate limited.");
 }
 
+/** Atomically reserve a request from the engagement-wide total budget. */
+export function reserveEngagementRequest(engagementId: string, maximum: number): number {
+  const used = requestCounts.get(engagementId) ?? 0;
+  if (used >= maximum) throw new Error(`Engagement request budget exhausted (${used}/${maximum}).`);
+  const next = used + 1;
+  requestCounts.set(engagementId, next);
+  return next;
+}
+
+export function getEngagementRequestCount(engagementId: string): number {
+  return requestCounts.get(engagementId) ?? 0;
+}
+
 export function clearEngagementRateLimit(engagementId: string): void {
   nextDispatchAt.delete(engagementId);
+  requestCounts.delete(engagementId);
+}
+
+export function clearAllEngagementRateLimits(): void {
+  nextDispatchAt.clear();
+  requestCounts.clear();
 }
