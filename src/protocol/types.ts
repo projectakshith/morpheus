@@ -1,4 +1,4 @@
-import type { Finding, RefusalRecord, TokenUsage } from "../core/types";
+import type { AgentStopReason, Finding, RefusalRecord, TokenUsage } from "../core/types";
 import type { Thread, FileEditRecord } from "../core/thread";
 import type { AutocompleteResult } from "../autocomplete/types";
 import type { QuestionSpec } from "../core/questions";
@@ -49,7 +49,7 @@ export type EventBody =
   | { type: "text.delta"; threadId: string; delta: string }
   | { type: "narration"; threadId: string; stepId: string; text: string }
   | { type: "tool.started"; threadId: string; stepId: string; callId?: string; name: string; args: Record<string, unknown> }
-  | { type: "tool.finished"; threadId: string; stepId: string; callId?: string; output: string; isError: boolean }
+  | { type: "tool.finished"; threadId: string; stepId: string; callId?: string; output: string; isError: boolean; name?: string; durationMs?: number; outputBytes?: number }
   | { type: "permission.requested"; threadId: string; requestId: string; tool: string; args: Record<string, unknown>; reason: string }
   | { type: "permission.resolved"; requestId: string; decision: "allow" | "deny" }
   | { type: "questions.requested"; requestId: string; questions: QuestionSpec[] }
@@ -60,7 +60,7 @@ export type EventBody =
   | { type: "thread.upserted"; thread: Thread }
   | { type: "thread.removed"; threadId: string }
   | { type: "usage"; usage: TokenUsage }
-  | { type: "turn.finished"; threadId: string; outcome: TurnOutcome; response: string };
+  | { type: "turn.finished"; threadId: string; outcome: TurnOutcome; response: string; stopReason?: AgentStopReason };
 
 export type MorpheusEvent = EventBody & { seq: number; sessionId: string; ts: number };
 

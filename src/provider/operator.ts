@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type {
   ChatMessage,
   ToolCall,
@@ -15,6 +16,15 @@ export interface OperatorConfig {
   maxRetries?: number;
   retryBaseDelayMs?: number;
   promptCacheKey?: string;
+  onRequestDiagnostic?: (record: RequestDiagnostic) => void | Promise<void>;
+}
+
+export interface RequestDiagnostic {
+  requestId: string; model: string; messageCount: number; toolCount: number;
+  durationMs: number; outcome: "completed" | "error" | "aborted";
+  finishReason?: string; usage?: TokenUsage;
+  httpStatus?: number; retryCount: number; firstEventMs?: number;
+  errorCategory?: "http" | "transport" | "aborted" | "stream";
 }
 
 export interface StreamEvent {
@@ -187,11 +197,13 @@ export class Operator {
   private maxRetries: number;
   private retryBaseDelayMs: number;
   private promptCacheKey?: string;
+  private onRequestDiagnostic?: OperatorConfig["onRequestDiagnostic"];
 
   constructor(config: OperatorConfig = {}) {
     this.maxRetries = Math.max(0, config.maxRetries ?? 3);
     this.retryBaseDelayMs = Math.max(0, config.retryBaseDelayMs ?? 1000);
     this.promptCacheKey = config.promptCacheKey;
+    this.onRequestDiagnostic = config.onRequestDiagnostic;
 
     /* Differentiate Neo router proxy on port 8787 from local Ollama */
     const isNeo = Boolean(
@@ -284,7 +296,7 @@ export class Operator {
   }
 
     /* Only the request is retried; once streaming starts, events have already reached the caller. */
-  private async fetchWithRetry(url: string, init: RequestInit): Promise<Response> {
+  private async fetchWithRetry(url: string, init: RequestInit, onRetry?: () => void): Promise<Response> {
     const signal = init.signal ?? undefined;
     for (let attempt = 0; ; attempt++) {
       let response: Response;
@@ -292,6 +304,7 @@ export class Operator {
         response = await fetch(url, init);
       } catch (err: unknown) {
         if (attempt >= this.maxRetries || signal?.aborted || !isRetryableNetworkError(err)) throw err;
+        onRetry?.();
         await abortableSleep(this.backoffDelay(attempt), signal);
         continue;
       }
@@ -304,6 +317,7 @@ export class Operator {
       if (retryAfter !== undefined && retryAfter > MAX_RETRY_DELAY_MS) return response;
 
       await response.body?.cancel().catch(() => {});
+      onRetry?.();
       await abortableSleep(retryAfter ?? this.backoffDelay(attempt), signal);
     }
   }
@@ -314,6 +328,32 @@ export class Operator {
   }
 
   async *chatStream(options: ChatStreamOptions): AsyncGenerator<StreamEvent> {
+    const requestId = randomUUID();
+    const started = Date.now();
+    let outcome: RequestDiagnostic["outcome"] = "aborted";
+    let finishReason: string | undefined;
+    let usage: TokenUsage | undefined;
+    const metrics: { httpStatus?: number; retryCount: number; firstEventMs?: number; errorCategory?: RequestDiagnostic["errorCategory"] } = { retryCount: 0 };
+    try {
+      for await (const event of this.chatStreamInner(options, requestId, metrics)) {
+        if (metrics.firstEventMs === undefined && (event.type === "text" || event.type === "reasoning" || event.type === "tool_call")) metrics.firstEventMs = Math.max(0, Date.now() - started);
+        if (event.type === "finish") finishReason = event.finishReason;
+        if (event.type === "usage") usage = event.usage;
+        yield event;
+      }
+      outcome = options.abortSignal?.aborted ? "aborted" : "completed";
+    } catch (error) {
+      outcome = options.abortSignal?.aborted || (error instanceof Error && error.name === "AbortError") ? "aborted" : "error";
+      metrics.errorCategory = outcome === "aborted" ? "aborted" : metrics.httpStatus !== undefined && metrics.httpStatus >= 400 ? "http" : metrics.httpStatus === undefined ? "transport" : "stream";
+      throw error;
+    } finally {
+      try {
+        await this.onRequestDiagnostic?.({ requestId, model: this.model, messageCount: options.messages.length, toolCount: Array.isArray(options.tools) ? options.tools.length : Object.keys(options.tools ?? {}).length, durationMs: Math.max(0, Date.now() - started), outcome, finishReason, usage, ...metrics });
+      } catch { /* Diagnostics must not interrupt a model request. */ }
+    }
+  }
+
+  private async *chatStreamInner(options: ChatStreamOptions, requestId: string, metrics: { httpStatus?: number; retryCount: number }): AsyncGenerator<StreamEvent> {
     const rawMessages = formatMessagesForPayload(options.messages, options.system);
 
     const payload: Record<string, unknown> = {
@@ -347,10 +387,12 @@ export class Operator {
         "HTTP-Referer": "https://github.com/morpheus",
         "X-Title": "Morpheus",
         ...this.defaultHeaders,
+        ...(isNeoProxy ? { "X-Request-ID": requestId } : {}),
       },
       body: JSON.stringify(payload),
       signal: options.abortSignal,
-    });
+    }, () => { metrics.retryCount++; });
+    metrics.httpStatus = response.status;
 
     if (!response.ok) {
       const errorText = await response.text();

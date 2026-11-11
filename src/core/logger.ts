@@ -3,6 +3,7 @@ import path from "node:path";
 import os from "node:os";
 import type { TokenUsage } from "./types";
 import { redactSensitiveData, redactSensitiveText } from "../utils/redaction";
+import type { RequestDiagnostic } from "../provider/operator";
 
 export const LOGS_DIR = path.join(os.homedir(), ".morpheus", "logs");
 
@@ -58,6 +59,13 @@ export class SessionLogger {
 
   async logStep(step: number) {
     this.buffer.push(`\n[STEP ${step}] ----------------------------------------`);
+    await this.flush();
+  }
+
+  async logRequest(record: RequestDiagnostic) {
+    const usage = record.usage;
+    const safe = { requestId: record.requestId, model: redactError(record.model), messageCount: record.messageCount, toolCount: record.toolCount, durationMs: record.durationMs, firstEventMs: record.firstEventMs, httpStatus: record.httpStatus, retryCount: record.retryCount, outcome: record.outcome, errorCategory: record.errorCategory, finishReason: record.finishReason, usage: usage ? { promptTokens: usage.promptTokens, completionTokens: usage.completionTokens, totalTokens: usage.totalTokens, reported: usage.reported, cachedInputTokens: usage.cachedInputTokens } : undefined };
+    this.buffer.push(`[MODEL REQUEST] ${JSON.stringify(safe)}`);
     await this.flush();
   }
 

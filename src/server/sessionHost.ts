@@ -479,7 +479,7 @@ export class SessionHost {
       this.emit({ type: "thinking.started", threadId, stepId: thinkingId });
       return thinkingId;
     };
-    const activeTools = new Map<string, { stepId: string; args: Record<string, unknown> }>();
+    const activeTools = new Map<string, { stepId: string; args: Record<string, unknown>; startedAt: number }>();
     const finishTool = (name: string, res: ToolResult, callId?: string, late = false) => {
       const key = callId || name;
       const tool = activeTools.get(key);
@@ -487,7 +487,7 @@ export class SessionHost {
       if (late && callId) this.permissionCancels.delete(callId);
       if (!tool) return;
       const isError = isToolError(res.output, res.metadata?.isError as boolean | undefined);
-      this.emit({ type: "tool.finished", threadId, stepId: tool.stepId, callId, output: res.output, isError });
+      this.emit({ type: "tool.finished", threadId, stepId: tool.stepId, callId, output: res.output, isError, name, durationMs: Math.max(0, Date.now() - tool.startedAt), outputBytes: Buffer.byteLength(res.output, "utf8") });
       const record = isError ? null : extractDiffRecord(name, tool.args, res.output);
       if (record) this.emit({ type: "file.edited", record });
       if (late) {
@@ -579,7 +579,7 @@ export class SessionHost {
         onToolCall: (name, args, callId) => {
           endThinking();
           const stepId = uid("tool");
-          activeTools.set(callId || name, { stepId, args });
+          activeTools.set(callId || name, { stepId, args, startedAt: Date.now() });
           this.emit({ type: "tool.started", threadId, stepId, callId, name, args });
         },
         onToolResult: (name, res, callId) => finishTool(name, res, callId),
@@ -633,7 +633,7 @@ export class SessionHost {
         : result.aborted
           ? partial || "*Task stopped.*"
           : result.text || partial || "*Model produced no output.*";
-      this.emit({ type: "turn.finished", threadId, outcome, response });
+      this.emit({ type: "turn.finished", threadId, outcome, response, stopReason: result.stopReason });
 
       if (outcome === "completed") this.maybeGenerateTitle(model, prompt, result.text);
     } catch (err) {

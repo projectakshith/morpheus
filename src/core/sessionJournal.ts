@@ -15,7 +15,12 @@ export interface SessionJournalEntry {
   callId?: string;
   requestId?: string;
   tool?: string;
+  model?: string;
+  step?: number;
+  durationMs?: number;
+  outputBytes?: number;
   outcome?: string;
+  stopReason?: string;
   decision?: string;
   isError?: boolean;
 }
@@ -49,10 +54,20 @@ export function toSessionJournalEntry(event: MorpheusEvent): SessionJournalEntry
   if ("callId" in event && event.callId) entry.callId = event.callId;
   if ("requestId" in event) entry.requestId = event.requestId;
   if (event.type === "tool.started") entry.tool = event.name;
+  if (event.type === "turn.started") entry.model = event.model;
+  if (event.type === "step.started") entry.step = event.step;
   if (event.type === "permission.requested") entry.tool = event.tool;
-  if (event.type === "turn.finished") entry.outcome = event.outcome;
+  if (event.type === "turn.finished") {
+    entry.outcome = event.outcome;
+    if (event.stopReason) entry.stopReason = event.stopReason;
+  }
   if (event.type === "permission.resolved") entry.decision = event.decision;
-  if (event.type === "tool.finished") entry.isError = event.isError;
+  if (event.type === "tool.finished") {
+    entry.isError = event.isError;
+    if (event.name) entry.tool = event.name;
+    if (event.durationMs !== undefined) entry.durationMs = event.durationMs;
+    if (event.outputBytes !== undefined) entry.outputBytes = event.outputBytes;
+  }
   return entry;
 }
 

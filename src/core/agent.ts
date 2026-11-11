@@ -330,12 +330,14 @@ export async function runAgent(
     await logger.logUsage(step, usage.promptTokens, usage.completionTokens, usage);
   };
 
+  const logger = new SessionLogger();
   const operator = new Operator({
     model: options.model,
     apiKey: options.apiKey,
     baseURL: options.baseURL,
     isLocal: options.isLocal,
     promptCacheKey: options.promptCacheKey ?? randomUUID(),
+    onRequestDiagnostic: record => logger.logRequest(record),
   });
   const noteRefusal = (
     kind: RefusalKind,
@@ -522,7 +524,6 @@ export async function runAgent(
     }
     return notes.length ? `${systemPrompt}\n\n${notes.join("\n\n")}` : systemPrompt;
   };
-  const logger = new SessionLogger();
   await logger.init(prompt, cwd, operator.getModel(), runTokenBudget, options.sessionId);
 
   let lastEstimatedInputTokens = 0;
