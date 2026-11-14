@@ -51,6 +51,7 @@ export function App({
   resumeSessionId,
 }: AppProps) {
   const [currentModel, setCurrentModel] = useState(model);
+  const [availableModelIds, setAvailableModelIds] = useState<string[]>(() => AVAILABLE_MODELS.map((entry) => entry.id));
   const [currentEffort, setCurrentEffort] = useState<string>(() => loadPreferredReasoningEffort() || "medium");
   const [subagentModels, setSubagentModels] = useState(() => loadSubagentModels());
   const security = useSecuritySession();
@@ -102,6 +103,26 @@ export function App({
     setActiveModal("diff");
   };
   const baseContext = useRef(gatherContext(process.cwd()));
+
+  useEffect(() => {
+    if (isLocal) return;
+    let mounted = true;
+    const endpoint = baseURL || "http://127.0.0.1:8787/v1";
+    const rootBase = endpoint.endsWith("/v1") ? endpoint.slice(0, -3) : endpoint;
+    void fetch(`${rootBase}/v1/models`, { signal: AbortSignal.timeout(3000) })
+      .then(async (response) => {
+        if (!response.ok) return;
+        const payload = await response.json() as { data?: Array<{ id?: unknown }> };
+        const ids = Array.isArray(payload.data)
+          ? payload.data.map((entry) => entry.id).filter((id): id is string => typeof id === "string")
+          : [];
+        if (mounted && ids.length > 0) setAvailableModelIds(ids);
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
+    };
+  }, [baseURL, isLocal]);
 
   useEffect(() => {
     if (security.active) {
@@ -720,7 +741,7 @@ export function App({
         }
         history={promptHistory}
         width={terminalWidth}
-        availableModels={AVAILABLE_MODELS.map((m) => m.id)}
+        availableModels={availableModelIds}
         cwd={process.cwd()}
         onTab={handleTab}
       />

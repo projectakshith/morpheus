@@ -24,7 +24,7 @@ export interface ModelOption {
   id: string;
   name: string;
   description: string;
-  category: "claude" | "codex" | "antigravity" | "local" | "cloud" | "opencode";
+  category: "claude" | "codex" | "antigravity" | "local" | "cloud" | "opencode" | "nvidia";
   providerName: string;
   contextLimit: string;
   costTier: string;
@@ -482,7 +482,7 @@ export interface ModelSelectorProps {
   usage?: TokenUsage;
 }
 
-export type CategoryKey = "favorites" | "claude" | "codex" | "antigravity" | "local" | "cloud" | "opencode";
+export type CategoryKey = "favorites" | "claude" | "codex" | "antigravity" | "local" | "cloud" | "opencode" | "nvidia";
 
 const CATEGORY_TABS: Array<{ key: CategoryKey; label: string; num: string }> = [
   { key: "favorites", label: "★ favorites", num: "1" },
@@ -492,6 +492,7 @@ const CATEGORY_TABS: Array<{ key: CategoryKey; label: string; num: string }> = [
   { key: "local", label: "local (free)", num: "5" },
   { key: "cloud", label: "cloud (free)", num: "6" },
   { key: "opencode", label: "opencode", num: "7" },
+  { key: "nvidia", label: "nvidia nim", num: "8" },
 ];
 
 export function ModelSelector({
@@ -522,7 +523,7 @@ export function ModelSelector({
       try {
         const rootBase = baseURL.endsWith("/v1") ? baseURL.slice(0, -3) : baseURL;
         const res = await fetch(`${rootBase}/v1/models`, {
-          signal: AbortSignal.timeout(1000),
+          signal: AbortSignal.timeout(3000),
         });
         if (res.ok) {
           const json = (await res.json()) as { data?: ModelOption[] };

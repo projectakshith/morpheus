@@ -24,7 +24,7 @@ import {
 export interface ModelUsageSpec {
   id: string;
   name: string;
-  category: "claude" | "codex" | "antigravity" | "local" | "cloud";
+  category: "claude" | "codex" | "antigravity" | "local" | "cloud" | "nvidia";
   provider: string;
   contextLimit: string;
   contextTokens: number;
@@ -547,6 +547,7 @@ export function UsageModal({
       return lines.length > 0 ? lines : [{ label: "quota", text: `${claudeStatus.subscriptionType ?? "pro"} plan · usage not reported` }];
     }
     if (category === "cloud") return [{ label: "openrouter", text: openRouterUsage ?? "free models" }];
+    if (category === "nvidia") return [{ label: "NVIDIA NIM", text: "account limits apply" }];
     if (category === "local") return [{ label: "quota", text: "none · runs on this machine" }];
     return [{ label: "quota", text: "free tier" }];
   };

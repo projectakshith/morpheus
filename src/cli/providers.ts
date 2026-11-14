@@ -1,4 +1,4 @@
-export type ProviderKey = "claude" | "codex" | "antigravity" | "local" | "cloud" | "opencode";
+export type ProviderKey = "claude" | "codex" | "antigravity" | "local" | "cloud" | "opencode" | "nvidia";
 
 export const PROVIDERS: Array<{ key: ProviderKey; label: string }> = [
   { key: "claude", label: "claude" },
@@ -7,6 +7,7 @@ export const PROVIDERS: Array<{ key: ProviderKey; label: string }> = [
   { key: "local", label: "local" },
   { key: "cloud", label: "openrouter" },
   { key: "opencode", label: "opencode" },
+  { key: "nvidia", label: "nvidia nim" },
 ];
 
 export function providerLabel(key: ProviderKey): string {
@@ -21,5 +22,6 @@ export function providerOf(modelId: string, catalog?: Array<{ id: string; catego
   if (modelId.startsWith("local/")) return "local";
   if (modelId.startsWith("cloud/")) return "cloud";
   if (modelId.startsWith("opencode/") || modelId.startsWith("opencode-go/")) return "opencode";
+  if (modelId.startsWith("nim/")) return "nvidia";
   return "antigravity";
 }
