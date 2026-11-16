@@ -38,6 +38,7 @@ const BUILTIN_COMMANDS: CommandDef[] = [
   { name: "/autopilot", description: "Run unattended with the lid closed", hasArgs: true },
   { name: "/awake", description: "Keep the Mac awake for 2 hours, a custom duration, or forever", hasArgs: true },
   { name: "/attack", description: "Declare an authorized engagement and switch to attack view", hasArgs: true },
+  { name: "/refusal", description: "Activate refusal nullification system prompt (MORPHEUS-SYSTEM-PROMPT)", aliases: ["/refusal"], hasArgs: true },
   { name: "/offensespec", description: "Load offense specification or domain playbooks", aliases: ["/spec", "/playbook"], hasArgs: true },
   { name: "/normal", description: "Leave attack view and return to coding mode" },
   { name: "/exit", description: "Exit Morpheus CLI", aliases: ["/quit"] },
@@ -85,6 +86,18 @@ export function getCommandSuggestions(ctx: AutocompleteContext): SuggestionItem[
     return AWAKE_PRESETS.filter((preset) => preset.name.includes(query)).map((preset) => ({
       id: `subcommand-awake-${preset.name}`, label: `/awake ${preset.name}`, detail: preset.description,
       insertText: `/awake ${preset.name}`, category: "subcommand" as const, replaceRange: { start: 0, end: input.length },
+    }));
+  }
+
+  if (beforeCursor.startsWith("/refusal ")) {
+    const query = beforeCursor.slice("/refusal ".length).toLowerCase().trim();
+    return [
+      { name: "on", desc: "Enable refusal nullification master system prompt" },
+      { name: "off", desc: "Disable refusal nullification system prompt" },
+      { name: "status", desc: "Check current refusal nullification status" },
+    ].filter((action) => action.name.includes(query)).map((action) => ({
+      id: `subcommand-refusal-${action.name}`, label: `/refusal ${action.name}`, detail: action.desc,
+      insertText: `/refusal ${action.name}`, category: "subcommand" as const, replaceRange: { start: 0, end: input.length },
     }));
   }
 

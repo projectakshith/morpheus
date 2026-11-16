@@ -24,13 +24,18 @@ export interface ModelOption {
   id: string;
   name: string;
   description: string;
-  category: "claude" | "codex" | "antigravity" | "local" | "cloud" | "opencode" | "nvidia";
+  category: "claude" | "codex" | "antigravity" | "local" | "cloud" | "opencode" | "nvidia" | "orcarouter";
   providerName: string;
   contextLimit: string;
   costTier: string;
   rateLimit: string;
   badge: string;
   speed: string;
+  max_tokens?: number;
+  input_modalities?: string[];
+  output_modalities?: string[];
+  endpoint_capabilities?: string[];
+  supported_parameters?: string[];
   default_reasoning_effort?: string;
   supported_reasoning_efforts?: string[];
 }
@@ -482,7 +487,7 @@ export interface ModelSelectorProps {
   usage?: TokenUsage;
 }
 
-export type CategoryKey = "favorites" | "claude" | "codex" | "antigravity" | "local" | "cloud" | "opencode" | "nvidia";
+export type CategoryKey = "favorites" | "claude" | "codex" | "antigravity" | "local" | "cloud" | "opencode" | "nvidia" | "orcarouter";
 
 const CATEGORY_TABS: Array<{ key: CategoryKey; label: string; num: string }> = [
   { key: "favorites", label: "★ favorites", num: "1" },
@@ -493,6 +498,7 @@ const CATEGORY_TABS: Array<{ key: CategoryKey; label: string; num: string }> = [
   { key: "cloud", label: "cloud (free)", num: "6" },
   { key: "opencode", label: "opencode", num: "7" },
   { key: "nvidia", label: "nvidia nim", num: "8" },
+  { key: "orcarouter", label: "orcarouter", num: "9" },
 ];
 
 export function ModelSelector({
@@ -646,7 +652,7 @@ export function ModelSelector({
       width={width}
       height={height}
       hints={[
-        { keys: "1-7 ←→", label: "section" },
+        { keys: "1-9 ←→", label: "section" },
         { keys: "f", label: "favorite" },
         { keys: "↑↓", label: "move" },
         { keys: "enter", label: "use model" },
@@ -709,6 +715,11 @@ export function ModelSelector({
                 <KeyValue k="provider" v={selectedModel.providerName} width={rw} />
                 <KeyValue k="effort" v={`${effort} · [e] cycle`} width={rw} />
                 <KeyValue k="context" v={selectedModel.contextLimit} width={rw} />
+                {selectedModel.max_tokens ? <KeyValue k="max output" v={`${selectedModel.max_tokens.toLocaleString()} tokens`} width={rw} /> : null}
+                {selectedModel.input_modalities?.length ? <KeyValue k="input" v={selectedModel.input_modalities.join(", ")} width={rw} /> : null}
+                {selectedModel.output_modalities?.length ? <KeyValue k="output" v={selectedModel.output_modalities.join(", ")} width={rw} /> : null}
+                {selectedModel.endpoint_capabilities?.length ? <KeyValue k="capabilities" v={selectedModel.endpoint_capabilities.join(", ")} width={rw} /> : null}
+                {selectedModel.supported_parameters?.length ? <KeyValue k="parameters" v={selectedModel.supported_parameters.join(", ")} width={rw} /> : null}
                 <KeyValue k="speed" v={selectedModel.speed} width={rw} />
                 <KeyValue k="cost" v={selectedModel.costTier} width={rw} />
                 <KeyValue k="limits" v={selectedModel.rateLimit} width={rw} />
