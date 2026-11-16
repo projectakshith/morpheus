@@ -24,7 +24,7 @@ import {
 export interface ModelUsageSpec {
   id: string;
   name: string;
-  category: "claude" | "codex" | "antigravity" | "local" | "cloud" | "nvidia";
+  category: "claude" | "codex" | "antigravity" | "local" | "cloud" | "nvidia" | "orcarouter";
   provider: string;
   contextLimit: string;
   contextTokens: number;
@@ -548,6 +548,7 @@ export function UsageModal({
     }
     if (category === "cloud") return [{ label: "openrouter", text: openRouterUsage ?? "free models" }];
     if (category === "nvidia") return [{ label: "NVIDIA NIM", text: "account limits apply" }];
+    if (category === "orcarouter") return [{ label: "OrcaRouter", text: "account and model limits apply" }];
     if (category === "local") return [{ label: "quota", text: "none · runs on this machine" }];
     return [{ label: "quota", text: "free tier" }];
   };

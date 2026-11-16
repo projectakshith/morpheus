@@ -29,6 +29,7 @@ export interface SessionData {
   historyCheckpoint?: import("./history").HistoryCheckpoint;
   requestHistoryFallback?: import("./history").RequestHistoryFallback;
   securityMode?: import("./securitySession").SecuritySessionState;
+  refusalMode?: boolean;
   findings: Finding[];
   fileEdits: FileEditRecord[];
   tokenUsage?: TokenUsage;

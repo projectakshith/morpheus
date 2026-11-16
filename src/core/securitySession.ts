@@ -5,6 +5,7 @@ export interface SecuritySessionState {
   target?: string;
   engagementId?: string;
   activeSpec?: string;
+  refusalMode?: boolean;
   model?: string;
   previousModel?: string;
 }
@@ -48,6 +49,7 @@ export function deactivateSecuritySession(): void {
     target: undefined,
     engagementId: undefined,
     activeSpec: undefined,
+    refusalMode: undefined,
   };
   for (const listener of listeners) listener();
 }

@@ -86,6 +86,7 @@ export class SessionHost {
   private historyCheckpoint?: HistoryCheckpoint;
   private requestHistoryFallback?: import("../core/history").RequestHistoryFallback;
   private securityMode: SecuritySessionState;
+  private refusalMode = false;
   private titleSource: TitleSource;
   private log: MorpheusEvent[] = [];
   private listeners = new Set<(event: MorpheusEvent) => void>();
@@ -139,6 +140,7 @@ export class SessionHost {
     this.historyCheckpoint = data?.historyCheckpoint;
     this.requestHistoryFallback = data?.requestHistoryFallback;
     this.securityMode = data?.securityMode ?? inferLegacySecurityMode(data?.threads);
+    this.refusalMode = Boolean(data?.refusalMode || this.securityMode.refusalMode);
     this.titleSource = data?.titleSource ?? (data?.title && data.title !== PLACEHOLDER_TITLE ? "generated" : "placeholder");
   }
 
@@ -157,6 +159,7 @@ export class SessionHost {
   restoreSecurityMode(): void {
     deactivateSecuritySession();
     if (this.securityMode.active) setSecuritySession(this.securityMode);
+    if (this.refusalMode) setSecuritySession({ refusalMode: true });
   }
 
   snapshot(): SessionSnapshot {
@@ -313,6 +316,11 @@ export class SessionHost {
       },
       setThreads: (action) => target.writeThreads(action),
       setPromptHistory: () => {},
+      setHistory: (action) => {
+        const next = typeof action === "function" ? action(target.history) : action;
+        target.history = next;
+        void target.persist();
+      },
       cwd: this.taskState.workspace ?? this.state.cwd,
       threadsCount: this.state.threads.length,
       sessionId: this.id,
@@ -337,6 +345,16 @@ export class SessionHost {
       clearQueue: () => target.clearQueue(),
       isAgentRunning: this.running,
       steer: (instruction: string) => target.steer(instruction),
+      refusalMode: target.refusalMode,
+      setRefusalMode: (enabled) => {
+        target.refusalMode = enabled;
+        setSecuritySession({ refusalMode: enabled });
+        target.securityMode = { ...getSecuritySession(), refusalMode: enabled };
+        void target.persist();
+      },
+      startTurn: (prompt) => {
+        target.startTurn(prompt);
+      },
       autopilot: {
         enabled: Boolean(this.state.autopilot),
         closedLidReady: Boolean(this.state.closedLidReady),
@@ -434,6 +452,7 @@ export class SessionHost {
         historyCheckpoint: this.historyCheckpoint,
         requestHistoryFallback: this.requestHistoryFallback,
         securityMode: this.securityMode,
+        refusalMode: this.refusalMode,
         findings: s.findings,
         fileEdits: s.fileEdits,
         tokenUsage: s.usage,
@@ -547,6 +566,7 @@ export class SessionHost {
         sessionId: this.state.id,
         findings: this.state.findings,
         security: securityActive ? { engagement: securityScope } : undefined,
+        refusalMode: this.refusalMode || getSecuritySession().refusalMode,
         getSteeringMessages: () => this.steeringQueue.splice(0, this.steeringQueue.length),
         onAskQuestions: (questions, signal) => new Promise((resolve, reject) => {
           if (signal?.aborted || this.disposed) { reject(new Error("question flow cancelled")); return; }

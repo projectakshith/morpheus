@@ -218,6 +218,9 @@ export interface AgentOptions {
   /** Full access bypasses all action approval prompts. */
   permissionMode?: PermissionMode;
   security?: { engagement: Engagement | null };
+  /** When enabled, prepends refusal nullification master system prompt. */
+  refusalMode?: boolean;
+  refusalPrompt?: string;
   /** Steering inbox: fetches mid-run instructions from operator between step boundaries. */
   getSteeringMessages?: () => string[];
   onSteeringApplied?: (note: string) => void;

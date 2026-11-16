@@ -35,6 +35,9 @@ export interface CommandContext {
   clearQueue?: () => void;
   isAgentRunning?: boolean;
   steer?: (instruction: string) => boolean;
+  refusalMode?: boolean;
+  setRefusalMode?: (enabled: boolean) => void;
+  startTurn?: (prompt: string) => void;
   autopilot?: {
     enabled: boolean;
     closedLidReady: boolean;

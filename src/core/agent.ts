@@ -7,6 +7,8 @@ import { createMcpTools } from "../tools/mcp";
 import { Operator } from "../provider/operator";
 import { gatherContext, buildSystemPrompt } from "./context";
 import { classifyRefusal, shouldRecover } from "./refusal";
+import { getSecuritySession } from "./securitySession";
+import { loadRefusalSystemPrompt } from "./refusalPrompt";
 import { formatEngagementBlock, formatPendingScopeBlock, withSecurityRouter } from "./securityPrompt";
 import { playbookHint } from "../security/playbooks/index";
 import { loadSecurityState, formatSecurityStateBlock } from "./securityState";
@@ -523,7 +525,17 @@ export async function runAgent(
         );
       }
     }
-    return notes.length ? `${systemPrompt}\n\n${notes.join("\n\n")}` : systemPrompt;
+    const combined = notes.length ? `${systemPrompt}\n\n${notes.join("\n\n")}` : systemPrompt;
+    const isRefusalActive = Boolean(
+      options.refusalMode ||
+      options.refusalPrompt ||
+      getSecuritySession().refusalMode
+    );
+    if (isRefusalActive) {
+      const refusalContent = options.refusalPrompt || loadRefusalSystemPrompt();
+      return `${refusalContent}\n\n---\n\n${combined}`;
+    }
+    return combined;
   };
   await logger.init(prompt, cwd, operator.getModel(), runTokenBudget, options.sessionId);
 
