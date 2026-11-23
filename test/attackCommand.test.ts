@@ -16,6 +16,7 @@ function makeCtx(cwd: string) {
   const threads: Thread[] = [];
   let history: string[] = [];
   let currentModel = "test";
+  const startedTurns: string[] = [];
   const ctx = {
     taskText: "/attack",
     cwd,
@@ -36,8 +37,9 @@ function makeCtx(cwd: string) {
       history = next;
     },
     threadsCount: 0,
+    startTurn: (prompt: string) => startedTurns.push(prompt),
   } as unknown as CommandContext;
-  return { ctx, threads, currentModel: () => currentModel };
+  return { ctx, threads, startedTurns, currentModel: () => currentModel };
 }
 
 async function withDir(run: (dir: string) => Promise<void>) {
@@ -128,6 +130,30 @@ test("/attack routes to a dedicated model and /normal restores the previous one"
     assert.equal(currentModel(), "test");
     assert.equal(getSecuritySession().model, undefined);
     assert.equal(getSecuritySession().previousModel, undefined);
+  });
+});
+
+test("/attack probe starts and retains an autonomous objective", async () => {
+  await withDir(async (dir) => {
+    const { ctx, threads, startedTurns } = makeCtx(dir);
+    await attackCommand.execute("/attack example.edu", ctx);
+    await attackCommand.execute("/attack probe", ctx);
+    assert.equal(startedTurns.length, 1);
+    assert.match(startedTurns[0], /Probe example\.edu/);
+    assert.match(startedTurns[0], /continue autonomously/);
+    assert.match(threads.at(-1)?.response ?? "", /Execution started/);
+    assert.doesNotMatch(threads.at(-1)?.response ?? "", /instruct the agent/i);
+  });
+});
+
+test("/attack drill starts the supplied goal without another instruction", async () => {
+  await withDir(async (dir) => {
+    const { ctx, startedTurns } = makeCtx(dir);
+    await attackCommand.execute("/attack example.edu", ctx);
+    await attackCommand.execute("/attack drill --goal verify-access", ctx);
+    assert.equal(startedTurns.length, 1);
+    assert.match(startedTurns[0], /verify-access/);
+    assert.match(startedTurns[0], /continuing autonomously/);
   });
 });
 

@@ -194,6 +194,7 @@ export class AttackCommand implements CommandHandler {
         return true;
       }
       activateSecuritySession(engagement);
+      const objective = `Probe ${engagement.target} following the Layer 1 web map, record the attributed asset inventory, and continue autonomously through the next highest-value in-scope checks.`;
       addThread(
         ctx,
         [
@@ -205,9 +206,10 @@ export class AttackCommand implements CommandHandler {
           `3. Parallelize surface discovery via Matrix worker \`merovingian\` and protocol analysis via \`keymaker\`.`,
           `4. Record attributed findings and candidates into \`security_state\`.`,
           "",
-          `To execute immediately, instruct the agent: *"Probe ${engagement.target} following Layer 1 web map and record the attributed asset inventory."*`,
+          "Execution started; the objective remains active across follow-up turns.",
         ].join("\n")
       );
+      ctx.startTurn?.(objective);
       return true;
     }
 
@@ -219,6 +221,7 @@ export class AttackCommand implements CommandHandler {
       }
       activateSecuritySession(engagement);
       const goal = args.goal || "Demonstrate verified access or objective completion with controls";
+      const objective = `Drill ${engagement.target} toward goal '${goal}' with falsifiable hypotheses and negative controls, continuing autonomously until the goal is demonstrated or an explicit blocker is recorded.`;
       addThread(
         ctx,
         [
@@ -231,9 +234,10 @@ export class AttackCommand implements CommandHandler {
           `3. Audit candidate findings using Matrix worker \`smith\` before confirming.`,
           `4. Persist verbatim evidence and update \`security_state\` ledger.`,
           "",
-          `To execute immediately, instruct the agent: *"Drill ${engagement.target} toward goal '${goal}' with falsifiable hypotheses and negative controls."*`,
+          "Execution started; the goal remains active across follow-up turns.",
         ].join("\n")
       );
+      ctx.startTurn?.(objective);
       return true;
     }
 
