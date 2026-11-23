@@ -209,6 +209,10 @@ export class AttackCommand implements CommandHandler {
           "Execution started; the objective remains active across follow-up turns.",
         ].join("\n")
       );
+      ctx.setTaskObjective?.(objective, [
+        "Execute Layer 1 reconnaissance mapping",
+        "Continue with the next highest-value in-scope check",
+      ]);
       ctx.startTurn?.(objective);
       return true;
     }
@@ -237,6 +241,10 @@ export class AttackCommand implements CommandHandler {
           "Execution started; the goal remains active across follow-up turns.",
         ].join("\n")
       );
+      ctx.setTaskObjective?.(objective, [
+        "Formulate a falsifiable attack hypothesis",
+        "Run the primary probe with a negative control",
+      ]);
       ctx.startTurn?.(objective);
       return true;
     }

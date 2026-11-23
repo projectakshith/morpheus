@@ -38,6 +38,7 @@ export interface CommandContext {
   refusalMode?: boolean;
   setRefusalMode?: (enabled: boolean) => void;
   startTurn?: (prompt: string) => void;
+  setTaskObjective?: (objective: string, nextSteps?: string[]) => void;
   autopilot?: {
     enabled: boolean;
     closedLidReady: boolean;

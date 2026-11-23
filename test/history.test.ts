@@ -129,6 +129,41 @@ test("real agent switches workspace for subsequent shell calls and preserves it 
   assert.match(JSON.stringify(requests.at(-1)!.messages), /66 files changed/);
 });
 
+test("attack commands persist their objective before starting and restore it on session resume", async () => {
+  const { SessionHost } = await import("../src/server/sessionHost");
+  type SessionData = import("../src/core/session").SessionData;
+  let saved: SessionData | undefined;
+  const deps: import("../src/server/sessionHost").SessionHostDeps = {
+    isLocal: true,
+    baseURL: "http://127.0.0.1:8787/v1",
+    persist: async data => { saved = structuredClone(data); },
+    runAgent: async (prompt, messages, options) => {
+      assert.equal(options.taskState?.objective, prompt);
+      return {
+        text: "Started.",
+        messages: identifyMessages([...messages, { role: "user", content: prompt }, { role: "assistant", content: "Started." }]),
+        steps: 1,
+        usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+      };
+    },
+  };
+  const host = new SessionHost(deps, { cwd: temporary, model: "local/first" });
+  assert.equal(await host.runCommand("/attack example.edu"), true);
+  assert.equal(await host.runCommand("/attack drill --goal verify-access"), true);
+  for (let i = 0; host.isRunning && i < 100; i++) await new Promise(resolve => setTimeout(resolve, 2));
+  await host.shutdown();
+  assert.match(saved?.taskState?.objective ?? "", /verify-access/);
+  assert.deepEqual(saved?.taskState?.nextSteps, ["Formulate a falsifiable attack hypothesis", "Run the primary probe with a negative control"]);
+
+  const reopened = new SessionHost(deps, { cwd: temporary, model: "local/second", data: saved });
+  reopened.startTurn("continue");
+  for (let i = 0; reopened.isRunning && i < 100; i++) await new Promise(resolve => setTimeout(resolve, 2));
+  await reopened.shutdown();
+  assert.match(saved?.taskState?.objective ?? "", /verify-access/);
+  host.dispose();
+  reopened.dispose();
+});
+
 test("session persistence and model switching retain task state and original evidence", async () => {
   const { SessionHost } = await import("../src/server/sessionHost");
   type SessionData = import("../src/core/session").SessionData;

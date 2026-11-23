@@ -355,6 +355,15 @@ export class SessionHost {
       startTurn: (prompt) => {
         target.startTurn(prompt);
       },
+      setTaskObjective: (objective, nextSteps = []) => {
+        target.taskState = {
+          ...target.taskState,
+          objective,
+          nextSteps,
+          updatedAt: Date.now(),
+        };
+        void target.persist();
+      },
       autopilot: {
         enabled: Boolean(this.state.autopilot),
         closedLidReady: Boolean(this.state.closedLidReady),
