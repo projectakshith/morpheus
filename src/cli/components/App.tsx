@@ -22,8 +22,7 @@ import { DiagramModal } from "./DiagramModal";
 import { DiffModal } from "./DiffModal";
 import { ToolOutputModal } from "./ToolOutputModal";
 import { ProgramsModal } from "./ProgramsModal";
-import { QuestionFlow, type Question } from "./questions/QuestionFlow";
-import { attackQuestions, attackCommandFromAnswers } from "./questions/attackQuestions";
+import { QuestionFlow } from "./questions/QuestionFlow";
 import { gatherContext } from "../../core/context";
 import { MORPHEUS_VERSION } from "../../index";
 import { cancelThemeTransition, getActiveThemeName, theme, transitionTheme } from "../theme";
@@ -63,7 +62,6 @@ export function App({
   const [workerModelRole, setWorkerModelRole] = useState<SubagentRole | null>(null);
   const [activeModal, setActiveModal] = useState<"none" | "model" | "session" | "settings" | "diff" | "neo" | "usage" | "programs" | "diagram" | "tool-output" | "questions">("none");
   const [selectedToolOutputId, setSelectedToolOutputId] = useState<string | null>(null);
-  const [questions, setQuestions] = useState<Question[]>(attackQuestions);
   const [selectedDiffFile, setSelectedDiffFile] = useState<string | null>(null);
   const [scrollOffset, setScrollOffset] = useState(0);
   const [promptHistory, setPromptHistory] = useState<string[]>([]);
@@ -229,7 +227,7 @@ export function App({
     maxLineWidth,
   } = useTerminalLayout();
 
-  const visibleQuestions = pendingQuestion?.questions ?? (activeModal === "questions" ? questions : null);
+  const visibleQuestions = pendingQuestion?.questions ?? null;
   // The question card lives above the composer, not in place of the conversation.
   // Keep the card bounded so the activity feed remains visible on short terminals.
   const questionHeight = visibleQuestions
@@ -690,25 +688,17 @@ export function App({
 
       {visibleQuestions ? (
         <QuestionFlow
-          key={pendingQuestion?.requestId ?? "attack-setup"}
+          key={pendingQuestion?.requestId}
           questions={visibleQuestions}
           width={terminalWidth}
           height={questionHeight}
-          onCancel={pendingQuestion ? () => resolveQuestions(null) : closeModal}
-          onComplete={pendingQuestion ? resolveQuestions : (answers) => {
-            closeModal();
-            void executeTask(attackCommandFromAnswers(answers));
-          }}
+          onCancel={() => resolveQuestions(null)}
+          onComplete={resolveQuestions}
         />
       ) : null}
       <InputBox
         onSubmit={(value, images) => {
-          if (/^\/(?:attack|engage)(?:\s*)$/i.test(value.trim())) {
-            setQuestions(attackQuestions);
-            setActiveModal("questions");
-          } else {
-            void executeTask(value, images);
-          }
+          void executeTask(value, images);
         }}
         isDisabled={activeModal !== "none" || Boolean(pendingQuestion)}
         disabledMessage={
