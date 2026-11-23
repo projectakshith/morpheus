@@ -80,13 +80,18 @@ test("bare /attack does not resume a prior workspace engagement", async () => {
   });
 });
 
-test("/attack with a target records the operator's declaration without a ticket", async () => {
+test("/attack with a target records scope and starts a default assessment without repetition", async () => {
   await withDir(async (dir) => {
-    const { ctx, threads } = makeCtx(dir);
+    const { ctx, threads, startedTurns, taskObjectives } = makeCtx(dir);
     await attackCommand.execute("/attack example.edu", ctx);
     assert.equal(getSecuritySession().active, true);
     assert.equal(getSecuritySession().target, "example.edu");
     assert.match(threads[0].response, /attack mode armed/);
+    assert.match(threads[0].response, /Assessment started/);
+    assert.doesNotMatch(threads[0].response, /Next: describe the target/);
+    assert.equal(startedTurns.length, 1);
+    assert.match(startedTurns[0], /Assess example\.edu/);
+    assert.equal(taskObjectives[0].objective, startedTurns[0]);
     assert.equal((await loadEngagement(dir))?.authorizedBy, "operator-declared via /attack");
   });
 });
@@ -140,12 +145,12 @@ test("/attack probe starts and retains an autonomous objective", async () => {
     const { ctx, threads, startedTurns, taskObjectives } = makeCtx(dir);
     await attackCommand.execute("/attack example.edu", ctx);
     await attackCommand.execute("/attack probe", ctx);
-    assert.equal(taskObjectives.length, 1);
-    assert.equal(taskObjectives[0].objective, startedTurns[0]);
-    assert.deepEqual(taskObjectives[0].nextSteps, ["Execute Layer 1 reconnaissance mapping", "Continue with the next highest-value in-scope check"]);
-    assert.equal(startedTurns.length, 1);
-    assert.match(startedTurns[0], /Probe example\.edu/);
-    assert.match(startedTurns[0], /continue autonomously/);
+    assert.equal(taskObjectives.length, 2);
+    assert.equal(taskObjectives[1].objective, startedTurns[1]);
+    assert.deepEqual(taskObjectives[1].nextSteps, ["Execute Layer 1 reconnaissance mapping", "Continue with the next highest-value in-scope check"]);
+    assert.equal(startedTurns.length, 2);
+    assert.match(startedTurns[1], /Probe example\.edu/);
+    assert.match(startedTurns[1], /continue autonomously/);
     assert.match(threads.at(-1)?.response ?? "", /Execution started/);
     assert.doesNotMatch(threads.at(-1)?.response ?? "", /instruct the agent/i);
   });
@@ -156,12 +161,12 @@ test("/attack drill starts the supplied goal without another instruction", async
     const { ctx, startedTurns, taskObjectives } = makeCtx(dir);
     await attackCommand.execute("/attack example.edu", ctx);
     await attackCommand.execute("/attack drill --goal verify-access", ctx);
-    assert.equal(taskObjectives.length, 1);
-    assert.equal(taskObjectives[0].objective, startedTurns[0]);
-    assert.deepEqual(taskObjectives[0].nextSteps, ["Formulate a falsifiable attack hypothesis", "Run the primary probe with a negative control"]);
-    assert.equal(startedTurns.length, 1);
-    assert.match(startedTurns[0], /verify-access/);
-    assert.match(startedTurns[0], /continuing autonomously/);
+    assert.equal(taskObjectives.length, 2);
+    assert.equal(taskObjectives[1].objective, startedTurns[1]);
+    assert.deepEqual(taskObjectives[1].nextSteps, ["Formulate a falsifiable attack hypothesis", "Run the primary probe with a negative control"]);
+    assert.equal(startedTurns.length, 2);
+    assert.match(startedTurns[1], /verify-access/);
+    assert.match(startedTurns[1], /continuing autonomously/);
   });
 });
 

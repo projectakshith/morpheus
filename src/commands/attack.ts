@@ -377,6 +377,7 @@ export class AttackCommand implements CommandHandler {
       });
       await saveEngagement(engagement, cwd);
       activateSecuritySession(engagement);
+      const objective = `Assess ${engagement.target}, map the in-scope attack surface, record evidence-backed candidates and negative results, and continue autonomously through the next highest-value read-only checks until the objective is demonstrated or an explicit blocker is recorded.`;
       addThread(
         ctx,
         [
@@ -389,9 +390,14 @@ export class AttackCommand implements CommandHandler {
           `scope file: ${path.relative(cwd, engagementPath(cwd))}`,
           "",
           "The coordinator loads `security-engagement`. Recon runs through `security_recon`; raw responses stay in the evidence folder.",
-          `Next: describe the target, for example \"map ${engagement.target} and report access-control gaps\".`,
+          "Assessment started; the objective remains active across follow-up turns.",
         ].join("\n")
       );
+      ctx.setTaskObjective?.(objective, [
+        "Map the in-scope attack surface",
+        "Continue with the next highest-value read-only check",
+      ]);
+      ctx.startTurn?.(objective);
     } catch (error) {
       addThread(ctx, `Could not arm the engagement: ${formatError(error)}\n\n${USAGE}`);
     }
