@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { ChatMessage, ToolDefinition } from "./types";
-import { historyText, type TaskState } from "./history";
+import { canonicalizeTaskState, historyText, type TaskState } from "./history";
 
 interface HistoryAccess {
   history(): ChatMessage[];
@@ -105,8 +105,9 @@ export function createHistoryTools(access: HistoryAccess): Record<string, ToolDe
         }
       } else throw new Error("Unknown task_state action");
       next.updatedAt = Date.now();
-      access.update(next);
-      return JSON.stringify(next);
+      const canonical = canonicalizeTaskState(next);
+      access.update(canonical);
+      return JSON.stringify(canonical);
     },
   };
   return { history_search: historySearch, history_read: historyRead, task_state: taskState };

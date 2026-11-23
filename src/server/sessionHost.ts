@@ -2,7 +2,7 @@ import type { runAgent as RunAgent } from "../core/agent";
 import type { AgentOptions, AgentRunResult, ChatMessage, PermissionMode, SubagentRole, ToolResult } from "../core/types";
 import type { Thread } from "../core/thread";
 import type { SessionData } from "../core/session";
-import { restoreSessionHistory, identifyMessages, type TaskState, type HistoryCheckpoint } from "../core/history";
+import { canonicalizeTaskState, restoreSessionHistory, identifyMessages, type TaskState, type HistoryCheckpoint } from "../core/history";
 import { generateSessionId } from "../core/session";
 import { randomUUID } from "node:crypto";
 import { PLACEHOLDER_TITLE, isTrivialPrompt, promptTitle, type TitleSource } from "../core/sessionTitle";
@@ -136,7 +136,7 @@ export class SessionHost {
       seq: data?.eventSeq ?? 0,
     };
     this.history = restoreSessionHistory(data?.history ?? [], data?.threads ?? []);
-    this.taskState = data?.taskState ?? { constraints: [], nextSteps: [], evidenceIds: [], updatedAt: now };
+    this.taskState = canonicalizeTaskState(data?.taskState ?? { constraints: [], nextSteps: [], evidenceIds: [], updatedAt: now });
     this.historyCheckpoint = data?.historyCheckpoint;
     this.requestHistoryFallback = data?.requestHistoryFallback;
     this.securityMode = data?.securityMode ?? inferLegacySecurityMode(data?.threads);
@@ -356,12 +356,12 @@ export class SessionHost {
         target.startTurn(prompt);
       },
       setTaskObjective: (objective, nextSteps = []) => {
-        target.taskState = {
+        target.taskState = canonicalizeTaskState({
           ...target.taskState,
           objective,
           nextSteps,
           updatedAt: Date.now(),
-        };
+        });
         void target.persist();
       },
       autopilot: {

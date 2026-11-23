@@ -1,15 +1,32 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { ChatMessage } from "./types";
 import type { Thread } from "./thread";
 import { dropOldToolVisuals, isToolVisualMessage } from "./compaction";
 
 export interface TaskState {
   objective?: string;
+  taskId?: string;
+  canonicalTaskDigest?: string;
   constraints: Array<{ text: string; sourceId: string }>;
   nextSteps: string[];
   evidenceIds: string[];
   workspace?: string;
   updatedAt: number;
+}
+
+function taskSemantics(state: TaskState): string {
+  return JSON.stringify({
+    schemaVersion: 1,
+    objective: state.objective?.trim() ?? "",
+    constraints: state.constraints.map(({ text }) => text),
+    workspace: state.workspace ?? null,
+  });
+}
+
+export function canonicalizeTaskState(state: TaskState): TaskState {
+  const digest = createHash("sha256").update(taskSemantics(state)).digest("hex");
+  if (state.canonicalTaskDigest === digest && state.taskId) return state;
+  return { ...state, taskId: randomUUID(), canonicalTaskDigest: digest };
 }
 
 export interface HistoryCheckpoint {

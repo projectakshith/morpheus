@@ -4,7 +4,7 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { identifyMessages, prepareHistoryContext, restoreSessionHistory, type TaskState } from "../src/core/history";
+import { canonicalizeTaskState, identifyMessages, prepareHistoryContext, restoreSessionHistory, type TaskState } from "../src/core/history";
 import { createHistoryTools } from "../src/core/historyTools";
 import type { ChatMessage } from "../src/core/types";
 
@@ -69,12 +69,28 @@ test("context follows the selected model size and fails explicitly when schemas 
   assert.equal(prepareHistoryContext(archive, { contextLimit: 16000, overheadTokens: 20000 }).fits, false);
 });
 
+test("canonical task identity changes only when task semantics change", () => {
+  const initial = canonicalizeTaskState({ objective: "Assess example.edu", constraints: [], nextSteps: ["Map routes"], evidenceIds: [], updatedAt: 1 });
+  assert.match(initial.taskId ?? "", /^[0-9a-f-]{36}$/);
+  assert.match(initial.canonicalTaskDigest ?? "", /^[0-9a-f]{64}$/);
+
+  const progressOnly = canonicalizeTaskState({ ...initial, nextSteps: ["Test auth"], evidenceIds: ["evidence-1"], updatedAt: 2 });
+  assert.equal(progressOnly.taskId, initial.taskId);
+  assert.equal(progressOnly.canonicalTaskDigest, initial.canonicalTaskDigest);
+
+  const changed = canonicalizeTaskState({ ...progressOnly, objective: "Verify access controls" });
+  assert.notEqual(changed.taskId, initial.taskId);
+  assert.notEqual(changed.canonicalTaskDigest, initial.canonicalTaskDigest);
+});
+
 test("task state requires original user constraints and successful result references", async () => {
   const archive = fixture();
   const { tools, state } = memory(archive);
   await tools.task_state.execute({ action: "update", objective: "Commit Morpheus work", sourceId: archive[0].id,
     constraints: [{ text: "Exclude docs.", sourceId: archive[0].id }], evidenceIds: [archive[2].id], nextSteps: ["Inspect diffs"] });
   assert.equal(state().constraints[0].text, "Exclude docs.");
+  assert.match(state().taskId ?? "", /^[0-9a-f-]{36}$/);
+  assert.match(state().canonicalTaskDigest ?? "", /^[0-9a-f]{64}$/);
   await assert.rejects(() => tools.task_state.execute({ action: "update", constraints: [{ text: "Invented instruction", sourceId: archive[0].id }] }), /quote/);
   await assert.rejects(() => tools.task_state.execute({ action: "update", evidenceIds: [archive[0].id] }), /successful/);
   archive[2].isError = true;
