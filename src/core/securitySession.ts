@@ -49,7 +49,6 @@ export function deactivateSecuritySession(): void {
     target: undefined,
     engagementId: undefined,
     activeSpec: undefined,
-    refusalMode: undefined,
   };
   for (const listener of listeners) listener();
 }
