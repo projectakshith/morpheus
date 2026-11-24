@@ -3,6 +3,7 @@ import type { ToolRequirement } from "./toolRegistry.js";
 import { RECON_DRIVERS, RECON_TOOL_REQUIREMENTS } from "./reconDrivers.js";
 import { ANDROID_DRIVERS, ANDROID_TOOL_REQUIREMENTS } from "./androidDrivers.js";
 import { SOURCE_DRIVERS, SOURCE_TOOL_REQUIREMENTS } from "./sourceDrivers.js";
+import { SUPPLYCHAIN_DRIVERS, SUPPLYCHAIN_TOOL_REQUIREMENTS } from "./supplyChainDrivers.js";
 
 /**
  * The single place a capability resolves to a driver and a tool requirement.
@@ -16,7 +17,7 @@ export interface RegisteredDriver {
   driver: ProviderDriver;
   requirement: ToolRequirement;
   /** Provider family, used only for reporting and diagnostics. */
-  family: "recon" | "android" | "source" | "other";
+  family: "recon" | "android" | "source" | "supplychain" | "other";
 }
 
 const POSITIVE_KINDS: Readonly<Record<string, readonly string[]>> = {
@@ -53,6 +54,11 @@ const registry: RegisteredDriver[] = [
     driver,
     requirement: SOURCE_TOOL_REQUIREMENTS[driver.id] ?? synthesizeRequirement(driver),
     family: "source" as const,
+  })),
+  ...SUPPLYCHAIN_DRIVERS.map(driver => ({
+    driver,
+    requirement: SUPPLYCHAIN_TOOL_REQUIREMENTS[driver.id] ?? synthesizeRequirement(driver),
+    family: "supplychain" as const,
   })),
 ];
 
