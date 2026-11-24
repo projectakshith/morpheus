@@ -20,6 +20,7 @@ test("recon catalog exposes operation capabilities instead of scanner names", ()
   assert.equal(catalog.select({ capability: "http.probe", requiredFeatures: ["jsonl", "tls"] }).provider.id, "httpx");
   assert.equal(catalog.select({ capability: "web.crawl", requiredFeatures: ["javascript"] }).provider.id, "katana");
   assert.equal(catalog.select({ capability: "network.ports" }).provider.id, "naabu");
+  assert.equal(catalog.select({ capability: "network.services", requiredFeatures: ["service-detection"] }).provider.id, "nmap");
   assert.equal(catalog.select({ capability: "web.content-discovery" }).provider.id, "ffuf");
   assert.equal(catalog.select({ capability: "vulnerabilities.scan", requiredFeatures: ["templates"] }).provider.id, "nuclei");
   assert.equal(catalog.select({ capability: "internet.assets" }).provider.id, "uncover");
