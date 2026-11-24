@@ -25,6 +25,8 @@ export interface ProviderInvocation {
   notes: string[];
   /** Directory the provider writes derived output into, when it is not stdout. */
   outputDirectory?: string;
+  /** True when the provider produces output on disk rather than on stdout. */
+  writesFiles?: boolean;
 }
 
 export interface ProviderParseResult {
@@ -61,7 +63,11 @@ export interface ProviderDriver {
   /** True when the operator supplies a local package instead of a network target. */
   localArtifact?: boolean;
   build(args: Record<string, unknown>, context: DriverBuildContext): ProviderInvocation;
-  parse(stdout: string, context?: ParseContext): ProviderParseResult;
+  /**
+   * Normalises provider output. May be async: a provider that writes a tree to
+   * disk instead of stdout (jadx, apktool) needs to read its own output.
+   */
+  parse(stdout: string, context?: ParseContext): ProviderParseResult | Promise<ProviderParseResult>;
   /** Maximum provider work units a single invocation may consume. */
   requestCeiling(args: Record<string, unknown>): number;
 }

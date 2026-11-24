@@ -1,12 +1,13 @@
 import path from "node:path";
 import { existsSync } from "node:fs";
+import fsp from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { checkTarget, loadEngagement, type Engagement } from "../../core/engagement";
 import { assertPublicResolution } from "../../core/network";
 import { validateSchemaArguments, type ToolArgumentDiagnostic } from "../../core/toolArguments";
 import { BudgetLedger, type RuntimeBudget } from "./budgetLedger";
 import { runBoundedProcess, type BoundedProcessResult } from "./processRunner";
-import type { NormalizedObservation, ProviderDriver } from "../providers/types";
+import type { NormalizedObservation, ProviderDriver, ProviderParseResult } from "../providers/types";
 import { positiveKindsFor, resolveDriver } from "../providers/registry";
 import {
   checkToolVersion,
@@ -431,6 +432,27 @@ export async function executeReconCapability(
   }
 
   const artifactDirectory = path.join(deps.evidenceRoot ?? DEFAULT_ARTIFACT_ROOT(), request.invocationId);
+  // Providers that emit a tree (jadx, apktool) write here. It lives beside the
+  // captured stdout/stderr so one invocation owns exactly one directory.
+  const outputDirectory = path.join(artifactDirectory, "derived");
+  await fsp.mkdir(outputDirectory, { recursive: true, mode: 0o700 });
+  // Re-run build now that the output directory exists, so a driver that embeds
+  // its destination in argv targets the real path.
+  if (invocation.writesFiles) {
+    try {
+      invocation = driver.build(request.arguments, {
+        workspaceRoot: cwd,
+        wordlistRoot: deps.wordlistRoot ?? defaultWordlistRoot(),
+        outputRoot: outputDirectory,
+      });
+    } catch (error) {
+      return blocked(request.invocationId, driver.capability, driver.id, [{
+        code: "SEMANTIC_ERROR",
+        message: error instanceof Error ? error.message : String(error),
+        correction: "Correct the argument values and retry once.",
+      }]);
+    }
+  }
   const run = deps.runProcess ?? runBoundedProcess;
   const started = Date.now();
   let processResult: BoundedProcessResult | null = null;
@@ -473,7 +495,59 @@ export async function executeReconCapability(
     }
   }
 
-  const parsed = stdoutText ? driver.parse(stdoutText) : { observations: [], malformed: 0, notes: [] };
+  let parsed: ProviderParseResult;
+  try {
+    parsed = await driver.parse(stdoutText, {
+      outputDirectory,
+      artifactPath: scopedTargets[0],
+      readFile: async (absolutePath: string, maxBytes: number) => {
+        const resolvedPath = path.resolve(absolutePath);
+        const relative = path.relative(outputDirectory, resolvedPath);
+        // A driver may only read inside the directory this invocation owns.
+        if (relative.startsWith("..") || path.isAbsolute(relative)) return null;
+        try {
+          const handle = await fsp.open(resolvedPath, "r");
+          try {
+            const buffer = Buffer.alloc(maxBytes);
+            const { bytesRead } = await handle.read(buffer, 0, maxBytes, 0);
+            return buffer.subarray(0, bytesRead).toString("utf8");
+          } finally {
+            await handle.close();
+          }
+        } catch {
+          return null;
+        }
+      },
+      listFiles: async (absoluteDirectory: string) => {
+        const resolvedDir = path.resolve(absoluteDirectory);
+        const relative = path.relative(outputDirectory, resolvedDir);
+        if (relative.startsWith("..") || path.isAbsolute(relative)) return [];
+        const out: string[] = [];
+        const walk = async (dir: string, prefix: string) => {
+          let entries;
+          try {
+            entries = await fsp.readdir(dir, { withFileTypes: true });
+          } catch {
+            return;
+          }
+          for (const entry of entries) {
+            const childRelative = prefix ? `${prefix}/${entry.name}` : entry.name;
+            if (entry.isDirectory()) await walk(path.join(dir, entry.name), childRelative);
+            else if (entry.isFile()) out.push(childRelative);
+          }
+        };
+        await walk(resolvedDir, "");
+        return out.sort();
+      },
+    });
+  } catch (error) {
+    parsed = {
+      observations: [],
+      malformed: 1,
+      notes: [`parser failed: ${error instanceof Error ? error.message : String(error)}`],
+    };
+    failure ??= { code: "PARSER_FAILURE", message: error instanceof Error ? error.message : String(error) };
+  }
   for (const target of scopedTargets) coverage.attempted.push(target);
 
   if (localArtifact) {
