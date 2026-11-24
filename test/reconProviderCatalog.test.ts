@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { RECON_PROVIDER_PROBES, createReconProviderCatalog } from "../src/security/reconProviders";
 
-const EXPECTED = ["dnsx", "ffuf", "httpx", "katana", "naabu", "nuclei", "subfinder", "uncover"];
+const EXPECTED = ["dnsx", "ffuf", "httpx", "katana", "naabu", "nmap", "nuclei", "subfinder", "uncover"];
 
 test("recon provider inventory covers the core discovery lifecycle", () => {
   assert.deepEqual(RECON_PROVIDER_PROBES.map(item => item.providerId).sort(), EXPECTED);
