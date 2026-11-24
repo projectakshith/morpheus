@@ -59,9 +59,37 @@ async function harness(options: {
   const ledger = options.ledger ?? new BudgetLedger({ requests: 5000, durationMs: 86_400_000, dataBytes: 1_073_741_824, concurrency: 10, targets: 1000 });
   const deps: ReconExecutionDeps = {
     loadEngagement: async () => engagement,
-    discover: async probes => Object.fromEntries(probes.map(probe => [probe.providerId, options.ready === false
-      ? { state: "unavailable" as const, reason: options.reason ?? "executable missing" }
-      : { state: "validated" as const, version: "1.2.3" }])),
+    resolveProviderTool: (requirement) => (options.ready === false
+      ? {
+          tool: requirement.tool,
+          executablePath: null,
+          executable: requirement.executables[0],
+          env: {},
+          missingEnv: [],
+          source: "not-found" as const,
+          notes: [options.reason ?? "executable missing"],
+        }
+      : {
+          tool: requirement.tool,
+          executablePath: `/usr/local/bin/${requirement.executables[0]}`,
+          executable: requirement.executables[0],
+          env: {},
+          missingEnv: [],
+          source: "path" as const,
+          notes: [],
+        }),
+    verifyProviderTool: async (_resolved, requirement) => (options.ready === false
+      ? { state: "unavailable", reason: options.reason ?? `not installed: ${requirement.executables[0]}` }
+      : { state: "validated", version: "1.2.3" }),
+    planProviderInstall: (requirement) => ({
+      tool: requirement.tool,
+      packageManager: "brew" as const,
+      argv: ["brew", "install", requirement.tool],
+      description: `Install ${requirement.tool}.`,
+      estimatedBytes: null,
+      requiresElevation: false,
+      verify: { executable: requirement.executables[0], versionArgs: [...requirement.versionArgs] },
+    }),
     runProcess: options.run ?? (async () => processResult({
       stdout: artifactFor(stdoutPath, stdoutText),
       stderr: artifactFor(stderrPath, stderrText),
@@ -121,7 +149,14 @@ test("unavailable providers block with an actionable prerequisite", async () => 
   }, deps);
   assert.equal(result.status, "blocked");
   assert.equal(result.diagnostics[0].code, "PROVIDER_UNAVAILABLE");
-  assert.match(result.diagnostics[0].correction ?? "", /Install dnsx/);
+  // The bridge returns an executable install plan, not a generic hint.
+  assert.ok(result.installPlan, "an absent provider must carry an install plan");
+  assert.equal(result.installPlan!.tool, "dnsx");
+  assert.ok(
+    /install dnsx/.test(result.diagnostics[0].correction ?? ""),
+    `correction should name the install: ${result.diagnostics[0].correction}`,
+  );
+  assert.ok(result.installPlan!.verify, "the plan must describe how it will be verified");
 });
 
 test("successful dnsx execution normalizes records and commits budget", async () => {

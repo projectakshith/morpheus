@@ -5,9 +5,17 @@ import { assertPublicResolution } from "../../core/network";
 import { validateSchemaArguments, type ToolArgumentDiagnostic } from "../../core/toolArguments";
 import { BudgetLedger, type RuntimeBudget } from "./budgetLedger";
 import { runBoundedProcess, type BoundedProcessResult } from "./processRunner";
-import { driverFor, type NormalizedObservation, type ReconDriver } from "../providers/reconDrivers";
-import { createReconProviderCatalog, RECON_PROVIDER_PROBES } from "../reconProviders";
-import { discoverProviders } from "../providerDiscovery";
+import { driverFor, toolRequirementFor, type NormalizedObservation, type ReconDriver } from "../providers/reconDrivers";
+import {
+  checkToolVersion,
+  defaultWordlistRoot,
+  detectHost,
+  planInstall,
+  resolveTool,
+  type HostProfile,
+  type InstallPlan,
+  type ResolvedTool,
+} from "../providers/toolRegistry";
 import { writeEvidenceFile, defaultEvidenceRoot } from "../../tools/security";
 import type { Coverage } from "./contracts";
 
@@ -38,6 +46,10 @@ export interface ReconExecution {
   coverage: Coverage;
   artifacts: Array<{ kind: string; path: string; sha256: string; sizeBytes: number }>;
   diagnostics: ProviderDiagnostic[];
+  /** Present only when the provider binary is absent: how to obtain it here. */
+  installPlan?: InstallPlan;
+  /** Absolute binary actually executed, with the environment it required. */
+  tool?: { path: string; source: string; env: Record<string, string> };
   suggestedNextActions: SuggestedAction[];
   budget: { reserved: RuntimeBudget; actual: RuntimeBudget };
   evidencePath?: string;
@@ -47,7 +59,10 @@ export interface ReconExecution {
 
 export interface ReconExecutionDeps {
   loadEngagement?: (cwd: string) => Promise<Engagement | null>;
-  discover?: typeof discoverProviders;
+  resolveProviderTool?: (requirement: ReturnType<typeof toolRequirementFor>) => ResolvedTool;
+  verifyProviderTool?: (resolved: ResolvedTool, requirement: ReturnType<typeof toolRequirementFor>) => Promise<{ state: string; version?: string; reason?: string }>;
+  planProviderInstall?: (requirement: ReturnType<typeof toolRequirementFor>) => InstallPlan;
+  host?: HostProfile;
   runProcess?: typeof runBoundedProcess;
   resolveHost?: (host: string) => Promise<string[]>;
   evidenceRoot?: string;
@@ -58,6 +73,22 @@ export interface ReconExecutionDeps {
 }
 
 const DEFAULT_ARTIFACT_ROOT = () => path.join(defaultEvidenceRoot(), "_artifacts");
+
+/**
+ * Version-output fingerprints. A tool whose name is shared with an unrelated
+ * program (httpx is both a Python HTTP client and the ProjectDiscovery scanner)
+ * is only trusted when its own banner appears.
+ */
+const VERSION_PATTERNS: Readonly<Record<string, RegExp>> = {
+  httpx: /(?:(?:current version|projectdiscovery\.io)[^\n]*?v?(\d+\.\d+\.\d+)|v(\d+\.\d+\.\d+))/i,
+  nuclei: /(?:engine version|current version)[:\s]*v?(\d+\.\d+\.\d+)/i,
+  subfinder: /(?:current version|v)(\d+\.\d+\.\d+)/i,
+  dnsx: /(?:current version|v)(\d+\.\d+\.\d+)/i,
+  katana: /(?:current version|v)(\d+\.\d+\.\d+)/i,
+  naabu: /(?:current version|v)(\d+\.\d+\.\d+)/i,
+  ffuf: /v?(\d+\.\d+\.\d+)/i,
+  uncover: /(?:current version|v)(\d+\.\d+\.\d+)/i,
+};
 const ledgers = new Map<string, BudgetLedger>();
 
 function ledgerForEngagement(engagement: Engagement): BudgetLedger {
@@ -232,22 +263,41 @@ export async function executeReconCapability(
     return blocked(request.invocationId, driver.capability, driver.id, diagnosticFromValidation(validation));
   }
 
-  const discover = deps.discover ?? discoverProviders;
-  const readiness = await discover(RECON_PROVIDER_PROBES.filter(probe => probe.providerId === driver.id));
-  const readinessEntry = readiness[driver.id];
-  if (!readinessEntry || readinessEntry.state === "unavailable") {
-    return blocked(request.invocationId, driver.capability, driver.id, [{
-      code: "PROVIDER_UNAVAILABLE",
-      message: `${driver.displayName} is not usable: ${readinessEntry?.reason ?? "not discovered"}.`,
-      correction: `Install ${driver.executable} or select another provider for ${driver.capability}.`,
+  // Resolve the real binary for this host, then verify it is the program we
+  // think it is. A path that resolves but reports the wrong version string is a
+  // name collision, not a ready provider.
+  const requirement = toolRequirementFor(driver);
+  const resolved = (deps.resolveProviderTool ?? ((item) => resolveTool(item)))(requirement);
+  const verify = deps.verifyProviderTool
+    ?? ((item: ResolvedTool, req: ReturnType<typeof toolRequirementFor>) =>
+        checkToolVersion(item, req.versionArgs, VERSION_PATTERNS[driver.id]));
+  const readiness = await verify(resolved, requirement);
+
+  if (readiness.state !== "validated" && readiness.state !== "available") {
+    const plan = resolved.executablePath
+      ? undefined
+      : (deps.planProviderInstall ?? ((item) => planInstall(item, deps.host ?? detectHost())))(requirement);
+    const execution = blocked(request.invocationId, driver.capability, driver.id, [{
+      code: readiness.state === "wrong-binary" ? "WRONG_BINARY" : "PROVIDER_UNAVAILABLE",
+      message: `${driver.displayName} is not usable: ${readiness.reason ?? "unknown reason"}.`,
+      correction: plan?.argv
+        ? `Approve the install plan: ${plan.argv.join(" ")}`
+        : plan?.manualInstructions
+          ?? `Install ${driver.executable} or select another provider for ${driver.capability}.`,
     }]);
+    if (plan) execution.installPlan = plan;
+    return execution;
   }
-  // The catalog stays authoritative for provider quality and readiness semantics.
-  createReconProviderCatalog(readiness).select({ capability: driver.capability, requiredFeatures: [] });
+
+  // katana accepts one seed per invocation; the driver reports the effective set.
+  const toolVersion = readiness.version;
 
   let invocation;
   try {
-    invocation = driver.build(request.arguments, { wordlistRoot: deps.wordlistRoot ?? process.env.MORPHEUS_WORDLIST_DIR });
+    invocation = driver.build(request.arguments, {
+      workspaceRoot: cwd,
+      wordlistRoot: deps.wordlistRoot ?? defaultWordlistRoot(),
+    });
   } catch (error) {
     return blocked(request.invocationId, driver.capability, driver.id, [{
       code: "SEMANTIC_ERROR",
@@ -314,7 +364,8 @@ export async function executeReconCapability(
   let failure: ProviderDiagnostic | undefined;
   try {
     processResult = await run({
-      executable: driver.executable,
+      executable: resolved.executablePath ?? resolved.executable,
+      ...(Object.keys(resolved.env).length ? { env: { ...process.env, ...resolved.env } as Record<string, string> } : {}),
       argv: invocation.argv,
       artifactDirectory,
       timeoutMs: Number(request.arguments.timeoutMs ?? 300_000),
@@ -391,7 +442,7 @@ export async function executeReconCapability(
     invocationId: request.invocationId,
     status,
     capability: driver.capability,
-    provider: { id: driver.id, ...(readinessEntry.version ? { version: readinessEntry.version } : {}), parserVersion: driver.parserVersion },
+    provider: { id: driver.id, ...(toolVersion ? { version: toolVersion } : {}), parserVersion: driver.parserVersion },
     summary: summaryParts.join(" · "),
     observations: parsed.observations,
     counts: {
@@ -403,6 +454,7 @@ export async function executeReconCapability(
     coverage,
     artifacts,
     diagnostics: failure ? [failure] : [],
+    tool: { path: resolved.executablePath ?? resolved.executable, source: resolved.source, env: resolved.env },
     suggestedNextActions: suggest(driver, parsed.observations),
     budget: { reserved: amount, actual },
     startedAt: new Date(started).toISOString(),

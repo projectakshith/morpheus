@@ -1,49 +1,114 @@
 import type { ToolParameterSchema } from "../../core/types";
 import type { SecurityEffect } from "../runtime/contracts";
 import { salvageJsonLines } from "../runtime/jsonl";
+import { observation } from "./types.js";
+import type {
+  DriverBuildContext,
+  NormalizedObservation,
+  ProviderDriver,
+  ProviderInvocation,
+  ProviderParseResult,
+} from "./types.js";
+import type { ToolRequirement } from "./toolRegistry.js";
 
-export type ObservationConfidence = "OBSERVED" | "DERIVED";
+export type {
+  DriverBuildContext,
+  NormalizedObservation,
+  ProviderInvocation,
+  ProviderParseResult,
+};
 
-export interface NormalizedObservation {
-  kind: string;
-  confidence: ObservationConfidence;
-  key: string;
-  target: string;
-  attributes: Record<string, unknown>;
-  recordIndex: number;
-}
-
-export interface ProviderInvocation {
-  argv: string[];
-  stdin?: string;
-  targets: string[];
-  requests: number;
-  notes: string[];
-}
-
-export interface ProviderParseResult {
-  observations: NormalizedObservation[];
-  malformed: number;
-  notes: string[];
-}
-
-export interface ReconDriver {
-  id: string;
-  capability: string;
-  executable: string;
-  parserVersion: string;
-  effects: readonly SecurityEffect[];
-  displayName: string;
-  schema: ToolParameterSchema;
+/**
+ * A recon driver is a provider driver plus the tool requirement the bridge
+ * needs to locate, validate, and plan the installation of its binary.
+ */
+export interface ReconDriver extends Omit<ProviderDriver, "build"> {
   build(args: Record<string, unknown>, context: DriverBuildContext): ProviderInvocation;
-  parse(stdout: string): ProviderParseResult;
-  /** Maximum requests a single invocation may consume. */
-  requestCeiling(args: Record<string, unknown>): number;
 }
 
-export interface DriverBuildContext {
-  /** Absolute directory allowed to hold operator-supplied wordlists (ffuf only). */
-  wordlistRoot?: string;
+/**
+ * Install metadata for every recon provider, in one place. The bridge uses it
+ * to locate the binary, validate its version, and plan an install when absent.
+ */
+export const RECON_TOOL_REQUIREMENTS: Readonly<Record<string, ToolRequirement>> = {
+  subfinder: {
+    tool: "subfinder",
+    executables: ["subfinder"],
+    versionArgs: ["-version"],
+    packages: { brew: "subfinder", go: "github.com/projectdiscovery/subfinder/v2/cmd/subfinder@latest" },
+    description: "ProjectDiscovery passive subdomain enumeration",
+    estimatedBytes: 32_000_000,
+    manual: {
+      darwin: "brew install subfinder, or go install github.com/projectdiscovery/subfinder/v2/cmd/subfinder@latest",
+      linux: "go install github.com/projectdiscovery/subfinder/v2/cmd/subfinder@latest, or download the release binary for your architecture",
+    },
+  },
+  dnsx: {
+    tool: "dnsx",
+    executables: ["dnsx"],
+    versionArgs: ["-version"],
+    packages: { brew: "dnsx", go: "github.com/projectdiscovery/dnsx/cmd/dnsx@latest" },
+    description: "ProjectDiscovery DNS resolution and record extraction",
+    estimatedBytes: 30_000_000,
+  },
+  httpx: {
+    tool: "httpx",
+    executables: ["httpx"],
+    versionArgs: ["-version"],
+    packages: { brew: "httpx", go: "github.com/projectdiscovery/httpx/cmd/httpx@latest" },
+    description: "ProjectDiscovery HTTP probing (distinct from the Python httpx CLI of the same name)",
+    estimatedBytes: 40_000_000,
+  },
+  katana: {
+    tool: "katana",
+    executables: ["katana"],
+    versionArgs: ["-version"],
+    packages: { brew: "katana", go: "github.com/projectdiscovery/katana/cmd/katana@latest" },
+    description: "ProjectDiscovery web crawler",
+    estimatedBytes: 35_000_000,
+  },
+  naabu: {
+    tool: "naabu",
+    executables: ["naabu"],
+    versionArgs: ["-version"],
+    packages: { brew: "naabu", go: "github.com/projectdiscovery/naabu/v2/cmd/naabu@latest" },
+    description: "ProjectDiscovery port scanner",
+    estimatedBytes: 30_000_000,
+  },
+  ffuf: {
+    tool: "ffuf",
+    executables: ["ffuf"],
+    versionArgs: ["-V"],
+    packages: { brew: "ffuf", go: "github.com/ffuf/ffuf/v2@latest" },
+    description: "Content and parameter discovery fuzzer",
+    estimatedBytes: 15_000_000,
+  },
+  nuclei: {
+    tool: "nuclei",
+    executables: ["nuclei"],
+    versionArgs: ["-version"],
+    packages: { brew: "nuclei", go: "github.com/projectdiscovery/nuclei/v3/cmd/nuclei@latest" },
+    description: "Template-driven vulnerability scanner",
+    estimatedBytes: 60_000_000,
+  },
+  uncover: {
+    tool: "uncover",
+    executables: ["uncover"],
+    versionArgs: ["-version"],
+    packages: { brew: "uncover", go: "github.com/projectdiscovery/uncover/cmd/uncover@latest" },
+    description: "Third-party asset search across Shodan, Censys, FOFA and peers",
+    estimatedBytes: 25_000_000,
+  },
+};
+
+/** Resolves the install requirement for a driver, or synthesizes a minimal one. */
+export function toolRequirementFor(driver: { id: string; executable: string }): ToolRequirement {
+  return RECON_TOOL_REQUIREMENTS[driver.id] ?? {
+    tool: driver.id,
+    executables: [driver.executable],
+    versionArgs: ["-version"],
+    description: `${driver.id} provider`,
+  };
 }
 
 const HOST = { type: "string", format: "hostname", maxLength: 253 } as const;
@@ -56,15 +121,6 @@ function asStringArray(value: unknown, label: string, limit: number): string[] {
   return [...new Set(cleaned)];
 }
 
-function observation(
-  kind: string,
-  target: string,
-  attributes: Record<string, unknown>,
-  recordIndex: number,
-  confidence: ObservationConfidence = "OBSERVED",
-): NormalizedObservation {
-  return { kind, confidence, key: `${kind}:${target}:${JSON.stringify(attributes)}`, target, attributes, recordIndex };
-}
 
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
