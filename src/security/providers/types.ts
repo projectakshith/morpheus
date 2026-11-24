@@ -1,4 +1,5 @@
 import path from "node:path";
+import type { Engagement } from "../../core/engagement";
 import type { ToolParameterSchema } from "../../core/types";
 import type { SecurityEffect } from "../runtime/contracts";
 
@@ -47,6 +48,26 @@ export interface DriverBuildContext {
 }
 
 /**
+ * A provider implemented in-process instead of by spawning a binary.
+ *
+ * Verification must work on a host where the scanner that produced the lead is
+ * not installed, so a native provider declares no executable and the runtime
+ * skips readiness resolution entirely. Every other guarantee — scope, budgets,
+ * evidence, coverage — still applies because the runtime owns them.
+ */
+export interface NativeProviderRun {
+  run(input: NativeRunInput): Promise<ProviderParseResult>;
+}
+
+export interface NativeRunInput {
+  args: Record<string, unknown>;
+  /** The armed engagement, used for per-request authorization. */
+  engagement: Engagement;
+  outputDirectory: string;
+  signal?: AbortSignal;
+}
+
+/**
  * A provider driver declares everything the runtime needs and nothing else.
  * It never spawns, never authorizes, and never writes evidence: those stay in
  * the executor so every capability inherits identical guarantees.
@@ -62,6 +83,8 @@ export interface ProviderDriver {
   schema: ToolParameterSchema;
   /** True when the operator supplies a local package instead of a network target. */
   localArtifact?: boolean;
+  /** Present when the provider runs in-process and needs no binary. */
+  native?: NativeProviderRun;
   build(args: Record<string, unknown>, context: DriverBuildContext): ProviderInvocation;
   /**
    * Normalises provider output. May be async: a provider that writes a tree to

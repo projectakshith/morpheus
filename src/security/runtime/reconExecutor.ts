@@ -321,11 +321,30 @@ export async function executeReconCapability(
   // think it is. A path that resolves but reports the wrong version string is a
   // name collision, not a ready provider.
   const requirement = registered!.requirement;
-  const resolved = (deps.resolveProviderTool ?? ((item) => resolveTool(item)))(requirement);
-  const verify = deps.verifyProviderTool
-    ?? ((item: ResolvedTool, req: ToolRequirement) =>
-        checkToolVersion(item, req.versionArgs, req.versionPattern));
-  const readiness = await verify(resolved, requirement);
+  // A native provider runs in-process, so there is no binary to resolve and no
+  // version banner to fingerprint. Verification must stay available on a host
+  // where the scanner that produced the lead was never installed.
+  const native = driver.native;
+  let resolved: ResolvedTool;
+  let readiness: { state: string; version?: string; reason?: string };
+  if (native) {
+    resolved = {
+      tool: driver.id,
+      executablePath: null,
+      executable: driver.id,
+      env: {},
+      missingEnv: [],
+      source: "not-found",
+      notes: ["native provider runs in-process"],
+    };
+    readiness = { state: "validated", version: `native-${driver.parserVersion}` };
+  } else {
+    resolved = (deps.resolveProviderTool ?? ((item) => resolveTool(item)))(requirement);
+    const verify = deps.verifyProviderTool
+      ?? ((item: ResolvedTool, req: ToolRequirement) =>
+          checkToolVersion(item, req.versionArgs, req.versionPattern));
+    readiness = await verify(resolved, requirement);
+  }
 
   if (readiness.state !== "validated" && readiness.state !== "available") {
     const plan = resolved.executablePath
@@ -501,20 +520,36 @@ export async function executeReconCapability(
   const started = Date.now();
   let processResult: BoundedProcessResult | null = null;
   let failure: ProviderDiagnostic | undefined;
+  // A native provider runs in-process, so there is no process to spawn and no
+  // stdout to parse. It still consumes the same reserved budget.
+  let nativeResult: ProviderParseResult | null = null;
   try {
-    processResult = await run({
-      executable: resolved.executablePath ?? resolved.executable,
-      ...(Object.keys(resolved.env).length ? { env: { ...process.env, ...resolved.env } as Record<string, string> } : {}),
-      argv: invocation.argv,
-      artifactDirectory,
-      timeoutMs: Number(request.arguments.timeoutMs ?? (driver.localArtifact ? LOCAL_ARTIFACT_TIMEOUT_MS : NETWORK_TIMEOUT_MS)),
-      maxStdoutBytes: MAX_STDOUT_BYTES,
-      maxStderrBytes: MAX_STDERR_BYTES,
-      ...(invocation.stdin === undefined ? {} : { stdin: invocation.stdin }),
-      ...(request.signal ? { signal: request.signal } : {}),
-    });
+    if (native) {
+      nativeResult = await native.run({
+        args: request.arguments,
+        engagement,
+        outputDirectory,
+        ...(request.signal ? { signal: request.signal } : {}),
+      });
+    } else {
+      processResult = await run({
+        executable: resolved.executablePath ?? resolved.executable,
+        ...(Object.keys(resolved.env).length ? { env: { ...process.env, ...resolved.env } as Record<string, string> } : {}),
+        argv: invocation.argv,
+        artifactDirectory,
+        timeoutMs: Number(request.arguments.timeoutMs ?? (driver.localArtifact ? LOCAL_ARTIFACT_TIMEOUT_MS : NETWORK_TIMEOUT_MS)),
+        maxStdoutBytes: MAX_STDOUT_BYTES,
+        maxStderrBytes: MAX_STDERR_BYTES,
+        ...(invocation.stdin === undefined ? {} : { stdin: invocation.stdin }),
+        ...(request.signal ? { signal: request.signal } : {}),
+      });
+    }
   } catch (error) {
-    failure = { code: "EXECUTION_FAILED", message: error instanceof Error ? error.message : String(error) };
+    failure = {
+      code: "EXECUTION_FAILED",
+      message: error instanceof Error ? error.message : String(error),
+      correction: "The cause decides whether a retry is justified.",
+    };
   }
   const elapsed = Math.max(0, Date.now() - started);
 
@@ -540,6 +575,10 @@ export async function executeReconCapability(
   }
 
   let parsed: ProviderParseResult;
+  if (nativeResult) {
+    // Native providers produce their observations directly.
+    parsed = nativeResult;
+  } else {
   try {
     parsed = await driver.parse(stdoutText, {
       outputDirectory,
@@ -601,6 +640,7 @@ export async function executeReconCapability(
       notes: [`parser failed: ${error instanceof Error ? error.message : String(error)}`],
     };
     failure ??= { code: "PARSER_FAILURE", message: error instanceof Error ? error.message : String(error) };
+  }
   }
   if (invocation.writesFiles) {
     try {
