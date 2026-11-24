@@ -1,0 +1,433 @@
+# MORPHEUS Offensive Tools Implementation Plan
+
+**Status:** delegation-ready implementation plan  
+**Repository:** `/Users/akshithrajesh/Developer/morpheus`  
+**Branch baseline:** `fix/attack-mode-autonomy`  
+**Purpose:** give MORPHEUS broad, reliable offensive capability through operation-oriented interfaces and best-fit providers without cloning pi-cyber or exposing raw binaries as the planner abstraction.
+
+## 1. Outcome
+
+MORPHEUS attack mode must be able to request an operation such as `android.decompile`, `http.probe`, or `ad.graph`, select a compatible runtime provider, pass a deterministic authorization gate, execute within reserved budgets, preserve raw and normalized artifacts, independently verify material claims, and report exact coverage and failures.
+
+This is not complete when tools merely appear in a registry. A capability is complete only when:
+
+1. runtime readiness and version are discovered;
+2. arguments are schema-validated and bounded;
+3. the action proposal passes the deterministic gate;
+4. execution has timeout, cancellation, concurrency, and output limits;
+5. partial artifacts survive nonzero exit, timeout, cancellation, and parser failure;
+6. raw output, stderr, normalized observations, hashes, and provenance are retained;
+7. coverage records intended, completed, skipped, and unresolved inputs;
+8. at least one independent verifier exists for material claims;
+9. attack mode can invoke it end to end;
+10. coding mode remains unchanged.
+
+## 2. Existing foundation — do not rebuild
+
+| Component | Location | State |
+|---|---|---|
+| Canonical task identity | `src/core/history.ts` | implemented |
+| Typed action proposal and deterministic gate | `src/core/actionGate.ts` | implemented, not connected to dispatch |
+| Capability/provider catalog | `src/security/capabilities.ts` | implemented |
+| Runtime executable/version discovery | `src/security/providerDiscovery.ts` | implemented |
+| Core recon provider descriptors | `src/security/reconProviders.ts` | implemented |
+| Existing evidence database | `src/security/evidence/db.ts` | inspect and extend where appropriate |
+| Existing scoped HTTP/recon | `src/tools/http.ts`, `src/tools/security.ts` | preserve behavior |
+
+Relevant commits: `6d2dbad`, `f561f98`, `0c0a56b`, `169d33d`. Current validated baseline after the latest slice: 562/562 tests, typecheck, and build passed.
+
+`src/tools/offensiveScanners.ts` contains placeholder tools that only echo arguments. Do not treat them as providers or evidence. Replace or retire them only after real drivers are connected.
+
+## 3. Architecture to implement
+
+```mermaid
+flowchart LR
+  M[Model/planner] --> R[CapabilityRequest]
+  R --> S[Provider selector]
+  D[Runtime discovery] --> S
+  S --> P[Hash-bound ExecutionPlan]
+  P --> G[Deterministic action gate]
+  G -->|approved| B[Atomic budget reservation]
+  B --> X[Bounded provider driver]
+  X --> A[ArtifactSet]
+  A --> N[Normalizer]
+  N --> V[Independent verifier]
+  V --> E[Evidence + coverage commit]
+  G -->|rejected| Q[Typed diagnostics]
+  X -->|partial/failure| A
+```
+
+### 3.1 Required contracts
+
+Create these as small modules under `src/security/runtime/`:
+
+- `CapabilityRequest`: operation, target refs, required features, constraints, expected evidence.
+- `ProviderDescriptor`: ID, capabilities, runtime requirements, credentials, quality, parser version.
+- `ExecutionPlan`: task/contract/proposal hashes, selected provider/version, sanitized argv, environment refs, budgets, artifact paths, parser ID.
+- `BudgetReservation`: requests, wall time, concurrency, target count, bytes; states `reserved | committed | released`.
+- `ProviderRun`: timestamps, exit/signal, timeout/cancel flags, stdout/stderr artifacts, parser diagnostics.
+- `ArtifactSet`: immutable references and SHA-256 hashes, never bulk bytes in session state.
+- `Observation`: `OBSERVED | DERIVED | HYPOTHESIS | UNKNOWN`, source artifact and exact record/line reference.
+- `Coverage`: intended denominator, attempted, completed, skipped, unresolved, blind spots.
+- `ProviderFailure`: `EXECUTABLE_MISSING | VERSION_UNSUPPORTED | CREDENTIAL_MISSING | INVALID_ARGUMENTS | SCOPE_REJECTED | TIMEOUT | CANCELLED | NONZERO_EXIT | PARSER_FAILURE | PARTIAL_SUCCESS | TARGET_FAILURE | INSUFFICIENT_EVIDENCE`.
+- `VerificationResult`: claim, independent method, result, evidence refs, confounders.
+
+All serialized records need a schema version. Hash canonical JSON, not insertion-order JSON.
+
+### 3.2 Driver boundary
+
+One generic process runner owns spawning. Provider drivers only declare:
+
+- executable and supported version range;
+- typed argument schema and safe argv builder;
+- effects and budget estimate;
+- parser and partial-output strategy;
+- credential requirements;
+- independent verification suggestions.
+
+Never invoke through a shell. Use `spawn(executable, argv, { shell: false })`. Bound stdout/stderr independently and stream raw bytes to artifacts. Kill the process tree on timeout/cancellation. Redact secrets from event summaries while retaining protected raw artifacts where explicitly required.
+
+## 4. Provider portfolio
+
+Selection labels:
+
+- **P0:** foundational; implement first.
+- **P1:** high-value expansion.
+- **P2:** specialist or environment-heavy.
+- **Adopt:** wrap the mature provider.
+- **Build:** MORPHEUS-native semantics are preferable.
+- **Compose:** orchestrate multiple providers.
+
+### 4.1 Reconnaissance and web
+
+| Priority | Capability | Primary provider | Secondary/verification | Strategy |
+|---|---|---|---|---|
+| P0 | `subdomains.passive` | subfinder | amass passive, DNS verification | adopt |
+| P0 | `dns.resolve` | dnsx | system resolver / authoritative query | adopt |
+| P0 | `http.probe` | httpx | scoped native HTTP request | adopt |
+| P0 | `web.crawl` | katana | browser/network capture | adopt |
+| P0 | `network.ports` | naabu | nmap connect/service probe | compose |
+| P0 | `web.content-discovery` | ffuf | direct HTTP control request | adopt |
+| P0 | `vulnerabilities.scan` | nuclei | finding-specific manual verifier | adopt |
+| P0 | `internet.assets` | uncover | provider-specific API query | adopt |
+| P1 | `network.services` | nmap | protocol-specific probe | adopt |
+| P1 | `subdomains.permute` | alterx + puredns/shuffledns | authoritative DNS controls | compose |
+| P1 | `web.parameters` | Arjun | route-aware manual requests | adopt |
+| P1 | `tls.assess` | testssl.sh or sslyze | OpenSSL/native TLS handshake | choose after fixture comparison |
+| P1 | `oob.interactions` | interactsh | unique-marker replay | adopt |
+| P2 | broad high-rate ports | masscan | nmap validation | only when budgets explicitly permit |
+
+Do not infer service versions from open ports. Do not promote nuclei matches to confirmed findings without effect-specific verification.
+
+### 4.2 API testing
+
+| Priority | Capability | Provider | Notes |
+|---|---|---|---|
+| P0 | `api.schema-test` | Schemathesis | OpenAPI, GraphQL, gRPC; generated cases and stateful workflows |
+| P1 | `api.rest-sequence` | RESTler | compile OpenAPI then bounded request sequence generation |
+| P1 | `graphql.inspect` | MORPHEUS-native + graphql-cop/graphqlmap candidate | introspection, operation map, auth/ownership matrix |
+| P1 | `api.route-import` | OpenAPI/Postman/HAR native parsers | deterministic normalized operation inventory |
+| P1 | `api.authorization-matrix` | MORPHEUS-native | signed-out, same-role cross-account, cross-tenant, admin; opaque credential refs |
+
+### 4.3 Source, dependency, secrets, and supply chain
+
+| Priority | Capability | Primary | Secondary |
+|---|---|---|---|
+| P0 | `source.sast` | Semgrep | CodeQL for deep supported-language analysis |
+| P0 | `source.secrets` | Gitleaks | TruffleHog verified-secret mode |
+| P0 | `dependencies.vulnerabilities` | OSV-Scanner | Trivy filesystem scan/ecosystem-native audit |
+| P0 | `artifacts.sbom` | Syft | Trivy SBOM |
+| P1 | `artifacts.vulnerabilities` | Grype | Trivy |
+| P1 | `repository.history-secrets` | TruffleHog | Gitleaks git mode |
+| P1 | `code.dataflow` | CodeQL | Semgrep Pro where available |
+
+Raw credentials go to protected loot/evidence storage; task/session state receives only opaque references and fingerprints.
+
+### 4.4 Cloud, containers, and Kubernetes
+
+| Priority | Capability | Provider | Verification |
+|---|---|---|---|
+| P1 | `cloud.aws-enumerate` | CloudFox | native AWS API control query |
+| P1 | `cloud.posture` | Prowler | individual cloud API checks |
+| P1 | `cloud.multicloud-posture` | ScoutSuite | provider API verification |
+| P0 | `container.image-scan` | Trivy | Grype |
+| P0 | `container.sbom` | Syft | Trivy |
+| P1 | `kubernetes.benchmark` | kube-bench | direct config/API evidence |
+| P1 | `kubernetes.exposure` | kubescape or kube-hunter | Kubernetes API verification |
+| P1 | `iac.scan` | Checkov | Trivy config / tfsec where still appropriate |
+
+Cloud providers require explicit identity and account/tenant binding. Discovery must report credential presence through opaque refs, never secret values.
+
+### 4.5 Active Directory and enterprise protocols
+
+| Priority | Capability | Provider | Notes |
+|---|---|---|---|
+| P1 | `ad.enumerate` | NetExec | bounded protocol modules; no implicit credential reuse |
+| P1 | `ad.graph` | BloodHound CE collectors | preserve collector inputs and graph import artifact |
+| P1 | `windows.protocols` | Impacket | expose operation-specific capabilities, not arbitrary example scripts |
+| P1 | `smb.enumerate` | NetExec + smbclient | independent listing/control |
+| P1 | `ldap.query` | ldapsearch or native LDAP library | typed filter/base/attributes |
+| P1 | `snmp.query` | snmpwalk | bound OIDs, versions, and target count |
+| P2 | `kerberos.analyze` | Impacket/NetExec | explicit identity and effects |
+
+### 4.6 Authentication, credentials, and injection
+
+| Priority | Capability | Provider | Rules |
+|---|---|---|---|
+| P0 | `jwt.analyze` | jwt-hack or mature JOSE library + MORPHEUS verifier | decode before tamper; generated carriers are not proof |
+| P1 | `sqli.assess` | sqlmap | targeted parameters only; manual control required |
+| P1 | `password.audit` | hashcat | offline artifacts only by default; strict compute budgets |
+| P1 | `password.audit-cpu` | John the Ripper | offline artifacts only |
+| P1 | `oauth.inspect` | MORPHEUS-native | redirect, PKCE, state/nonce, token audience/issuer matrix |
+| P1 | `session.inspect` | MORPHEUS-native | cookie/token lifecycle and role-bound replay |
+
+### 4.7 Binary analysis and fuzzing
+
+| Priority | Capability | Primary | Secondary |
+|---|---|---|---|
+| P1 | `binary.metadata` | file/readelf/objdump/checksec | LIEF |
+| P1 | `binary.decompile` | Ghidra headless | Binary Ninja provider if licensed |
+| P1 | `binary.quick-analysis` | radare2/rizin | Ghidra verification |
+| P1 | `binary.symbolic` | angr | focused paths only |
+| P2 | `binary.fuzz` | AFL++ | libFuzzer/Honggfuzz based on harness |
+| P2 | `protocol.fuzz` | boofuzz | custom deterministic fixture |
+
+Untrusted binaries are data. Run analyzers in an isolated workspace/container with network disabled unless the task requires it.
+
+## 5. Android/APK capability suite
+
+Android analysis must be a composite workflow, because no single decompiler handles Java/Kotlin, resources, smali, native libraries, dynamic behavior, and anti-analysis reliably.
+
+### 5.1 Selected providers
+
+| Priority | Capability | Provider | Why / required output |
+|---|---|---|---|
+| P0 | `android.inventory` | apkanalyzer + aapt2 | package, SDK levels, permissions, components, files, DEX/native inventory |
+| P0 | `android.decompile.dex` | JADX CLI | Java-like source, resources, manifest, deobfuscation, call graph/JSON where supported |
+| P0 | `android.decode.resources` | Apktool | decoded resources and smali; rebuild support must be a separate write-effect capability |
+| P0 | `android.static-scan` | MobSF API | normalized static report across APK/APKS/XAPK/AAB/DEX/SO and hybrid content |
+| P0 | `android.signing.inspect` | apksigner | signer/certificate/scheme verification |
+| P0 | `android.native.inventory` | readelf/objdump/checksec | architecture, exports/imports, hardening, JNI bridge map |
+| P1 | `android.native.decompile` | Ghidra headless | decompile `.so`, call graph, strings/xrefs, scripted export |
+| P1 | `android.dynamic.instrument` | Frida | spawn/attach, method/native hooks, controlled traces |
+| P1 | `android.runtime-explore` | objection | filesystem, heap, key material, pinning checks, runtime exploration |
+| P1 | `android.traffic` | mitmproxy | HAR/flows/certs; pair with device instrumentation |
+| P1 | `android.rules.scan` | Semgrep + custom mobile rules | source/smali patterns with exact file/line evidence |
+| P2 | `android.native-interactive` | r2frida/rizin | native runtime exploration where Ghidra+Frida is insufficient |
+| P2 | `android.malware-triage` | YARA | bounded rule packs with rule provenance |
+
+Official-source facts supporting the selection:
+
+- JADX supports APK, DEX, AAB, APKS, APKM, XAPK, JAR/AAR/class/smali, resource/manifest decoding, deobfuscation, JSON output, and call graphs; its maintainers explicitly warn that decompilation is not always complete. Therefore store decompiler warnings and retain smali as the fallback truth source. Source: `https://github.com/skylot/jadx`.
+- Apktool is purpose-built for reverse engineering APK resources and smali. Source: `https://apktool.org/`.
+- MobSF supports static analysis of APK/APKS/XAPK/AAB/JAR/AAR/DEX/SO and dynamic Android analysis with REST/CLI integration. Source: `https://github.com/MobSF/Mobile-Security-Framework-MobSF`.
+- Frida supports Android dynamic instrumentation, including rooted devices, Frida Gadget repackaging, or debugger-based setups. Source: `https://frida.re/docs/android/`.
+- objection is Frida-powered and supports Android/iOS runtime exploration, container filesystem inspection, pinning tests, memory tasks, heap exploration, and keychain work. Source: `https://github.com/sensepost/objection`.
+- Ghidra supports automated/headless disassembly, decompilation, graphing, scripting, broad architectures, and executable formats. Source: `https://github.com/NationalSecurityAgency/ghidra`.
+
+### 5.2 Android composite pipeline
+
+```mermaid
+flowchart TD
+  APK[APK/AAB/APKS/XAPK] --> H[SHA-256 + archive safety inspection]
+  H --> I[aapt2/apkanalyzer inventory]
+  H --> J[JADX decompile]
+  H --> A[Apktool resource + smali decode]
+  H --> M[MobSF static scan]
+  I --> C[Component/permission/export map]
+  J --> X[Java/Kotlin source observations]
+  A --> X
+  M --> X
+  H --> SO[Extract native libraries]
+  SO --> N[readelf/checksec inventory]
+  N --> G[Ghidra headless when indicated]
+  C --> V[Cross-tool verifier]
+  X --> V
+  G --> V
+  V --> R[Evidence, coverage, report]
+  R -->|explicit dynamic task| F[Frida/objection + traffic capture]
+```
+
+### 5.3 Mandatory APK safeguards and semantics
+
+- Reject archive traversal, symlinks escaping the workspace, zip bombs, excessive entry counts, and excessive expansion ratio before extraction.
+- Hash the original package and every derived artifact.
+- Record package format, split APK relationships, ABI set, SDK levels, signer, and signing schemes.
+- Keep JADX output, Apktool output, MobSF report, and native analysis separate; do not merge away contradictory observations.
+- Map exported activities/services/receivers/providers, intent filters, deep links, permissions, network security config, backup/debug flags, WebViews, file providers, dynamic loading, reflection, crypto, storage, and embedded endpoints/secrets.
+- Treat strings as leads. Confirm actual use with references/call paths or runtime evidence.
+- Decompiler failures are coverage gaps, not absence of behavior. Fall back to smali and native disassembly.
+- Rebuild/re-sign/repackage is a `write` effect and must be distinct from read-only analysis.
+- Device/emulator actions require an explicit device identity in the execution plan. Persist installed package/version and cleanup state.
+- Dynamic bypass output is an observation; confirm the security effect with a control run.
+
+### 5.4 Android normalized outputs
+
+- `AndroidPackageInventory`
+- `AndroidSigningReport`
+- `AndroidComponentMap`
+- `AndroidPermissionMap`
+- `AndroidDeepLinkMap`
+- `AndroidNetworkPolicy`
+- `AndroidEmbeddedEndpoint`
+- `AndroidSensitiveMaterialLead`
+- `AndroidNativeLibrary`
+- `AndroidJniBinding`
+- `AndroidRuntimeTrace`
+- `AndroidCoverage` with DEX classes attempted/decompiled/failed, resources decoded/failed, ABIs and `.so` files analyzed/unresolved.
+
+## 6. Agent work packages
+
+Assign one writer per worktree. Agents must not edit the untracked `docs/opus-research/` tree. Each package starts with tests and ends with a small conventional commit.
+
+### WP-A — Runtime contracts and artifact lifecycle
+
+**Files:** `src/security/runtime/contracts.ts`, `artifacts.ts`, tests.  
+**Deliver:** executable schemas, canonical hashing, immutable artifact manifest, typed failures, coverage.  
+**Acceptance:** malformed records rejected; artifact hash verified; partial manifests serializable; secrets represented by opaque refs.
+
+### WP-B — Process runner and budget ledger
+
+**Files:** `runner.ts`, `budgetLedger.ts`, tests.  
+**Deliver:** shell-free spawn, stream-to-artifact, independent stdout/stderr caps, timeout/cancel/process-tree cleanup, atomic reserve/commit/release.  
+**Acceptance:** fixtures for timeout, cancellation, huge output, nonzero exit, malformed output, and concurrent reservation conflicts.
+
+### WP-C — Deterministic dispatch integration
+
+**Files:** security dispatch boundary in `src/core/agent.ts` or a dedicated wrapper; tests.  
+**Deliver:** construct/validate proposals for attack-mode providers; immutable execution-decision event.  
+**Acceptance:** rejected actions never spawn; approved actions bind proposal/contract/task/provider hashes; coding-mode dispatch is byte-for-byte behaviorally unchanged in regression tests.
+
+### WP-D — Core recon drivers
+
+**Providers:** subfinder, dnsx, httpx, katana, naabu, ffuf, nuclei, uncover.  
+**Deliver:** descriptors, argument schemas, argv builders, parsers, fixtures, normalizers, verification hooks.  
+**Acceptance:** no placeholder output; runtime readiness controls visibility; malformed JSONL salvages valid records; out-of-scope discovered assets remain candidates and are not automatically scanned.
+
+### WP-E — Recon evidence and verification
+
+**Deliver:** raw/normalized artifacts, source attribution, coverage denominator, controls for DNS/HTTP/ports/nuclei leads.  
+**Acceptance:** open ports remain observations; scanner matches never auto-confirm findings; raw output linked by hash.
+
+### WP-F — Android static foundation
+
+**Providers:** apkanalyzer/aapt2, JADX, Apktool, apksigner.  
+**Deliver:** archive safety gate, package inventory, decompile/decode/signature drivers, normalized Android records, fixture APKs.  
+**Acceptance:** split/multidex/native APK fixtures; traversal/zip-bomb fixtures; decompiler partial failure retained; deterministic output manifest.
+
+### WP-G — Android broad and native analysis
+
+**Providers:** MobSF API, readelf/checksec, Ghidra headless.  
+**Deliver:** service readiness/credentials, report parser, `.so` inventory, JNI mapping, Ghidra script exports.  
+**Acceptance:** MobSF unavailable does not block JADX/Apktool branches; Ghidra only runs on indicated native artifacts; contradictory results remain explicit.
+
+### WP-H — Android dynamic analysis
+
+**Providers:** Frida, objection, mitmproxy.  
+**Deliver:** device/emulator descriptor, package/process binding, bounded scripts/actions, traffic artifact import, cleanup events.  
+**Acceptance:** wrong device/package rejected; version compatibility checked; attach/spawn failure typed; controls distinguish instrumentation from demonstrated effect.
+
+### WP-I — Source/supply-chain providers
+
+**Providers:** Semgrep, Gitleaks, TruffleHog, OSV-Scanner, Syft, Trivy, Grype.  
+**Acceptance:** SARIF/JSON normalized; verified and unverified secrets distinct; raw secrets never enter state/events; ecosystem coverage recorded.
+
+### WP-J — API providers
+
+**Providers:** Schemathesis, RESTler, native OpenAPI/Postman/HAR importer and auth matrix.  
+**Acceptance:** generated requests remain in scope and budget; state-changing operations require permitted effects; each operation records role/content-type/object ownership coverage.
+
+### WP-K — Cloud/container/Kubernetes
+
+**Providers:** Prowler, CloudFox, ScoutSuite, Checkov, kube-bench, kubescape/kube-hunter.  
+**Acceptance:** cloud account/tenant and identity bound to plan; credentials opaque; no inferred permission from credential presence; API verifier for high-impact observations.
+
+### WP-L — AD/enterprise providers
+
+**Providers:** NetExec, BloodHound collectors, Impacket, smbclient, ldapsearch, snmpwalk.  
+**Acceptance:** identity and domain/tenant explicit; no credential spray by default; protocol operations individually modeled; graph claims retain source edges.
+
+### WP-M — Binary/fuzzing providers
+
+**Providers:** Ghidra, rizin/radare2, angr, AFL++/libFuzzer, boofuzz.  
+**Acceptance:** isolated analysis; network disabled by default; fuzz corpus/crashes hashed; reproduction command and minimization artifact retained.
+
+## 7. Test strategy
+
+Every provider must have fixture-driven tests that do not require the real binary:
+
+1. supported and unsupported version output;
+2. executable absent and permission denied;
+3. valid empty output;
+4. valid multi-record output;
+5. malformed line between valid records;
+6. stderr warnings with successful exit;
+7. nonzero exit with partial stdout;
+8. timeout after partial output;
+9. cancellation;
+10. output/data cap;
+11. parser version mismatch;
+12. out-of-scope discovered target;
+13. private/link-local resolution policy;
+14. credential missing/expired;
+15. exact coverage denominator and unresolved set;
+16. artifact hashes and provenance;
+17. independent verification success/failure/inconclusive.
+
+Required commands per slice:
+
+```bash
+npm test
+npm run typecheck
+npm run build
+git diff --check
+```
+
+## 8. Implementation order
+
+1. WP-A contracts/artifacts.
+2. WP-B runner/budget ledger.
+3. WP-C dispatch gate integration.
+4. WP-D one vertical provider (`dns.resolve`/dnsx), then expand the remaining seven.
+5. WP-E evidence/verification.
+6. WP-F Android static foundation.
+7. WP-G Android MobSF/native pipeline.
+8. WP-I source/supply chain and WP-J API in parallel.
+9. WP-H dynamic Android after device contracts exist.
+10. WP-K cloud/Kubernetes and WP-L AD.
+11. WP-M binary/fuzzing.
+
+Do not integrate dozens of binaries before one complete vertical capability proves discovery → selection → authorization → reservation → execution → artifact salvage → normalization → verification → coverage.
+
+## 9. Provider evaluation scorecard
+
+Before adding any provider, score 0–5 and record evidence:
+
+- coverage and depth;
+- accuracy/false-positive behavior;
+- machine-readable output stability;
+- bounded-control quality;
+- partial-output and recovery behavior;
+- independent verification options;
+- maintenance/release health;
+- platform support;
+- credential and secret handling;
+- deterministic/reproducible operation;
+- integration and fixture cost;
+- license/distribution constraints.
+
+Adopt the provider only when it beats native or composite alternatives for that capability. A famous tool is not automatically the best provider.
+
+## 10. Commit and review discipline
+
+- Use red-green-refactor TDD.
+- Keep commits cohesive: `test(security): ...`, `feat(security): ...`, `fix(security): ...`.
+- No installation during implementation without operator consent; tests use fixtures and injected runners.
+- Do not copy pi-cyber adapters, runner, evidence schema, or package layout. Reference behavior and independently implement MORPHEUS contracts.
+- Do not modify unrelated runtime behavior or the untracked research documents.
+- Do not claim a provider is usable from manifest/catalog presence. Report `cataloged`, `available`, `validated`, and `end-to-end verified` as distinct states.
+- A slice is incomplete if tests pass but attack mode cannot produce a provenance-linked artifact through the deterministic gate.
+
+## 11. Definition of program completion
+
+The program is complete when the capability matrix has explicit tested coverage, attack mode dynamically exposes only usable capabilities, every execution is hash-bound to the active contract/task/proposal/provider, budgets are transactional, partial artifacts survive failures, observations have provenance and epistemic labels, high-impact claims are independently verified, and Android analysis handles Java/Kotlin, resources/smali, signatures, native libraries, static findings, and optional dynamic instrumentation as one coverage-accounted workflow.
