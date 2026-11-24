@@ -77,6 +77,20 @@ export interface ReconExecutionDeps {
 
 const DEFAULT_ARTIFACT_ROOT = () => path.join(defaultEvidenceRoot(), "_artifacts");
 
+/** Default wall-clock ceiling for a local artifact read (APK, binary, tree). */
+const LOCAL_ARTIFACT_TIMEOUT_MS = 120_000;
+/** Default wall-clock ceiling for a network probe. */
+const NETWORK_TIMEOUT_MS = 300_000;
+
+/**
+ * Hard output caps enforced by the process runner. The budget reservation uses
+ * the same numbers, so what the ledger accounts is exactly what the process is
+ * permitted to write.
+ */
+const MAX_STDOUT_BYTES = 32 * 1024 * 1024;
+const MAX_STDERR_BYTES = 1024 * 1024;
+const MAX_OUTPUT_BYTES = MAX_STDOUT_BYTES + MAX_STDERR_BYTES;
+
 const ledgers = new Map<string, BudgetLedger>();
 
 function ledgerForEngagement(engagement: Engagement): BudgetLedger {
@@ -363,11 +377,47 @@ export async function executeReconCapability(
   const ledger = deps.ledgerFor ? deps.ledgerFor(engagement) : ledgerForEngagement(engagement);
   const reservationId = `${driver.id}:${request.invocationId}`;
   const ceiling = Math.min(driver.requestCeiling(request.arguments), engagement.maxTotalRequests);
+  const available = ledger.snapshot().available;
+
+  // Wall time is an upper bound already enforced by the process timeout, so a
+  // reservation larger than what remains is clamped: near the end of an
+  // engagement window a two-second local read must still run.
+  //
+  // Requests, targets and data are hard promises about work the provider will
+  // perform. Clamping them would let a process consume more than it reserved,
+  // so an insufficient amount blocks instead.
+  const defaultTimeout = driver.localArtifact ? LOCAL_ARTIFACT_TIMEOUT_MS : NETWORK_TIMEOUT_MS;
+  const requestedDuration = Number(request.arguments.timeoutMs ?? defaultTimeout) + 5_000;
+  const reservedDuration = Math.max(0, Math.min(requestedDuration, available.durationMs));
+
+  const requestedRequests = Math.max(1, ceiling);
+  const requestedConcurrency = Math.max(1, Math.min(
+    Number(request.arguments.concurrency ?? 4),
+    engagement.maxRequestsPerSecond,
+  ));
+
+  // Requests and targets are promises about work the provider will perform, so
+  // an insufficient amount blocks. Data is an output cap the runner enforces,
+  // so it is clamped to whatever remains.
+  const insufficient: string[] = [];
+  if (available.requests < requestedRequests) insufficient.push(`requests need ${requestedRequests}, ${available.requests} remain`);
+  if (available.targets < scopedTargets.length) insufficient.push(`targets need ${scopedTargets.length}, ${available.targets} remain`);
+  if (available.durationMs <= 0) insufficient.push("no wall time remains");
+  if (available.dataBytes <= 0) insufficient.push("no output byte allowance remains");
+
+  if (insufficient.length) {
+    return blocked(request.invocationId, driver.capability, driver.id, [{
+      code: "BUDGET_EXCEEDED",
+      message: `Engagement budget insufficient: ${insufficient.join("; ")}.`,
+      correction: "Reduce the request scope or start a new engagement budget.",
+    }], coverage);
+  }
+
   const amount: RuntimeBudget = {
-    requests: Math.max(1, Math.min(ceiling, engagement.maxTotalRequests)),
-    durationMs: Math.min(Number(request.arguments.timeoutMs ?? 300_000) + 5_000, engagement.maxDurationMinutes * 60_000),
-    dataBytes: 512 * 1024 * 1024,
-    concurrency: Math.min(Number(request.arguments.concurrency ?? 4), engagement.maxRequestsPerSecond),
+    requests: requestedRequests,
+    durationMs: reservedDuration,
+    dataBytes: Math.min(MAX_OUTPUT_BYTES, available.dataBytes),
+    concurrency: requestedConcurrency,
     targets: scopedTargets.length,
   };
   try {
@@ -391,9 +441,9 @@ export async function executeReconCapability(
       ...(Object.keys(resolved.env).length ? { env: { ...process.env, ...resolved.env } as Record<string, string> } : {}),
       argv: invocation.argv,
       artifactDirectory,
-      timeoutMs: Number(request.arguments.timeoutMs ?? 300_000),
-      maxStdoutBytes: 32 * 1024 * 1024,
-      maxStderrBytes: 1024 * 1024,
+      timeoutMs: Number(request.arguments.timeoutMs ?? (driver.localArtifact ? LOCAL_ARTIFACT_TIMEOUT_MS : NETWORK_TIMEOUT_MS)),
+      maxStdoutBytes: MAX_STDOUT_BYTES,
+      maxStderrBytes: MAX_STDERR_BYTES,
       ...(invocation.stdin === undefined ? {} : { stdin: invocation.stdin }),
       ...(request.signal ? { signal: request.signal } : {}),
     });
