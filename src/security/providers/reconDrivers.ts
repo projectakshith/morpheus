@@ -71,6 +71,19 @@ export const RECON_TOOL_REQUIREMENTS: Readonly<Record<string, ToolRequirement>> 
     description: "ProjectDiscovery web crawler",
     estimatedBytes: 35_000_000,
   },
+  nmap: {
+    tool: "nmap",
+    executables: ["nmap"],
+    versionArgs: ["--version"],
+    versionPattern: /Nmap version\s+(\d+\.\d+(?:\.\d+)?)/i,
+    packages: { brew: "nmap", apt: "nmap", dnf: "nmap", pacman: "nmap" },
+    description: "Nmap service and version validation",
+    estimatedBytes: 25_000_000,
+    manual: {
+      darwin: "brew install nmap",
+      linux: "Install the nmap package using the host distribution package manager",
+    },
+  },
   naabu: {
     tool: "naabu",
     executables: ["naabu"],
@@ -399,6 +412,87 @@ export const naabuDriver: ReconDriver = {
   },
 };
 
+export interface NmapServiceRecord {
+  host: string;
+  port: number;
+  protocol: string;
+  state: string;
+  service?: string;
+  product?: string;
+  version?: string;
+  confidence?: number;
+}
+
+/** Parses bounded nmap XML output without treating an open port as a finding. */
+export function parseNmapXml(text: string): { records: NmapServiceRecord[]; malformed: number; notes: string[] } {
+  const records: NmapServiceRecord[] = [];
+  let malformed = 0;
+  const notes: string[] = [];
+  const hosts = text.match(/<host(?:\s[^>]*)?>[\s\S]*?<\/host>/gi) ?? [];
+  for (const hostXml of hosts) {
+    const address = /<address\s+[^>]*addr=["']([^"']+)["'][^>]*>/i.exec(hostXml)?.[1];
+    if (!address) { malformed += 1; continue; }
+    const portsXml = /<ports>([\s\S]*?)<\/ports>/i.exec(hostXml)?.[1] ?? "";
+    for (const portXml of portsXml.match(/<port(?:\s[^>]*)?>[\s\S]*?<\/port>/gi) ?? []) {
+      const port = Number(/<port\s+[^>]*portid=["'](\d+)["'][^>]*>/i.exec(portXml)?.[1]);
+      const protocol = /<port\s+[^>]*protocol=["']([^"']+)["'][^>]*>/i.exec(portXml)?.[1] ?? "tcp";
+      const state = /<state\s+[^>]*state=["']([^"']+)["'][^>]*>/i.exec(portXml)?.[1];
+      if (!Number.isInteger(port) || !state) { malformed += 1; continue; }
+      const service = /<service\s+[^>]*name=["']([^"']+)["'][^>]*>/i.exec(portXml)?.[1];
+      const product = /<service\s+[^>]*product=["']([^"']+)["'][^>]*>/i.exec(portXml)?.[1];
+      const version = /<service\s+[^>]*version=["']([^"']+)["'][^>]*>/i.exec(portXml)?.[1];
+      const confidence = Number(/<service\s+[^>]*conf=["'](\d+)["'][^>]*>/i.exec(portXml)?.[1]);
+      records.push({ host: address, port, protocol, state, ...(service ? { service } : {}), ...(product ? { product } : {}), ...(version ? { version } : {}), ...(Number.isInteger(confidence) ? { confidence } : {}) });
+    }
+  }
+  if (!hosts.length) notes.push("nmap returned no host elements");
+  return { records, malformed, notes };
+}
+
+export const nmapDriver: ReconDriver = {
+  id: "nmap",
+  capability: "network.services",
+  executable: "nmap",
+  parserVersion: "1",
+  effects: ["observe", "external"],
+  displayName: "Nmap",
+  schema: {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      hosts: { type: "array", items: HOST, minItems: 1, maxItems: 64, uniqueItems: true },
+      ports: { type: "array", items: { type: "integer", minimum: 1, maximum: 65535 }, minItems: 1, maxItems: 1024, uniqueItems: true },
+      serviceDetection: { type: "boolean" },
+      timeoutMs: { type: "integer", minimum: 5000, maximum: 600000 },
+    },
+    required: ["hosts", "ports"],
+  },
+  requestCeiling(args) {
+    const hosts = asStringArray(args.hosts, "hosts", 64).length;
+    const ports = asStringArray(args.ports, "ports", 1024).length;
+    return Math.max(1, hosts * ports);
+  },
+  build(args) {
+    const hosts = asStringArray(args.hosts, "hosts", 64);
+    const ports = (Array.isArray(args.ports) ? args.ports : []).map(Number).filter(Number.isInteger);
+    if (!hosts.length || !ports.length) throw new Error("hosts and ports are required.");
+    const argv = ["-n", "-Pn", "-T3", "-p", ports.join(","), "-oX", "-"];
+    if (args.serviceDetection !== false) argv.push("-sV", "--version-light");
+    const timeoutMs = Number(args.timeoutMs ?? 120_000);
+    argv.push("--host-timeout", `${Math.max(1, Math.round(timeoutMs / 1000))}s`, ...hosts);
+    return { argv, targets: hosts, requests: hosts.length * ports.length, notes: ["service/version records require independent application-level validation"] };
+  },
+  parse(stdout) {
+    const parsed = parseNmapXml(stdout);
+    const observations = parsed.records.map((record, index) => observation(
+      record.state === "open" ? "network_service" : "network_port_state",
+      `${record.host}:${record.port}/${record.protocol}`,
+      { ...record }, index,
+    ));
+    return { observations, malformed: parsed.malformed, notes: parsed.notes };
+  },
+};
+
 export const katanaDriver: ReconDriver = {
   id: "katana",
   capability: "web.crawl",
@@ -656,6 +750,7 @@ export const RECON_DRIVERS: readonly ReconDriver[] = [
   httpxDriver,
   katanaDriver,
   naabuDriver,
+  nmapDriver,
   ffufDriver,
   nucleiDriver,
   uncoverDriver,
