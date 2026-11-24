@@ -233,6 +233,9 @@ test("apktool receives one derived-output directory and normalizes smali/resourc
   assert.equal(summary?.attributes.smaliFiles, 1);
   assert.equal(summary?.attributes.resourceFiles, 1);
   assert.equal(summary?.attributes.manifestPackage, "com.example.app");
+  const derived = result.artifacts.filter(item => item.kind === "provider-derived");
+  assert.equal(derived.length, 3);
+  assert.ok(derived.every(item => /^[a-f0-9]{64}$/.test(item.sha256)));
 });
 
 test("an Android capability rejects unknown arguments before spawning", async () => {

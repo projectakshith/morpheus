@@ -91,6 +91,56 @@ const NETWORK_TIMEOUT_MS = 300_000;
 const MAX_STDOUT_BYTES = 32 * 1024 * 1024;
 const MAX_STDERR_BYTES = 1024 * 1024;
 const MAX_OUTPUT_BYTES = MAX_STDOUT_BYTES + MAX_STDERR_BYTES;
+const MAX_DERIVED_FILES = 5000;
+const MAX_DERIVED_FILE_BYTES = 8 * 1024 * 1024;
+const MAX_DERIVED_TOTAL_BYTES = 128 * 1024 * 1024;
+
+async function collectDerivedArtifacts(outputDirectory: string): Promise<{
+  artifacts: ReconExecution["artifacts"];
+  notes: string[];
+}> {
+  const artifacts: ReconExecution["artifacts"] = [];
+  const notes: string[] = [];
+  let totalBytes = 0;
+  const root = await fsp.realpath(outputDirectory);
+
+  const walk = async (directory: string, relativeDirectory: string): Promise<void> => {
+    if (artifacts.length >= MAX_DERIVED_FILES || totalBytes >= MAX_DERIVED_TOTAL_BYTES) return;
+    const entries = await fsp.readdir(directory, { withFileTypes: true });
+    for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+      if (artifacts.length >= MAX_DERIVED_FILES || totalBytes >= MAX_DERIVED_TOTAL_BYTES) break;
+      if (entry.isSymbolicLink()) continue;
+      const absolute = path.join(directory, entry.name);
+      const relative = relativeDirectory ? `${relativeDirectory}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        await walk(absolute, relative);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      const real = await fsp.realpath(absolute);
+      const realRelative = path.relative(root, real);
+      if (realRelative.startsWith("..") || path.isAbsolute(realRelative)) continue;
+      const stat = await fsp.stat(real);
+      if (stat.size > MAX_DERIVED_FILE_BYTES || totalBytes + stat.size > MAX_DERIVED_TOTAL_BYTES) {
+        notes.push(`derived artifact omitted due to size cap: ${relative}`);
+        continue;
+      }
+      const bytes = await fsp.readFile(real);
+      artifacts.push({
+        kind: "provider-derived",
+        path: real,
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+        sizeBytes: bytes.byteLength,
+      });
+      totalBytes += bytes.byteLength;
+    }
+  };
+
+  await walk(root, "");
+  if (artifacts.length >= MAX_DERIVED_FILES) notes.push(`derived artifact count capped at ${MAX_DERIVED_FILES}`);
+  if (totalBytes >= MAX_DERIVED_TOTAL_BYTES) notes.push(`derived artifact bytes capped at ${MAX_DERIVED_TOTAL_BYTES}`);
+  return { artifacts, notes };
+}
 
 const ledgers = new Map<string, BudgetLedger>();
 
@@ -551,6 +601,16 @@ export async function executeReconCapability(
       notes: [`parser failed: ${error instanceof Error ? error.message : String(error)}`],
     };
     failure ??= { code: "PARSER_FAILURE", message: error instanceof Error ? error.message : String(error) };
+  }
+  if (invocation.writesFiles) {
+    try {
+      const derived = await collectDerivedArtifacts(outputDirectory);
+      artifacts.push(...derived.artifacts);
+      parsed.notes.push(...derived.notes);
+    } catch (error) {
+      failure ??= { code: "DERIVED_ARTIFACTS_FAILED", message: error instanceof Error ? error.message : String(error) };
+      parsed.notes.push(`derived artifact collection failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
   for (const target of scopedTargets) coverage.attempted.push(target);
 
