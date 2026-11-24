@@ -366,8 +366,13 @@ function describeType(schema: ToolParameterSchema): string {
  * Never coerces, mutates, or fills defaults in the caller's arguments.
  */
 export function validateToolArguments(tool: ToolDefinition, args: Record<string, unknown>): ToolArgumentDiagnostic[] {
-  const state: ValidateState = { root: tool.parameters, diagnostics: [], seen: new Set() };
-  validateValue(args, tool.parameters, "", state);
+  return validateSchemaArguments(tool.parameters, args);
+}
+
+/** Validate arguments against a bare JSON Schema root (provider driver schemas). */
+export function validateSchemaArguments(schema: ToolParameterSchema, args: Record<string, unknown>): ToolArgumentDiagnostic[] {
+  const state: ValidateState = { root: schema, diagnostics: [], seen: new Set() };
+  validateValue(args, schema, "", state);
   return state.diagnostics;
 }
 

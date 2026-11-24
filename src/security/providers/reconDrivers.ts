@@ -1,0 +1,602 @@
+import type { ToolParameterSchema } from "../../core/types";
+import type { SecurityEffect } from "../runtime/contracts";
+import { salvageJsonLines } from "../runtime/jsonl";
+
+export type ObservationConfidence = "OBSERVED" | "DERIVED";
+
+export interface NormalizedObservation {
+  kind: string;
+  confidence: ObservationConfidence;
+  key: string;
+  target: string;
+  attributes: Record<string, unknown>;
+  recordIndex: number;
+}
+
+export interface ProviderInvocation {
+  argv: string[];
+  stdin?: string;
+  targets: string[];
+  requests: number;
+  notes: string[];
+}
+
+export interface ProviderParseResult {
+  observations: NormalizedObservation[];
+  malformed: number;
+  notes: string[];
+}
+
+export interface ReconDriver {
+  id: string;
+  capability: string;
+  executable: string;
+  parserVersion: string;
+  effects: readonly SecurityEffect[];
+  displayName: string;
+  schema: ToolParameterSchema;
+  build(args: Record<string, unknown>, context: DriverBuildContext): ProviderInvocation;
+  parse(stdout: string): ProviderParseResult;
+  /** Maximum requests a single invocation may consume. */
+  requestCeiling(args: Record<string, unknown>): number;
+}
+
+export interface DriverBuildContext {
+  /** Absolute directory allowed to hold operator-supplied wordlists (ffuf only). */
+  wordlistRoot?: string;
+}
+
+const HOST = { type: "string", format: "hostname", maxLength: 253 } as const;
+const HOST_REF = { type: "string", minLength: 1, maxLength: 253 } as const;
+
+function asStringArray(value: unknown, label: string, limit: number): string[] {
+  const values = Array.isArray(value) ? value : [];
+  const cleaned = values.map(item => String(item).trim()).filter(Boolean);
+  if (cleaned.length > limit) throw new Error(`${label} accepts at most ${limit} entries.`);
+  return [...new Set(cleaned)];
+}
+
+function observation(
+  kind: string,
+  target: string,
+  attributes: Record<string, unknown>,
+  recordIndex: number,
+  confidence: ObservationConfidence = "OBSERVED",
+): NormalizedObservation {
+  return { kind, confidence, key: `${kind}:${target}:${JSON.stringify(attributes)}`, target, attributes, recordIndex };
+}
+
+function record(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+
+function strings(value: unknown): string[] {
+  if (Array.isArray(value)) return value.map(item => String(item)).filter(Boolean);
+  if (typeof value === "string" && value) return [value];
+  return [];
+}
+
+function numbers(value: unknown): number[] {
+  return Array.isArray(value) ? value.map(Number).filter(Number.isFinite) : [];
+}
+
+const DNS_RECORD_FIELDS = ["a", "aaaa", "cname", "mx", "ns", "txt", "soa", "caa", "srv"] as const;
+export type DnsRecordType = (typeof DNS_RECORD_FIELDS)[number];
+
+export const dnsxDriver: ReconDriver = {
+  id: "dnsx",
+  capability: "dns.resolve",
+  executable: "dnsx",
+  parserVersion: "1",
+  effects: ["observe", "external"],
+  displayName: "dnsx",
+  schema: {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      names: { type: "array", items: HOST, minItems: 1, maxItems: 256, uniqueItems: true },
+      recordTypes: {
+        type: "array",
+        items: { type: "string", enum: [...DNS_RECORD_FIELDS] },
+        minItems: 1,
+        maxItems: DNS_RECORD_FIELDS.length,
+        uniqueItems: true,
+      },
+      timeoutMs: { type: "integer", minimum: 1000, maximum: 120000 },
+      concurrency: { type: "integer", minimum: 1, maximum: 50 },
+    },
+    required: ["names"],
+  },
+  requestCeiling(args) {
+    const names = asStringArray(args.names, "names", 256).length;
+    const types = Array.isArray(args.recordTypes) ? args.recordTypes.length : 3;
+    return Math.max(1, names * Math.max(1, types));
+  },
+  build(args) {
+    const names = asStringArray(args.names, "names", 256);
+    if (!names.length) throw new Error("names must contain at least one hostname.");
+    const requested = asStringArray(args.recordTypes, "recordTypes", DNS_RECORD_FIELDS.length) as DnsRecordType[];
+    const recordTypes = (requested.length ? requested : ["a", "aaaa", "cname"]).filter(
+      (value): value is DnsRecordType => (DNS_RECORD_FIELDS as readonly string[]).includes(value),
+    );
+    if (!recordTypes.length) throw new Error("recordTypes must contain a supported DNS record type.");
+    const timeoutMs = Number(args.timeoutMs ?? 30_000);
+    const argv = ["-json", "-silent", "-resp", "-timeout", String(Math.max(1, Math.round(timeoutMs / 1000)))];
+    for (const type of recordTypes) argv.push(`-${type}`);
+    const notes: string[] = [];
+    if (asStringArray(args.names, "names", 256).length > 64) notes.push("large name set resolved in one invocation");
+    return { argv, stdin: `${names.join("\n")}\n`, targets: names, requests: names.length * recordTypes.length, notes };
+  },
+  parse(stdout) {
+    const salvage = salvageJsonLines<Record<string, unknown>>(stdout);
+    const observations: NormalizedObservation[] = [];
+    salvage.records.forEach((raw, index) => {
+      const host = String(raw.host ?? "").toLowerCase();
+      if (!host) return;
+      const status = typeof raw.status_code === "string" ? raw.status_code : undefined;
+      const addresses = strings(raw.a);
+      const v6 = strings(raw.aaaa);
+      const cname = strings(raw.cname);
+      if (addresses.length) observations.push(observation("dns_a", host, { addresses }, index));
+      if (v6.length) observations.push(observation("dns_aaaa", host, { addresses: v6 }, index));
+      if (cname.length) observations.push(observation("dns_cname", host, { targets: cname }, index));
+      for (const kind of DNS_RECORD_FIELDS) {
+        if (kind === "a" || kind === "aaaa" || kind === "cname") continue;
+        const values = strings(raw[kind]);
+        if (values.length) observations.push(observation(`dns_${kind}`, host, { values }, index));
+      }
+      if (status && status !== "NOERROR") {
+        observations.push(observation("dns_status", host, { status }, index));
+      }
+    });
+    const resolved = new Set(observations.map(item => item.target));
+    const unresolved = salvage.records
+      .map(raw => String(raw.host ?? "").toLowerCase())
+      .filter(host => host && !resolved.has(host));
+    for (const host of [...new Set(unresolved)]) {
+      observations.push(observation("dns_unresolved", host, { reason: "no records returned" }, -1, "DERIVED"));
+    }
+    return { observations, malformed: salvage.malformed, notes: [] };
+  },
+};
+
+export const subfinderDriver: ReconDriver = {
+  id: "subfinder",
+  capability: "subdomains.passive",
+  executable: "subfinder",
+  parserVersion: "1",
+  effects: ["observe", "external"],
+  displayName: "subfinder",
+  schema: {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      domain: HOST,
+      recursive: { type: "boolean" },
+      sources: { type: "array", items: { type: "string", pattern: "^[a-z0-9_-]{1,40}$" }, maxItems: 20, uniqueItems: true },
+      timeoutMs: { type: "integer", minimum: 5000, maximum: 300000 },
+    },
+    required: ["domain"],
+  },
+  requestCeiling() {
+    return 1;
+  },
+  build(args) {
+    const domain = String(args.domain ?? "").trim().toLowerCase();
+    if (!domain) throw new Error("domain is required.");
+    const argv = ["-d", domain, "-json", "-silent"];
+    if (args.recursive === true) argv.push("-recursive");
+    const sources = asStringArray(args.sources, "sources", 20);
+    if (sources.length) argv.push("-sources", sources.join(","));
+    const timeoutMs = Number(args.timeoutMs ?? 120_000);
+    argv.push("-timeout", String(Math.max(1, Math.ceil(timeoutMs / 1000))));
+    const notes = ["passive enumeration; discovered hosts remain candidates until scope-validated"];
+    return { argv, targets: [domain], requests: 1, notes };
+  },
+  parse(stdout) {
+    const salvage = salvageJsonLines<Record<string, unknown>>(stdout);
+    const observations: NormalizedObservation[] = [];
+    salvage.records.forEach((raw, index) => {
+      const host = String(raw.host ?? "").trim().toLowerCase();
+      if (!host) return;
+      const source = typeof raw.source === "string" ? raw.source : undefined;
+      const input = typeof raw.input === "string" ? raw.input : undefined;
+      observations.push(observation("subdomain", host, {
+        ...(source ? { source } : {}),
+        ...(input ? { parent: input } : {}),
+      }, index, "DERIVED"));
+    });
+    return { observations, malformed: salvage.malformed, notes: ["subdomains require DNS or HTTP verification before use"] };
+  },
+};
+
+export const httpxDriver: ReconDriver = {
+  id: "httpx",
+  capability: "http.probe",
+  executable: "httpx",
+  parserVersion: "1",
+  effects: ["observe", "external"],
+  displayName: "httpx",
+  schema: {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      targets: { type: "array", items: HOST_REF, minItems: 1, maxItems: 256, uniqueItems: true },
+      ports: { type: "array", items: { type: "integer", minimum: 1, maximum: 65535 }, maxItems: 32, uniqueItems: true },
+      followRedirects: { type: "boolean" },
+      maxRedirects: { type: "integer", minimum: 0, maximum: 10 },
+      includeTls: { type: "boolean" },
+      includeTechnologies: { type: "boolean" },
+      timeoutMs: { type: "integer", minimum: 1000, maximum: 120000 },
+      concurrency: { type: "integer", minimum: 1, maximum: 50 },
+    },
+    required: ["targets"],
+  },
+  requestCeiling(args) {
+    const targets = asStringArray(args.targets, "targets", 256).length;
+    const ports = Array.isArray(args.ports) && args.ports.length ? args.ports.length : 1;
+    return Math.max(1, targets * ports * 2);
+  },
+  build(args) {
+    const targets = asStringArray(args.targets, "targets", 256);
+    if (!targets.length) throw new Error("targets must contain at least one host or URL.");
+    const argv = ["-json", "-silent", "-sc", "-cl", "-title", "-td", "-server", "-timeout", String(Math.max(1, Math.round(Number(args.timeoutMs ?? 10_000) / 1000)))];
+    if (args.followRedirects !== false) argv.push("-follow-redirects", "-max-redirects", String(Number(args.maxRedirects ?? 3)));
+    if (args.includeTls !== false) argv.push("-tls-grab");
+    const ports = Array.isArray(args.ports) ? args.ports.map(Number).filter(Number.isInteger) : [];
+    if (ports.length) argv.push("-ports", ports.join(","));
+    const concurrency = Number(args.concurrency ?? 10);
+    if (Number.isInteger(concurrency)) argv.push("-threads", String(Math.min(50, Math.max(1, concurrency))));
+    return { argv, stdin: `${targets.join("\n")}\n`, targets, requests: targets.length, notes: [] };
+  },
+  parse(stdout) {
+    const salvage = salvageJsonLines<Record<string, unknown>>(stdout);
+    const observations: NormalizedObservation[] = [];
+    salvage.records.forEach((raw, index) => {
+      const url = String(raw.url ?? raw.input ?? "");
+      if (!url) return;
+      const attributes: Record<string, unknown> = {};
+      if (typeof raw.status_code === "number") attributes.status = raw.status_code;
+      if (typeof raw.content_length === "number") attributes.contentLength = raw.content_length;
+      if (typeof raw.title === "string" && raw.title) attributes.title = raw.title;
+      if (typeof raw.webserver === "string" && raw.webserver) attributes.server = raw.webserver;
+      const tech = strings(raw.tech);
+      if (tech.length) attributes.technologies = tech;
+      if (typeof raw.host === "string" && raw.host) attributes.host = raw.host;
+      const tls = record(raw.tls);
+      const tlsAttributes: Record<string, unknown> = {};
+      if (typeof tls.subject_cn === "string") tlsAttributes.subjectCn = tls.subject_cn;
+      if (typeof tls.issuer_cn === "string") tlsAttributes.issuerCn = tls.issuer_cn;
+      const san = strings(tls.subject_an);
+      if (san.length) tlsAttributes.subjectAltNames = san;
+      if (Object.keys(tlsAttributes).length) attributes.tls = tlsAttributes;
+      if (typeof raw.final_url === "string" && raw.final_url !== url) attributes.redirectedTo = raw.final_url;
+      observations.push(observation("http_service", url, attributes, index));
+    });
+    return { observations, malformed: salvage.malformed, notes: [] };
+  },
+};
+
+export const naabuDriver: ReconDriver = {
+  id: "naabu",
+  capability: "network.ports",
+  executable: "naabu",
+  parserVersion: "1",
+  effects: ["observe", "external"],
+  displayName: "naabu",
+  schema: {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      hosts: { type: "array", items: HOST, minItems: 1, maxItems: 64, uniqueItems: true },
+      ports: { type: "array", items: { type: "integer", minimum: 1, maximum: 65535 }, maxItems: 1024, uniqueItems: true },
+      topPorts: { type: "string", enum: ["100", "1000", "full"] },
+      scanType: { type: "string", enum: ["connect", "syn"] },
+      rate: { type: "integer", minimum: 1, maximum: 5000 },
+      timeoutMs: { type: "integer", minimum: 5000, maximum: 600000 },
+    },
+    required: ["hosts"],
+  },
+  requestCeiling(args) {
+    const hosts = asStringArray(args.hosts, "hosts", 64).length;
+    const ports = Array.isArray(args.ports) && args.ports.length ? args.ports.length : Number(args.topPorts ?? 100) || 100;
+    return Math.max(1, hosts * ports);
+  },
+  build(args) {
+    const hosts = asStringArray(args.hosts, "hosts", 64);
+    if (!hosts.length) throw new Error("hosts must contain at least one hostname or address.");
+    const argv = ["-json", "-silent", "-no-color"];
+    const ports = Array.isArray(args.ports) ? args.ports.map(Number).filter(Number.isInteger) : [];
+    if (ports.length) argv.push("-p", ports.join(","));
+    else argv.push("-top-ports", String(args.topPorts ?? "100"));
+    if (args.scanType === "syn") argv.push("-s", "s");
+    const rate = Number(args.rate ?? 500);
+    if (Number.isInteger(rate)) argv.push("-rate", String(Math.min(5000, Math.max(1, rate))));
+    argv.push("-timeout", String(Math.max(1, Math.round(Number(args.timeoutMs ?? 120_000) / 1000))));
+    const notes = ["open ports are observations, not identified services"];
+    return { argv, stdin: `${hosts.join("\n")}\n`, targets: hosts, requests: hosts.length, notes };
+  },
+  parse(stdout) {
+    const salvage = salvageJsonLines<Record<string, unknown>>(stdout);
+    const observations: NormalizedObservation[] = [];
+    salvage.records.forEach((raw, index) => {
+      const port = Number(raw.port);
+      const host = String(raw.host ?? raw.ip ?? "");
+      if (!host || !Number.isInteger(port)) return;
+      observations.push(observation("open_port", `${host}:${port}`, {
+        host,
+        port,
+        protocol: typeof raw.protocol === "string" ? raw.protocol : "tcp",
+        ...(typeof raw.ip === "string" ? { address: raw.ip } : {}),
+        ...(raw.tls === true ? { tls: true } : {}),
+      }, index));
+    });
+    return { observations, malformed: salvage.malformed, notes: ["service identification requires a follow-up protocol probe"] };
+  },
+};
+
+export const katanaDriver: ReconDriver = {
+  id: "katana",
+  capability: "web.crawl",
+  executable: "katana",
+  parserVersion: "1",
+  effects: ["observe", "external"],
+  displayName: "katana",
+  schema: {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      targets: { type: "array", items: HOST_REF, minItems: 1, maxItems: 32, uniqueItems: true },
+      maxDepth: { type: "integer", minimum: 1, maximum: 10 },
+      maxUrls: { type: "integer", minimum: 1, maximum: 10000 },
+      javascript: { type: "boolean" },
+      formExtraction: { type: "boolean" },
+      timeoutMs: { type: "integer", minimum: 5000, maximum: 600000 },
+      concurrency: { type: "integer", minimum: 1, maximum: 50 },
+    },
+    required: ["targets"],
+  },
+  requestCeiling(args) {
+    return Math.min(10_000, Math.max(1, Number(args.maxUrls ?? 500)));
+  },
+  build(args) {
+    const targets = asStringArray(args.targets, "targets", 32);
+    if (!targets.length) throw new Error("targets must contain at least one URL.");
+    const argv = ["-jsonl", "-silent", "-no-color", "-d", String(Number(args.maxDepth ?? 3)), "-timeout", String(Math.max(1, Math.round(Number(args.timeoutMs ?? 120_000) / 1000)))];
+    if (args.javascript !== false) argv.push("-jc");
+    if (args.formExtraction !== false) argv.push("-fx");
+    argv.push("-c", String(Math.min(50, Math.max(1, Number(args.concurrency ?? 10)))));
+    argv.push("-u", targets[0]);
+    const notes = targets.length > 1 ? ["katana crawls one seed per invocation; only the first target was used"] : [];
+    return { argv, targets: [targets[0]], requests: Math.min(10_000, Math.max(1, Number(args.maxUrls ?? 500))), notes };
+  },
+  parse(stdout) {
+    const salvage = salvageJsonLines<Record<string, unknown>>(stdout);
+    const observations: NormalizedObservation[] = [];
+    salvage.records.forEach((raw, index) => {
+      const request = record(raw.request);
+      const response = record(raw.response);
+      const endpoint = String(request.endpoint ?? "");
+      if (!endpoint) return;
+      const attributes: Record<string, unknown> = { method: typeof request.method === "string" ? request.method : "GET" };
+      if (typeof response.status_code === "number") attributes.status = response.status_code;
+      if (typeof response.content_type === "string") attributes.contentType = response.content_type;
+      const tech = strings(response.technologies);
+      if (tech.length) attributes.technologies = tech;
+      observations.push(observation("web_route", endpoint, attributes, index));
+    });
+    return { observations, malformed: salvage.malformed, notes: [] };
+  },
+};
+
+export const uncoverDriver: ReconDriver = {
+  id: "uncover",
+  capability: "internet.assets",
+  executable: "uncover",
+  parserVersion: "1",
+  effects: ["observe", "external"],
+  displayName: "uncover",
+  schema: {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      query: { type: "string", minLength: 3, maxLength: 512 },
+      engines: {
+        type: "array",
+        items: { type: "string", enum: ["shodan", "censys", "fofa", "netlas", "quake", "hunter", "zoomeye", "criminalip"] },
+        minItems: 1,
+        maxItems: 8,
+        uniqueItems: true,
+      },
+      limit: { type: "integer", minimum: 1, maximum: 200 },
+      timeoutMs: { type: "integer", minimum: 5000, maximum: 120000 },
+    },
+    required: ["query", "engines"],
+  },
+  requestCeiling(args) {
+    return Math.max(1, Number(args.limit ?? 100));
+  },
+  build(args) {
+    const query = String(args.query ?? "").trim();
+    if (!query) throw new Error("query is required.");
+    const engines = asStringArray(args.engines, "engines", 8);
+    if (!engines.length) throw new Error("at least one engine is required.");
+    const limit = Number(args.limit ?? 100);
+    const argv = ["-q", query, "-json", "-silent", "-e", engines.join(","), "-limit", String(Math.min(200, Math.max(1, limit)))];
+    const notes = ["third-party asset data; results are candidates, never in-scope by default"];
+    return { argv, targets: [query], requests: Math.min(200, Math.max(1, limit)), notes };
+  },
+  parse(stdout) {
+    const salvage = salvageJsonLines<Record<string, unknown>>(stdout);
+    const observations: NormalizedObservation[] = [];
+    salvage.records.forEach((raw, index) => {
+      const host = String(raw.host ?? "").trim();
+      if (!host) return;
+      const attributes: Record<string, unknown> = {};
+      if (typeof raw.ip === "string") attributes.address = raw.ip;
+      if (raw.port !== undefined) attributes.port = Number(raw.port);
+      if (typeof raw.app === "string" && raw.app) attributes.application = raw.app;
+      if (typeof raw.source === "string" && raw.source) attributes.source = raw.source;
+      observations.push(observation("internet_asset", host, attributes, index, "DERIVED"));
+    });
+    return { observations, malformed: salvage.malformed, notes: ["asset requires scope validation before any probe"] };
+  },
+};
+
+export interface NucleiTemplateSelection {
+  templateIds: string[];
+  tags: string[];
+  severities: string[];
+}
+
+export const nucleiDriver: ReconDriver = {
+  id: "nuclei",
+  capability: "vulnerabilities.scan",
+  executable: "nuclei",
+  parserVersion: "1",
+  effects: ["observe", "external"],
+  displayName: "nuclei",
+  schema: {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      targets: { type: "array", items: HOST_REF, minItems: 1, maxItems: 128, uniqueItems: true },
+      templateIds: { type: "array", items: { type: "string", pattern: "^[a-zA-Z0-9_.:/-]{1,200}$" }, maxItems: 64, uniqueItems: true },
+      tags: { type: "array", items: { type: "string", pattern: "^[a-z0-9_,-]{1,80}$" }, maxItems: 32, uniqueItems: true },
+      severity: {
+        type: "array",
+        items: { type: "string", enum: ["info", "low", "medium", "high", "critical"] },
+        minItems: 1,
+        maxItems: 5,
+        uniqueItems: true,
+      },
+      rateLimit: { type: "integer", minimum: 1, maximum: 500 },
+      concurrency: { type: "integer", minimum: 1, maximum: 50 },
+      timeoutMs: { type: "integer", minimum: 5000, maximum: 600000 },
+    },
+    required: ["targets", "severity"],
+  },
+  requestCeiling(args) {
+    const targets = asStringArray(args.targets, "targets", 128).length;
+    const templates = Array.isArray(args.templateIds) && args.templateIds.length ? args.templateIds.length : 200;
+    return Math.max(1, targets * Math.min(templates, 500));
+  },
+  build(args) {
+    const targets = asStringArray(args.targets, "targets", 128);
+    if (!targets.length) throw new Error("targets must contain at least one host or URL.");
+    const severities = asStringArray(args.severity, "severity", 5);
+    if (!severities.length) throw new Error("severity must contain at least one level.");
+    const argv = ["-jsonl", "-silent", "-no-color", "-severity", severities.join(",")];
+    const templateIds = asStringArray(args.templateIds, "templateIds", 64);
+    if (templateIds.length) argv.push("-t", templateIds.join(","));
+    const tags = asStringArray(args.tags, "tags", 32);
+    if (tags.length) argv.push("-tags", tags.join(","));
+    argv.push("-rate-limit", String(Math.min(500, Math.max(1, Number(args.rateLimit ?? 50)))));
+    argv.push("-c", String(Math.min(50, Math.max(1, Number(args.concurrency ?? 10)))));
+    argv.push("-timeout", String(Math.max(1, Math.round(Number(args.timeoutMs ?? 300_000) / 1000))));
+    const notes = templateIds.length || tags.length ? [] : ["no template selector supplied; severity filter only"];
+    return { argv, stdin: `${targets.join("\n")}\n`, targets, requests: Math.max(1, Number(args.rateLimit ?? 50)), notes };
+  },
+  parse(stdout) {
+    const salvage = salvageJsonLines<Record<string, unknown>>(stdout);
+    const observations: NormalizedObservation[] = [];
+    salvage.records.forEach((raw, index) => {
+      const matchedAt = String(raw["matched-at"] ?? raw.host ?? "");
+      if (!matchedAt) return;
+      const info = record(raw.info);
+      const templateId = String(raw["template-id"] ?? "");
+      const attributes: Record<string, unknown> = {
+        templateId,
+        severity: typeof info.severity === "string" ? info.severity : "unknown",
+        name: typeof info.name === "string" ? info.name : templateId,
+        ...(typeof raw.type === "string" ? { matcherType: raw.type } : {}),
+        ...(typeof raw["matcher-name"] === "string" ? { matcherName: raw["matcher-name"] } : {}),
+      };
+      const references = strings(info.reference);
+      if (references.length) attributes.references = references.slice(0, 5);
+      const tags = strings(info.tags);
+      if (tags.length) attributes.tags = tags;
+      observations.push(observation("vulnerability_lead", matchedAt, attributes, index, "DERIVED"));
+    });
+    return { artifactsOnly: true, observations, malformed: salvage.malformed, notes: ["template matches are leads requiring effect-specific verification"] } as ProviderParseResult;
+  },
+};
+
+export const ffufDriver: ReconDriver = {
+  id: "ffuf",
+  capability: "web.content-discovery",
+  executable: "ffuf",
+  parserVersion: "1",
+  effects: ["observe", "external"],
+  displayName: "ffuf",
+  schema: {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      baseUrl: HOST_REF,
+      wordlist: { type: "string", pattern: "^[A-Za-z0-9._-]{1,120}$" },
+      method: { type: "string", enum: ["GET", "HEAD", "POST"] },
+      extensions: { type: "array", items: { type: "string", pattern: "^[a-z0-9]{1,10}$" }, maxItems: 10, uniqueItems: true },
+      matchStatus: { type: "array", items: { type: "integer", minimum: 100, maximum: 599 }, maxItems: 20, uniqueItems: true },
+      filterStatus: { type: "array", items: { type: "integer", minimum: 100, maximum: 599 }, maxItems: 20, uniqueItems: true },
+      rate: { type: "integer", minimum: 1, maximum: 500 },
+      timeoutMs: { type: "integer", minimum: 5000, maximum: 600000 },
+    },
+    required: ["baseUrl", "wordlist"],
+  },
+  requestCeiling(args) {
+    return Math.max(1, Number(args.rate ?? 50) * 60);
+  },
+  build(args, context) {
+    const baseUrl = String(args.baseUrl ?? "").trim();
+    if (!baseUrl) throw new Error("baseUrl is required.");
+    const wordlist = String(args.wordlist ?? "").trim();
+    if (!/^[A-Za-z0-9._-]{1,120}$/.test(wordlist)) throw new Error("wordlist must be a bare filename from the operator wordlist directory.");
+    if (!context.wordlistRoot) throw new Error("No operator wordlist directory is configured for this workspace.");
+    const url = baseUrl.includes("FUZZ") ? baseUrl : `${baseUrl.replace(/\/+$/, "")}/FUZZ`;
+    const argv = ["-u", url, "-w", `${context.wordlistRoot}/${wordlist}`, "-json", "-s", "-noninteractive"];
+    if (args.method) argv.push("-X", String(args.method));
+    const extensions = asStringArray(args.extensions, "extensions", 10);
+    if (extensions.length) argv.push("-e", extensions.map(ext => `.${ext}`).join(","));
+    const match = Array.isArray(args.matchStatus) ? args.matchStatus.map(Number).filter(Number.isInteger) : [];
+    const filter = Array.isArray(args.filterStatus) ? args.filterStatus.map(Number).filter(Number.isInteger) : [];
+    argv.push("-mc", (match.length ? match : [200, 204, 301, 302, 307, 401, 403]).join(","));
+    if (filter.length) argv.push("-fc", filter.join(","));
+    argv.push("-rate", String(Math.min(500, Math.max(1, Number(args.rate ?? 50)))));
+    argv.push("-maxtime", String(Math.max(1, Math.round(Number(args.timeoutMs ?? 300_000) / 1000))));
+    return { argv, targets: [baseUrl], requests: Math.max(1, Number(args.rate ?? 50) * 60), notes: ["content discovery results are observations, not findings"] };
+  },
+  parse(stdout) {
+    const salvage = salvageJsonLines<Record<string, unknown>>(stdout);
+    const observations: NormalizedObservation[] = [];
+    salvage.records.forEach((raw, index) => {
+      const url = String(raw.url ?? "");
+      if (!url) return;
+      const input = record(raw.input);
+      const attributes: Record<string, unknown> = {};
+      if (typeof raw.status === "number") attributes.status = raw.status;
+      if (typeof raw.length === "number") attributes.contentLength = raw.length;
+      if (typeof raw.words === "number") attributes.words = raw.words;
+      if (typeof raw.lines === "number") attributes.lines = raw.lines;
+      if (Object.keys(input).length) attributes.input = input;
+      if (typeof raw.redirectlocation === "string" && raw.redirectlocation) attributes.redirectLocation = raw.redirectlocation;
+      observations.push(observation("web_resource", url, attributes, index));
+    });
+    return { observations, malformed: salvage.malformed, notes: [] };
+  },
+};
+
+export const RECON_DRIVERS: readonly ReconDriver[] = [
+  subfinderDriver,
+  dnsxDriver,
+  httpxDriver,
+  katanaDriver,
+  naabuDriver,
+  ffufDriver,
+  nucleiDriver,
+  uncoverDriver,
+];
+
+export function driverFor(capability: string, providerId?: string): ReconDriver | undefined {
+  return RECON_DRIVERS.find(driver => driver.capability === capability && (!providerId || driver.id === providerId));
+}

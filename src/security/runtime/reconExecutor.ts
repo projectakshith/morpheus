@@ -1,0 +1,440 @@
+import path from "node:path";
+import { createHash } from "node:crypto";
+import { checkTarget, loadEngagement, type Engagement } from "../../core/engagement";
+import { assertPublicResolution } from "../../core/network";
+import { validateSchemaArguments, type ToolArgumentDiagnostic } from "../../core/toolArguments";
+import { BudgetLedger, type RuntimeBudget } from "./budgetLedger";
+import { runBoundedProcess, type BoundedProcessResult } from "./processRunner";
+import { driverFor, type NormalizedObservation, type ReconDriver } from "../providers/reconDrivers";
+import { createReconProviderCatalog, RECON_PROVIDER_PROBES } from "../reconProviders";
+import { discoverProviders } from "../providerDiscovery";
+import { writeEvidenceFile, defaultEvidenceRoot } from "../../tools/security";
+import type { Coverage } from "./contracts";
+
+export type RunnerOutcome = "success" | "partial" | "empty" | "blocked" | "failed" | "timed_out" | "cancelled";
+
+export interface ProviderDiagnostic {
+  code: string;
+  message: string;
+  path?: string;
+  correction?: string;
+}
+
+export interface SuggestedAction {
+  capability: string;
+  rationale: string;
+  arguments: Record<string, unknown>;
+}
+
+export interface ReconExecution {
+  schemaVersion: 1;
+  invocationId: string;
+  status: RunnerOutcome;
+  capability: string;
+  provider: { id: string; version?: string; parserVersion: string };
+  summary: string;
+  observations: NormalizedObservation[];
+  counts: { observations: number; malformed: number; targetsAttempted: number; targetsResolved: number };
+  coverage: Coverage;
+  artifacts: Array<{ kind: string; path: string; sha256: string; sizeBytes: number }>;
+  diagnostics: ProviderDiagnostic[];
+  suggestedNextActions: SuggestedAction[];
+  budget: { reserved: RuntimeBudget; actual: RuntimeBudget };
+  evidencePath?: string;
+  startedAt: string;
+  completedAt: string;
+}
+
+export interface ReconExecutionDeps {
+  loadEngagement?: (cwd: string) => Promise<Engagement | null>;
+  discover?: typeof discoverProviders;
+  runProcess?: typeof runBoundedProcess;
+  resolveHost?: (host: string) => Promise<string[]>;
+  evidenceRoot?: string;
+  wordlistRoot?: string;
+  ledgerFor?: (engagement: Engagement) => BudgetLedger;
+  writeEvidence?: (host: string, payload: unknown, invocationId: string) => Promise<string>;
+  now?: () => number;
+}
+
+const DEFAULT_ARTIFACT_ROOT = () => path.join(defaultEvidenceRoot(), "_artifacts");
+const ledgers = new Map<string, BudgetLedger>();
+
+function ledgerForEngagement(engagement: Engagement): BudgetLedger {
+  const existing = ledgers.get(engagement.id);
+  if (existing) return existing;
+  const ledger = new BudgetLedger({
+    requests: engagement.maxTotalRequests,
+    durationMs: engagement.maxDurationMinutes * 60_000,
+    dataBytes: 512 * 1024 * 1024,
+    concurrency: engagement.maxRequestsPerSecond,
+    targets: 10_000,
+  });
+  ledgers.set(engagement.id, ledger);
+  return ledger;
+}
+
+/** Test hook: forget cached budgets so fixtures stay independent. */
+export function resetBudgetLedgers(): void {
+  ledgers.clear();
+}
+
+function emptyCoverage(intended: string[]): Coverage {
+  return {
+    schemaVersion: 1,
+    intended: [...new Set(intended)].sort(),
+    attempted: [],
+    completed: [],
+    skipped: [],
+    unresolved: [],
+    blindSpots: [],
+  };
+}
+
+function hostOf(target: string): string {
+  const raw = String(target ?? "").trim();
+  try {
+    return new URL(raw.includes("://") ? raw : `http://${raw}`).hostname.toLowerCase();
+  } catch {
+    return raw.toLowerCase();
+  }
+}
+
+async function defaultResolveHost(host: string): Promise<string[]> {
+  const dns = await import("node:dns/promises");
+  try {
+    return (await dns.lookup(host, { all: true, verbatim: true })).map(item => item.address);
+  } catch {
+    return [];
+  }
+}
+
+function scopeFilter(engagement: Engagement, targets: string[]): { allowed: string[]; rejected: Array<{ target: string; reason: string }> } {
+  const allowed: string[] = [];
+  const rejected: Array<{ target: string; reason: string }> = [];
+  for (const target of targets) {
+    const decision = checkTarget(engagement, target, "GET");
+    if (decision.allowed) allowed.push(target);
+    else rejected.push({ target, reason: decision.reason ?? "out of scope" });
+  }
+  return { allowed, rejected };
+}
+
+function suggest(driver: ReconDriver, observations: NormalizedObservation[]): SuggestedAction[] {
+  const suggestions: SuggestedAction[] = [];
+  if (driver.capability === "subdomains.passive") {
+    const hosts = observations.filter(item => item.kind === "subdomain").map(item => item.target).slice(0, 64);
+    if (hosts.length) {
+      suggestions.push({ capability: "dns.resolve", rationale: "verify passive subdomains resolve before any HTTP probe", arguments: { names: hosts } });
+      suggestions.push({ capability: "http.probe", rationale: "fingerprint live HTTP services on confirmed hosts", arguments: { targets: hosts.slice(0, 32) } });
+    }
+  }
+  if (driver.capability === "dns.resolve") {
+    const hosts = observations.filter(item => item.kind === "dns_a" || item.kind === "dns_cname").map(item => item.target).slice(0, 64);
+    if (hosts.length) suggestions.push({ capability: "http.probe", rationale: "resolved hosts are candidates for HTTP fingerprinting", arguments: { targets: hosts.slice(0, 32) } });
+  }
+  if (driver.capability === "http.probe") {
+    const urls = observations.filter(item => item.kind === "http_service").map(item => item.target).slice(0, 32);
+    if (urls.length) {
+      suggestions.push({ capability: "web.crawl", rationale: "enumerate routes and parameters on responding services", arguments: { targets: urls.slice(0, 8) } });
+      suggestions.push({ capability: "vulnerabilities.scan", rationale: "template-driven lead discovery on live services", arguments: { targets: urls.slice(0, 8), severity: ["high", "critical"] } });
+    }
+  }
+  if (driver.capability === "network.ports") {
+    const services = observations.filter(item => item.kind === "open_port").map(item => {
+      const host = String(item.attributes.host ?? "");
+      const port = Number(item.attributes.port);
+      return port === 443 || port === 8443 ? `https://${host}:${port}` : port === 80 || port === 8080 ? `http://${host}:${port}` : "";
+    }).filter(Boolean).slice(0, 32);
+    if (services.length) suggestions.push({ capability: "http.probe", rationale: "identify protocols on open ports", arguments: { targets: services } });
+    suggestions.push({ capability: "network.ports", rationale: "expand to the wider port set for unresolved hosts", arguments: { hosts: [...new Set(observations.map(item => String(item.attributes.host ?? "")))].slice(0, 16), topPorts: "1000" } });
+  }
+  if (driver.capability === "web.crawl") {
+    const routes = observations.filter(item => item.kind === "web_route").map(item => item.target).slice(0, 32);
+    if (routes.length) suggestions.push({ capability: "vulnerabilities.scan", rationale: "crawled routes are the template scan surface", arguments: { targets: routes.slice(0, 16), severity: ["medium", "high", "critical"] } });
+  }
+  if (driver.capability === "vulnerabilities.scan") {
+    suggestions.push({ capability: "http.probe", rationale: "verify each template match with an independent request", arguments: { targets: [...new Set(observations.map(item => item.target))].slice(0, 16) } });
+  }
+  return suggestions;
+}
+
+function diagnosticFromValidation(items: ToolArgumentDiagnostic[]): ProviderDiagnostic[] {
+  return items.map(item => ({
+    code: item.code,
+    message: item.message,
+    path: item.path || "/",
+    ...(item.correction ? { correction: item.correction } : {}),
+  }));
+}
+
+function blocked(invocation: string, capability: string, providerId: string, diagnostics: ProviderDiagnostic[], coverage?: Coverage): ReconExecution {
+  const now = new Date().toISOString();
+  return {
+    schemaVersion: 1,
+    invocationId: invocation,
+    status: "blocked",
+    capability,
+    provider: { id: providerId, parserVersion: "1" },
+    summary: diagnostics.map(item => `${item.code}: ${item.message}`).join("; ") || "Execution blocked.",
+    observations: [],
+    counts: { observations: 0, malformed: 0, targetsAttempted: 0, targetsResolved: 0 },
+    coverage: coverage ?? emptyCoverage([]),
+    artifacts: [],
+    diagnostics,
+    suggestedNextActions: [],
+    budget: { reserved: { requests: 0, durationMs: 0, dataBytes: 0, concurrency: 0, targets: 0 }, actual: { requests: 0, durationMs: 0, dataBytes: 0, concurrency: 0, targets: 0 } },
+    startedAt: now,
+    completedAt: now,
+  };
+}
+
+export interface ReconExecutionRequest {
+  capability: string;
+  providerId?: string;
+  arguments: Record<string, unknown>;
+  cwd?: string;
+  invocationId: string;
+  signal?: AbortSignal;
+}
+
+/**
+ * Runs one recon capability end to end: scope, validation, provider readiness,
+ * budget reservation, bounded execution, artifact persistence, salvage,
+ * normalization, and coverage accounting.
+ */
+export async function executeReconCapability(
+  request: ReconExecutionRequest,
+  deps: ReconExecutionDeps = {},
+): Promise<ReconExecution> {
+  const cwd = request.cwd ?? process.cwd();
+  const load = deps.loadEngagement ?? loadEngagement;
+  const engagement = await load(cwd);
+  if (!engagement) {
+    return blocked(request.invocationId, request.capability, request.providerId ?? "none", [{
+      code: "NO_ENGAGEMENT",
+      message: "No engagement scope found in this workspace.",
+      correction: "Arm an engagement with /attack <target> before executing providers.",
+    }]);
+  }
+
+  const driver = driverFor(request.capability, request.providerId);
+  if (!driver) {
+    return blocked(request.invocationId, request.capability, request.providerId ?? "none", [{
+      code: "UNKNOWN_CAPABILITY",
+      message: `No provider driver implements ${request.capability}.`,
+      correction: "Choose a capability listed by the capability catalog.",
+    }]);
+  }
+
+  const validation = validateSchemaArguments(driver.schema, request.arguments);
+  if (validation.length) {
+    return blocked(request.invocationId, driver.capability, driver.id, diagnosticFromValidation(validation));
+  }
+
+  const discover = deps.discover ?? discoverProviders;
+  const readiness = await discover(RECON_PROVIDER_PROBES.filter(probe => probe.providerId === driver.id));
+  const readinessEntry = readiness[driver.id];
+  if (!readinessEntry || readinessEntry.state === "unavailable") {
+    return blocked(request.invocationId, driver.capability, driver.id, [{
+      code: "PROVIDER_UNAVAILABLE",
+      message: `${driver.displayName} is not usable: ${readinessEntry?.reason ?? "not discovered"}.`,
+      correction: `Install ${driver.executable} or select another provider for ${driver.capability}.`,
+    }]);
+  }
+  // The catalog stays authoritative for provider quality and readiness semantics.
+  createReconProviderCatalog(readiness).select({ capability: driver.capability, requiredFeatures: [] });
+
+  let invocation;
+  try {
+    invocation = driver.build(request.arguments, { wordlistRoot: deps.wordlistRoot ?? process.env.MORPHEUS_WORDLIST_DIR });
+  } catch (error) {
+    return blocked(request.invocationId, driver.capability, driver.id, [{
+      code: "SEMANTIC_ERROR",
+      message: error instanceof Error ? error.message : String(error),
+      correction: "Correct the argument values and retry once.",
+    }]);
+  }
+
+  const coverage = emptyCoverage(invocation.targets);
+  const scoped = scopeFilter(engagement, invocation.targets);
+  for (const rejected of scoped.rejected) coverage.skipped.push(rejected.target);
+  if (!scoped.allowed.length) {
+    return blocked(request.invocationId, driver.capability, driver.id, [{
+      code: "OUT_OF_SCOPE",
+      message: `Every target is outside the engagement: ${scoped.rejected.map(item => `${item.target} (${item.reason})`).join("; ")}.`,
+      correction: "Use a host inside the recorded engagement scope.",
+    }], coverage);
+  }
+
+  if (!driver.effects.every(effect => effect === "observe" || effect === "external")) {
+    const permitted = new Set(engagement.permittedEffects.map(effect => effect === "read-only" ? "read" : effect));
+    const denied = driver.effects.filter(effect => !permitted.has(effect));
+    if (denied.length) {
+      return blocked(request.invocationId, driver.capability, driver.id, [{
+        code: "EFFECT_NOT_PERMITTED",
+        message: `Engagement does not permit effects: ${denied.join(", ")}.`,
+        correction: "Arm the engagement with the required permitted effects.",
+      }], coverage);
+    }
+  }
+
+  if (!engagement.allowPrivateTargets && driver.capability !== "subdomains.passive" && driver.capability !== "internet.assets") {
+    const resolve = deps.resolveHost ?? defaultResolveHost;
+    for (const target of scoped.allowed) {
+      if (driver.capability === "web.content-discovery") break;
+      await assertPublicResolution(hostOf(target), engagement, { resolveHost: resolve });
+    }
+  }
+
+  const ledger = deps.ledgerFor ? deps.ledgerFor(engagement) : ledgerForEngagement(engagement);
+  const reservationId = `${driver.id}:${request.invocationId}`;
+  const ceiling = Math.min(driver.requestCeiling(request.arguments), engagement.maxTotalRequests);
+  const amount: RuntimeBudget = {
+    requests: Math.max(1, Math.min(ceiling, engagement.maxTotalRequests)),
+    durationMs: Math.min(Number(request.arguments.timeoutMs ?? 300_000) + 5_000, engagement.maxDurationMinutes * 60_000),
+    dataBytes: 512 * 1024 * 1024,
+    concurrency: Math.min(Number(request.arguments.concurrency ?? 4), engagement.maxRequestsPerSecond),
+    targets: scoped.allowed.length,
+  };
+  try {
+    ledger.reserve(reservationId, amount);
+  } catch (error) {
+    return blocked(request.invocationId, driver.capability, driver.id, [{
+      code: "BUDGET_EXCEEDED",
+      message: error instanceof Error ? error.message : String(error),
+      correction: "Reduce the request scope or start a new engagement budget.",
+    }], coverage);
+  }
+
+  const artifactDirectory = path.join(deps.evidenceRoot ?? DEFAULT_ARTIFACT_ROOT(), request.invocationId);
+  const run = deps.runProcess ?? runBoundedProcess;
+  const started = Date.now();
+  let processResult: BoundedProcessResult | null = null;
+  let failure: ProviderDiagnostic | undefined;
+  try {
+    processResult = await run({
+      executable: driver.executable,
+      argv: invocation.argv,
+      artifactDirectory,
+      timeoutMs: Number(request.arguments.timeoutMs ?? 300_000),
+      maxStdoutBytes: 32 * 1024 * 1024,
+      maxStderrBytes: 1024 * 1024,
+      ...(invocation.stdin === undefined ? {} : { stdin: invocation.stdin }),
+      ...(request.signal ? { signal: request.signal } : {}),
+    });
+  } catch (error) {
+    failure = { code: "EXECUTION_FAILED", message: error instanceof Error ? error.message : String(error) };
+  }
+  const elapsed = Math.max(0, Date.now() - started);
+
+  const artifacts: ReconExecution["artifacts"] = [];
+  let stdoutText = "";
+  if (processResult) {
+    const fs = await import("node:fs/promises");
+    artifacts.push({ kind: "provider-stdout", path: processResult.stdout.path, sha256: processResult.stdout.sha256, sizeBytes: processResult.stdout.sizeBytes });
+    artifacts.push({ kind: "provider-stderr", path: processResult.stderr.path, sha256: processResult.stderr.sha256, sizeBytes: processResult.stderr.sizeBytes });
+    try {
+      stdoutText = await fs.readFile(processResult.stdout.path, "utf8");
+    } catch { stdoutText = ""; }
+    if (processResult.status === "timed_out") failure = { code: "TIMEOUT", message: `${driver.displayName} exceeded its time budget.` };
+    if (processResult.status === "cancelled") failure = { code: "CANCELLED", message: `${driver.displayName} was cancelled.` };
+    if (processResult.status === "unavailable") failure = { code: "PROVIDER_UNAVAILABLE", message: processResult.error ?? `${driver.executable} missing.` };
+    if (processResult.status === "failed" && !failure) {
+      failure = {
+        code: "NONZERO_EXIT",
+        message: `${driver.displayName} exited ${processResult.exitCode ?? "unknown"}${processResult.stderr.sizeBytes ? "" : " with no stderr"}.`,
+        correction: "Inspect the stderr artifact; the cause decides whether a retry is justified.",
+      };
+    }
+  }
+
+  const parsed = stdoutText ? driver.parse(stdoutText) : { observations: [], malformed: 0, notes: [] };
+  for (const target of scoped.allowed) coverage.attempted.push(target);
+  // A negative status record (NXDOMAIN/SERVFAIL) is not a resolution.
+  const positiveAnswerKinds = new Set(["dns_a", "dns_aaaa", "dns_cname", "dns_mx", "dns_ns", "dns_txt", "dns_soa", "dns_caa", "dns_srv"]);
+  const resolvedTargets = new Set(parsed.observations
+    .filter(item => positiveAnswerKinds.has(item.kind))
+    .map(item => hostOf(item.target)));
+  for (const target of scoped.allowed) {
+    const host = hostOf(target);
+    if (resolvedTargets.has(host)) coverage.completed.push(target);
+    else coverage.unresolved.push(target);
+  }
+  if (driver.capability === "subdomains.passive") coverage.blindSpots.push("passive sources miss hosts with no public record");
+  if (parsed.malformed) coverage.blindSpots.push(`${parsed.malformed} unparseable provider record(s) were discarded`);
+
+  const actual: RuntimeBudget = {
+    requests: Math.min(amount.requests, Math.max(1, invocation.requests)),
+    durationMs: Math.min(amount.durationMs, elapsed),
+    dataBytes: Math.min(amount.dataBytes, (processResult?.stdout.sizeBytes ?? 0) + (processResult?.stderr.sizeBytes ?? 0)),
+    concurrency: amount.concurrency,
+    targets: coverage.attempted.length,
+  };
+  try { ledger.commit(reservationId, actual); } catch { ledger.release(reservationId); }
+
+  const status: RunnerOutcome = failure
+    ? (failure.code === "TIMEOUT" ? "timed_out" : failure.code === "CANCELLED" ? "cancelled" : parsed.observations.length ? "partial" : "failed")
+    : parsed.observations.length ? "success" : "empty";
+
+  const summaryParts = [
+    `${driver.capability} via ${driver.displayName}`,
+    `${parsed.observations.length} observation(s)`,
+    `${coverage.completed.length}/${coverage.intended.length} target(s) completed`,
+  ];
+  if (parsed.malformed) summaryParts.push(`${parsed.malformed} malformed record(s) salvaged`);
+  if (failure) summaryParts.push(failure.code);
+
+  const completedAt = new Date().toISOString();
+  const execution: ReconExecution = {
+    schemaVersion: 1,
+    invocationId: request.invocationId,
+    status,
+    capability: driver.capability,
+    provider: { id: driver.id, ...(readinessEntry.version ? { version: readinessEntry.version } : {}), parserVersion: driver.parserVersion },
+    summary: summaryParts.join(" · "),
+    observations: parsed.observations,
+    counts: {
+      observations: parsed.observations.length,
+      malformed: parsed.malformed,
+      targetsAttempted: coverage.attempted.length,
+      targetsResolved: coverage.completed.length,
+    },
+    coverage,
+    artifacts,
+    diagnostics: failure ? [failure] : [],
+    suggestedNextActions: suggest(driver, parsed.observations),
+    budget: { reserved: amount, actual },
+    startedAt: new Date(started).toISOString(),
+    completedAt,
+  };
+
+  try {
+    const host = hostOf(scoped.allowed[0]);
+    const persist = deps.writeEvidence ?? ((evidenceHost: string, payload: unknown, invocationId: string) =>
+      writeEvidenceFile(evidenceHost, payload, defaultEvidenceRoot(), undefined, { invocationId, startedAt: started }));
+    execution.evidencePath = await persist(host, {
+      engagement: engagement.id,
+      tool: driver.capability,
+      provider: driver.id,
+      invocationId: request.invocationId,
+      status,
+      summary: execution.summary,
+      counts: execution.counts,
+      coverage: execution.coverage,
+      artifacts,
+      argv: invocation.argv,
+      notes: [...invocation.notes, ...parsed.notes],
+      observations: parsed.observations.slice(0, 500),
+      budget: execution.budget,
+      ...(failure ? { diagnostics: [failure] } : {}),
+    }, request.invocationId);
+  } catch (error) {
+    execution.diagnostics.push({ code: "EVIDENCE_WRITE_FAILED", message: error instanceof Error ? error.message : String(error) });
+    if (execution.status === "success") execution.status = "partial";
+  }
+
+  const digest = createHash("sha256").update(JSON.stringify(execution.observations)).digest("hex");
+  execution.summary = `${execution.summary} · observations:${digest.slice(0, 12)}`;
+  return execution;
+}
