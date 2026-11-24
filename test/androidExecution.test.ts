@@ -174,6 +174,67 @@ test("jadx receives one derived-output directory and salvages classes after a no
   assert.deepEqual(result.coverage.completed, [path.join(workspace, "app.apk")]);
 });
 
+test("apktool receives one derived-output directory and normalizes smali/resources", async () => {
+  resetBudgetLedgers();
+  const { deps, workspace, root } = await harness("");
+  const calls: string[][] = [];
+  const result = await executeReconCapability({
+    capability: "android.smali-resources",
+    invocationId: "android-apktool-1",
+    arguments: { apk: "app.apk" },
+    cwd: workspace,
+  }, {
+    ...deps,
+    evidenceRoot: path.join(root, "artifacts"),
+    resolveProviderTool: (requirement) => ({
+      tool: requirement.tool,
+      executablePath: "/opt/fake/apktool",
+      executable: "apktool",
+      env: {},
+      missingEnv: [],
+      source: "path" as const,
+      notes: [],
+    }),
+    verifyProviderTool: async () => ({ state: "validated", version: "2.9.3" }),
+    runProcess: async (options): Promise<BoundedProcessResult> => {
+      calls.push([...options.argv]);
+      const outputIndex = options.argv.indexOf("-o");
+      assert.ok(outputIndex >= 0, "apktool argv must include an output directory");
+      const outputDirectory = options.argv[outputIndex + 1];
+      await fs.mkdir(path.join(outputDirectory, "smali", "com", "example"), { recursive: true });
+      await fs.mkdir(path.join(outputDirectory, "res", "layout"), { recursive: true });
+      const manifest = "<manifest package=\"com.example.app\"></manifest>";
+      const smali = ".class public Lcom/example/Main;";
+      const resource = "<layout/>";
+      await fs.writeFile(path.join(outputDirectory, "AndroidManifest.xml"), manifest);
+      await fs.writeFile(path.join(outputDirectory, "smali", "com", "example", "Main.smali"), smali);
+      await fs.writeFile(path.join(outputDirectory, "res", "layout", "main.xml"), resource);
+      const artifact = (file: string, text: string) => ({
+        path: file,
+        sha256: createHash("sha256").update(text).digest("hex"),
+        sizeBytes: Buffer.byteLength(text),
+        totalBytes: Buffer.byteLength(text),
+        truncated: false,
+      });
+      return {
+        id: "apktool-run", status: "completed", exitCode: 0, signal: null,
+        startedAt: NOW.toISOString(), completedAt: NOW.toISOString(), durationMs: 5,
+        stdout: artifact(path.join(root, "apktool-stdout.txt"), ""),
+        stderr: artifact(path.join(root, "apktool-stderr.txt"), ""),
+      };
+    },
+  });
+
+  assert.equal(calls.length, 1, "the provider process must run once");
+  assert.equal(result.status, "success", JSON.stringify(result.diagnostics));
+  assert.equal(result.provider.id, "apktool");
+  assert.ok(result.observations.some(item => item.kind === "android_smali_resources_summary"));
+  const summary = result.observations.find(item => item.kind === "android_smali_resources_summary");
+  assert.equal(summary?.attributes.smaliFiles, 1);
+  assert.equal(summary?.attributes.resourceFiles, 1);
+  assert.equal(summary?.attributes.manifestPackage, "com.example.app");
+});
+
 test("an Android capability rejects unknown arguments before spawning", async () => {
   const { deps, workspace } = await harness("");
   const result = await executeReconCapability({
