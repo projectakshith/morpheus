@@ -428,6 +428,245 @@ Adopt the provider only when it beats native or composite alternatives for that 
 - Do not claim a provider is usable from manifest/catalog presence. Report `cataloged`, `available`, `validated`, and `end-to-end verified` as distinct states.
 - A slice is incomplete if tests pass but attack mode cannot produce a provenance-linked artifact through the deterministic gate.
 
-## 11. Definition of program completion
+## 11. Model-facing tool contracts and near-zero invocation errors
 
-The program is complete when the capability matrix has explicit tested coverage, attack mode dynamically exposes only usable capabilities, every execution is hash-bound to the active contract/task/proposal/provider, budgets are transactional, partial artifacts survive failures, observations have provenance and epistemic labels, high-impact claims are independently verified, and Android analysis handles Java/Kotlin, resources/smali, signatures, native libraries, static findings, and optional dynamic instrumentation as one coverage-accounted workflow.
+Provider breadth is only useful if models can call tools correctly. MORPHEUS must expose a small operation-oriented API with strict schemas, excellent descriptions, deterministic defaults, validation diagnostics, and one bounded repair pass. Models must not construct raw command lines.
+
+### 11.1 Tool design rules
+
+1. **One operation per tool.** Prefer `dns_resolve`, `http_probe`, `web_crawl`, and `apk_decompile` over a generic `run_security_tool` with a large mode switch.
+2. **No raw flags.** Never expose `extra`, `flags`, `command`, `argv`, shell fragments, or arbitrary environment variables to the model.
+3. **Closed schemas.** Every object uses `additionalProperties: false`; reject misspelled keys instead of silently ignoring them.
+4. **Constrained values.** Use enums, formats, patterns, minimum/maximum, `minItems`, `maxItems`, and `uniqueItems`.
+5. **Semantic field names.** Use `targets`, `recordTypes`, `maxDepth`, `severity`, and `timeoutMs`; never mirror obscure one-letter CLI flags.
+6. **Safe deterministic defaults.** Optional fields have documented runtime defaults. Do not require the model to repeat standard limits.
+7. **Separate effects.** Read-only analysis, authentication, write tests, repackaging, and destructive operations are different tools or capabilities.
+8. **Opaque references.** Credentials, wordlists, templates, APKs, schemas, and other artifacts are referenced by IDs, never embedded as model-generated paths or raw secrets.
+9. **Bound arrays.** Large target sets are artifact references or bounded lists; schemas state exact limits.
+10. **Stable output envelope.** Every tool returns the same high-level outcome shape regardless of provider.
+11. **Capability visibility follows readiness.** Do not show unavailable tools to the model. If no provider is ready, expose the blocker in capability state, not as a callable tool.
+12. **Examples are valid fixtures.** Each description includes one minimal valid call and one sentence explaining when not to use it; examples are schema-tested in CI.
+
+### 11.2 Required JSON Schema support
+
+The current validator in `src/core/toolArguments.ts` only checks primitive types, enums, nested required fields, and array items. Extend it before exposing provider tools. Required keywords:
+
+- `additionalProperties: false`
+- `minLength`, `maxLength`, `pattern`, and supported `format`
+- `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`
+- `minItems`, `maxItems`, `uniqueItems`
+- `minProperties`, `maxProperties`
+- `const`
+- local `$defs` and `$ref`
+- `oneOf`, `anyOf`, and `allOf` with unambiguous diagnostics
+- conditional requirements through `if`/`then`/`else`, or avoid them by splitting tools
+- default metadata without silently coercing malformed values
+
+Use a standards-compliant validator such as Ajv only after dependency approval and a technical comparison. If the existing validator is extended natively, back it with the same conformance fixtures. Validation must never mutate the original model arguments.
+
+### 11.3 Validation and repair pipeline
+
+```mermaid
+flowchart LR
+  C[Model tool call] --> J[Strict JSON parse]
+  J -->|fail| D[Machine-readable diagnostic]
+  J --> S[Schema validation]
+  S -->|fail| D
+  S --> M[Semantic validation]
+  M -->|fail| D
+  M --> G[Scope/effect/budget gate]
+  G -->|reject| D
+  D --> R[One bounded corrected call]
+  R --> J
+  G -->|approve| X[Provider execution]
+```
+
+Diagnostics must include:
+
+```ts
+interface ToolArgumentDiagnostic {
+  code: "INVALID_JSON" | "MISSING_FIELD" | "UNKNOWN_FIELD" | "WRONG_TYPE" |
+    "OUT_OF_RANGE" | "INVALID_FORMAT" | "CONFLICTING_FIELDS" |
+    "UNRESOLVED_ARTIFACT" | "SEMANTIC_ERROR";
+  path: string;             // JSON Pointer, e.g. /targets/0
+  expected?: string;
+  received?: string;        // bounded and secret-redacted
+  message: string;
+  correction?: string;
+}
+```
+
+Rules:
+
+- Return all independent errors up to a documented cap, not only the first.
+- Use JSON Pointer paths and stable error codes.
+- Never echo raw credentials or full tokens in diagnostics.
+- Permit exactly one corrected-call attempt for schema errors.
+- Preserve the original proposal/task/contract identity during repair.
+- Do not retry scope, effect, stop-condition, or authorization rejection as a syntax problem.
+- Repeated invalid output becomes `INVALID_ARGUMENTS`; it must not loop.
+- Runtime failures use a separate taxonomy and require changed preconditions or new evidence before retry.
+
+### 11.4 Model-facing result envelope
+
+Every provider tool returns:
+
+```ts
+interface SecurityToolResult {
+  schemaVersion: 1;
+  invocationId: string;
+  status: "success" | "partial" | "empty" | "blocked" | "failed" |
+    "timed_out" | "cancelled";
+  capability: string;
+  provider: { id: string; version?: string; parserVersion: string };
+  summary: string;
+  observations: Observation[];
+  artifacts: ArtifactReference[];
+  coverage: Coverage;
+  diagnostics: ProviderDiagnostic[];
+  suggestedNextActions: SuggestedAction[];
+  startedAt: string;
+  completedAt: string;
+}
+```
+
+The summary is bounded and safe for context. Bulk output remains in artifacts. `success` with zero records is represented as `empty`, not as a fabricated success observation. `partial` must identify exactly which inputs completed and which did not.
+
+### 11.5 Canonical P0 tool schemas
+
+These are the model-facing operations. Provider-specific argv stays internal.
+
+#### `subdomain_enumerate`
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "domain": { "type": "string", "format": "hostname", "maxLength": 253 },
+    "sources": { "type": "array", "items": { "type": "string", "pattern": "^[a-z0-9_-]{1,40}$" }, "maxItems": 20, "uniqueItems": true },
+    "recursive": { "type": "boolean", "default": false },
+    "timeoutMs": { "type": "integer", "minimum": 1000, "maximum": 120000, "default": 60000 }
+  },
+  "required": ["domain"]
+}
+```
+
+#### `dns_resolve`
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "names": { "type": "array", "items": { "type": "string", "format": "hostname", "maxLength": 253 }, "minItems": 1, "maxItems": 256, "uniqueItems": true },
+    "recordTypes": { "type": "array", "items": { "type": "string", "enum": ["A", "AAAA", "CNAME", "MX", "NS", "TXT", "SOA", "CAA", "SRV"] }, "minItems": 1, "maxItems": 9, "uniqueItems": true, "default": ["A", "AAAA", "CNAME"] },
+    "resolverRefs": { "type": "array", "items": { "type": "string", "pattern": "^artifact:[a-zA-Z0-9_-]+$" }, "maxItems": 3 },
+    "timeoutMs": { "type": "integer", "minimum": 1000, "maximum": 120000, "default": 30000 }
+  },
+  "required": ["names"]
+}
+```
+
+#### `http_probe`
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "targets": { "type": "array", "items": { "type": "string", "format": "uri", "maxLength": 2048 }, "minItems": 1, "maxItems": 256, "uniqueItems": true },
+    "ports": { "type": "array", "items": { "type": "integer", "minimum": 1, "maximum": 65535 }, "maxItems": 32, "uniqueItems": true },
+    "followRedirects": { "type": "boolean", "default": true },
+    "maxRedirects": { "type": "integer", "minimum": 0, "maximum": 10, "default": 3 },
+    "includeTls": { "type": "boolean", "default": true },
+    "includeTechnologies": { "type": "boolean", "default": true },
+    "timeoutMs": { "type": "integer", "minimum": 1000, "maximum": 120000, "default": 10000 },
+    "concurrency": { "type": "integer", "minimum": 1, "maximum": 50, "default": 10 }
+  },
+  "required": ["targets"]
+}
+```
+
+#### `web_crawl`
+
+Required fields: `targets`. Optional bounded fields: `maxDepth` 1–10, `maxUrls` 1–10000, `javascript` boolean, `headless` boolean, `formExtraction` boolean, `scope` enum `host|domain|exact`, `timeoutMs`, and `concurrency`. Redirect destinations are revalidated against scope before follow-up.
+
+#### `port_discover`
+
+Required fields: `hosts`. Optional: `ports` as bounded integers, `topPorts` enum `100|1000|full`, `scanType` enum `connect|syn`, `rate` 1–5000, `verify` boolean default true, `timeoutMs`. `syn` is only exposed when runtime privilege discovery confirms support.
+
+#### `content_discover`
+
+Required: one `baseUrl` and `wordlistRef`. Optional: method enum, bounded extensions, headers as secret-safe key/value records, expected status codes, matcher/filter records, request rate, recursion depth, timeout. Raw request bodies use an artifact reference. Never accept arbitrary ffuf flag strings.
+
+#### `vulnerability_scan`
+
+Required: `targets`. Optional: `templateIds`, `templateTags`, `excludeTemplateIds`, severity enum list, rate, concurrency, timeout. Require at least one bounded template selector unless the engagement explicitly permits a broad scan profile. Results are always leads requiring verification.
+
+#### `internet_asset_search`
+
+Required: `query` and provider enum. Optional: result limit 1–200 and credential reference. The query is searched, not automatically scanned. Discovered assets are candidates until scope validation.
+
+### 11.6 Additional operation schemas
+
+Each work package must add schemas following the same rules:
+
+- Web/API: `parameter_discover`, `tls_assess`, `oob_session`, `api_import`, `api_schema_test`, `api_authorization_matrix`, `graphql_inspect`.
+- Source/supply chain: `sast_scan`, `secret_scan`, `dependency_scan`, `sbom_generate`, `artifact_vulnerability_scan`.
+- Cloud/container/Kubernetes: `cloud_posture_scan`, `aws_enumerate`, `image_scan`, `iac_scan`, `kubernetes_benchmark`, `kubernetes_exposure_scan`.
+- Identity/enterprise: `ad_enumerate`, `ad_collect_graph`, `smb_enumerate`, `ldap_query`, `snmp_query`, `kerberos_analyze`.
+- Authentication: `jwt_analyze`, `oauth_assess`, `session_assess`, `sqli_assess`, `password_audit`.
+- Binary/fuzzing: `binary_inventory`, `binary_decompile`, `binary_analyze`, `binary_fuzz`, `protocol_fuzz`.
+- Mobile: `apk_inventory`, `apk_decompile`, `apk_decode_resources`, `apk_static_scan`, `apk_signing_inspect`, `apk_native_analyze`, `android_instrument`, `android_runtime_explore`, `mobile_traffic_capture`.
+
+For every schema, include: valid minimal call, valid maximal call, each missing required field, unknown field, wrong scalar type, empty array, maximum overflow, malformed target, conflicting options, unresolved artifact reference, and secret-redaction fixture.
+
+### 11.7 Tool-description template
+
+```text
+<One sentence describing the observable operation and provider-independent output.>
+Use when: <specific prerequisite and question answered>.
+Do not use when: <common wrong operation; name the correct tool>.
+Required: <fields>.
+Defaults: <important defaults>.
+Limits: <target/request/time/data bounds>.
+Effects: <observe/read/auth/write/destructive/external>.
+Output: <normalized observations, artifacts, coverage>.
+Example: <one exact schema-valid JSON object>.
+```
+
+Descriptions must avoid marketing language and provider flags. Tool names, descriptions, schemas, runtime validators, and generated TypeScript types must originate from one descriptor to prevent drift.
+
+### 11.8 Error-rate quality gates
+
+Track these metrics per model and provider on held-out fixtures:
+
+- JSON parse success rate;
+- first-call schema validity;
+- corrected-call success after one diagnostic;
+- semantic validation success;
+- wrong-tool selection rate;
+- unsupported provider selection rate;
+- scope/effect rejection rate;
+- execution failure rate by cause;
+- parser salvage rate;
+- false completion rate;
+- median calls and tokens to a valid execution.
+
+Release gate for P0 tools:
+
+- 100% schema conformance across deterministic fixtures;
+- no unknown arguments silently accepted;
+- no shell interpolation paths;
+- no raw secrets in diagnostics or state;
+- ≥99% first-or-single-repair valid calls on the maintained model benchmark set;
+- 100% correct rejection for out-of-scope, over-budget, and effect-mismatched fixtures;
+- 100% salvage of complete records preceding malformed/truncated output;
+- zero false `success` states for failed, empty, partial, timed-out, or cancelled fixtures.
+
+“Almost nil” model-call errors are a measured release criterion, not a prompt claim.
+
+## 12. Definition of program completion
+
+The program is complete when the capability matrix has explicit tested coverage, attack mode dynamically exposes only usable capabilities, every execution is hash-bound to the active contract/task/proposal/provider, budgets are transactional, partial artifacts survive failures, observations have provenance and epistemic labels, high-impact claims are independently verified, all model-facing tools satisfy the error-rate quality gates, and Android analysis handles Java/Kotlin, resources/smali, signatures, native libraries, static findings, and optional dynamic instrumentation as one coverage-accounted workflow.
