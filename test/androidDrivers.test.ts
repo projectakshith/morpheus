@@ -17,6 +17,8 @@ import {
   parseJadxErrorCount,
   parseXmlTree,
   jadxDriver,
+  apktoolDriver,
+  parseApktoolOutput,
 } from "../src/security/providers/androidDrivers";
 
 const FIXTURES = path.join(process.cwd(), "test", "fixtures", "android");
@@ -226,6 +228,35 @@ test("jadx is a standalone PATH provider with a strict version fingerprint", () 
   assert.equal(requirement.sdkRelativePaths, undefined);
   assert.match("1.5.6", requirement.versionPattern);
   assert.doesNotMatch("unrelated jadx wrapper", requirement.versionPattern);
+});
+
+test("apktool is a closed smali/resource provider with bounded output parsing", async () => {
+  const requirement = androidToolRequirementFor(apktoolDriver);
+  assert.equal(requirement.tool, "apktool");
+  assert.deepEqual(requirement.executables, ["apktool"]);
+  assert.match("2.9.3", requirement.versionPattern!);
+
+  const invocation = apktoolDriver.build({ apk: "sample.apk" }, {
+    workspaceRoot: "/tmp/engagement",
+    outputRoot: "/tmp/evidence/invocation/derived",
+  });
+  assert.deepEqual(invocation.argv, [
+    "d", "--force", "--no-debug-info", "-o", "/tmp/evidence/invocation/derived", "/tmp/engagement/sample.apk",
+  ]);
+  assert.equal(invocation.writesFiles, true);
+  assert.equal(invocation.targets[0], "/tmp/engagement/sample.apk");
+
+  const parsed = parseApktoolOutput([
+    "AndroidManifest.xml",
+    "apktool.yml",
+    "smali/com/example/MainActivity.smali",
+    "smali_classes2/com/example/Other.smali",
+    "res/layout/main.xml",
+    "unknown.bin",
+  ], "<manifest package=\"com.example.app\"></manifest>");
+  assert.equal(parsed.smaliFiles, 2);
+  assert.equal(parsed.resourceFiles, 1);
+  assert.equal(parsed.manifestPackage, "com.example.app");
 });
 
 test("jadx parses captured JSON classes and partial-decompilation banners", () => {

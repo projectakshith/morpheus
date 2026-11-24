@@ -789,10 +789,87 @@ export const jadxDriver: ProviderDriver = {
   },
 };
 
+export interface ApktoolOutputSummary {
+  smaliFiles: number;
+  resourceFiles: number;
+  manifestPackage: string;
+  manifestPresent: boolean;
+}
+
+/** Summarises Apktool's decoded tree without interpreting smali as trusted code. */
+export function parseApktoolOutput(files: readonly string[], manifestText = ""): ApktoolOutputSummary {
+  const smaliFiles = files.filter(file => /(?:^|\/)smali(?:_[^/]+)?\/.*\.smali$/i.test(file)).length;
+  const resourceFiles = files.filter(file => /^(?:res|assets)\//i.test(file) && !file.endsWith("/")).length;
+  const manifestPackage = /<manifest\b[^>]*\bpackage=["']([^"']+)["']/i.exec(manifestText)?.[1] ?? "";
+  return {
+    smaliFiles,
+    resourceFiles,
+    manifestPackage,
+    manifestPresent: files.includes("AndroidManifest.xml"),
+  };
+}
+
+export const apktoolDriver: ProviderDriver = {
+  id: "apktool",
+  capability: "android.smali-resources",
+  executable: "apktool",
+  parserVersion: "1",
+  effects: ["read"],
+  displayName: "Apktool",
+  localArtifact: true,
+  schema: { type: "object", additionalProperties: false, properties: { apk: APK_PATH_SCHEMA }, required: ["apk"] },
+  requestCeiling: () => 1,
+  build(args, context): ProviderInvocation {
+    const apk = artifactArg(args, context);
+    if (!context.outputRoot) throw new Error("Apktool needs a provider output directory.");
+    return {
+      argv: ["d", "--force", "--no-debug-info", "-o", context.outputRoot, apk],
+      targets: [apk],
+      requests: 1,
+      notes: ["smali and decoded resources are retained as separate derived evidence"],
+      outputDirectory: context.outputRoot,
+      writesFiles: true,
+    };
+  },
+  async parse(_stdout, context): Promise<ProviderParseResult> {
+    if (!context?.outputDirectory || !context.listFiles || !context.readFile) {
+      return { observations: [], malformed: 0, notes: ["no output directory was supplied for Apktool parsing"] };
+    }
+    const files = await context.listFiles(context.outputDirectory);
+    const manifest = files.includes("AndroidManifest.xml")
+      ? await context.readFile(`${context.outputDirectory}/AndroidManifest.xml`, 256 * 1024) ?? ""
+      : "";
+    const summary = parseApktoolOutput(files, manifest);
+    const observations: NormalizedObservation[] = [
+      observation("android_smali_resources_summary", summary.manifestPackage || "apk", { ...summary }, 0),
+    ];
+    if (summary.manifestPresent && summary.manifestPackage) {
+      observations.push(observation("android_decoded_manifest", summary.manifestPackage, { packageName: summary.manifestPackage }, 1));
+    }
+    if (summary.smaliFiles > 0) {
+      observations.push(observation("android_smali_inventory", summary.manifestPackage || "apk", { files: summary.smaliFiles }, 2));
+    }
+    return { observations, malformed: 0, notes: [`${files.length} decoded Apktool output file(s)`] };
+  },
+};
+
 export const ANDROID_TOOL_REQUIREMENTS: Readonly<Record<string, ToolRequirement>> = {
   aapt2: sdkTool("aapt2"),
   "aapt2-manifest": sdkTool("aapt2"),
   apksigner: sdkTool("apksigner"),
+  apktool: {
+    tool: "apktool",
+    executables: ["apktool"],
+    versionArgs: ["--version"],
+    versionPattern: /^\s*v?(\d+\.\d+(?:\.\d+)?)\s*$/m,
+    packages: { brew: "apktool" },
+    description: "APK resource and smali decoder",
+    estimatedBytes: 25_000_000,
+    manual: {
+      darwin: "brew install apktool",
+      linux: "Download the Apktool wrapper and jar, then place apktool on PATH",
+    },
+  },
   jadx: {
     tool: "jadx",
     executables: ["jadx"],
@@ -813,6 +890,7 @@ export const ANDROID_DRIVERS: readonly ProviderDriver[] = [
   aapt2ManifestDriver,
   apksignerDriver,
   jadxDriver,
+  apktoolDriver,
 ];
 
 export function androidDriverFor(capability: string): ProviderDriver | undefined {
