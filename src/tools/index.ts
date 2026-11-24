@@ -12,6 +12,7 @@ import { createHttpTool, createSecurityHttpTool } from "./http";
 import { createFindingTool } from "./finding";
 import { createSkillTool } from "./skill";
 import { createSecurityReconTool } from "./security";
+import { createReconProviderTools } from "./reconProviders";
 import { createSecurityStateTool } from "../core/securityState";
 import { createFieldGuideTool } from "../security/playbooks/index";
 import { createQueryCveTool } from "./cve";
@@ -41,6 +42,7 @@ export {
   createFindingTool,
   createSkillTool,
   createSecurityReconTool,
+  createReconProviderTools,
   createSecurityStateTool,
   createUplinkSearchTool,
   createUplinkBrowseTool,
@@ -97,6 +99,9 @@ export function createTools(
     );
     tools.http_probe = createSecurityHttpTool();
     tools.security_recon = createSecurityReconTool();
+    // One closed-schema tool per recon capability. Provider selection, budgets,
+    // artifact persistence and coverage stay inside the runtime, never the model.
+    Object.assign(tools, createReconProviderTools({ cwd }));
     tools.security_state = createSecurityStateTool(options.onSecurityState);
     tools.field_guide = createFieldGuideTool();
     tools.query_cve = createQueryCveTool();
