@@ -84,7 +84,7 @@ export const RECON_TOOL_REQUIREMENTS: Readonly<Record<string, ToolRequirement>> 
     tool: "ffuf",
     executables: ["ffuf"],
     versionArgs: ["-V"],
-    versionPattern: /ffuf\s+v?(\d+\.\d+\.\d+)/i,
+    versionPattern: /ffuf\s+version:\s*v?(\d+\.\d+\.\d+)/i,
     packages: { brew: "ffuf", go: "github.com/ffuf/ffuf/v2@latest" },
     description: "Content and parameter discovery fuzzer",
     estimatedBytes: 15_000_000,
