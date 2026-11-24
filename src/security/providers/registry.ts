@@ -5,6 +5,7 @@ import { ANDROID_DRIVERS, ANDROID_TOOL_REQUIREMENTS } from "./androidDrivers.js"
 import { SOURCE_DRIVERS, SOURCE_TOOL_REQUIREMENTS } from "./sourceDrivers.js";
 import { SUPPLYCHAIN_DRIVERS, SUPPLYCHAIN_TOOL_REQUIREMENTS } from "./supplyChainDrivers.js";
 import { APPSEC_DRIVERS, APPSEC_TOOL_REQUIREMENTS } from "./appsecDrivers.js";
+import { TLSAPI_DRIVERS, TLSAPI_TOOL_REQUIREMENTS } from "./tlsApiDrivers.js";
 
 /**
  * The single place a capability resolves to a driver and a tool requirement.
@@ -18,7 +19,7 @@ export interface RegisteredDriver {
   driver: ProviderDriver;
   requirement: ToolRequirement;
   /** Provider family, used only for reporting and diagnostics. */
-  family: "recon" | "android" | "source" | "supplychain" | "appsec" | "other";
+  family: "recon" | "android" | "source" | "supplychain" | "appsec" | "tlsapi" | "other";
 }
 
 const POSITIVE_KINDS: Readonly<Record<string, readonly string[]>> = {
@@ -65,6 +66,11 @@ const registry: RegisteredDriver[] = [
     driver,
     requirement: APPSEC_TOOL_REQUIREMENTS[driver.id] ?? synthesizeRequirement(driver),
     family: "appsec" as const,
+  })),
+  ...TLSAPI_DRIVERS.map(driver => ({
+    driver,
+    requirement: TLSAPI_TOOL_REQUIREMENTS[driver.id] ?? synthesizeRequirement(driver),
+    family: "tlsapi" as const,
   })),
 ];
 
