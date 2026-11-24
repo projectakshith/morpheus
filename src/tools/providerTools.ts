@@ -158,6 +158,12 @@ export interface ProviderToolOptions {
   deps?: ReconExecutionDeps;
   cwd?: string;
   /**
+   * Tool names already registered in this mode. A provider whose natural name
+   * collides is exposed as `provider_<name>` so the existing tool is never
+   * silently shadowed — a shadowed tool is a behaviour change nobody asked for.
+   */
+  reservedNames?: ReadonlySet<string>;
+  /**
    * Optional readiness map from a prior discovery pass. When supplied, tools
    * for unavailable providers are omitted so the model is never offered a
    * capability that cannot run on this host.
@@ -172,7 +178,8 @@ export function createProviderTools(options: ProviderToolOptions = {}): Record<s
   const tools: Record<string, ToolDefinition> = {};
   for (const entry of registeredDrivers()) {
     if (options.families && !options.families.includes(entry.family)) continue;
-    const name = providerToolName(entry);
+    const natural = providerToolName(entry);
+    const name = options.reservedNames?.has(natural) ? `provider_${natural}` : natural;
     if (options.readiness) {
       const state = options.readiness[entry.driver.id];
       if (state && state !== "validated" && state !== "available") continue;
