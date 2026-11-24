@@ -593,10 +593,25 @@ export const apksignerDriver: ProviderDriver = {
 // Tool requirements
 // ---------------------------------------------------------------------------
 
+/**
+ * Version fingerprints captured from the real binaries:
+ *   aapt2      -> "Android Asset Packaging Tool (aapt) 2.20-13193326"
+ *   apksigner  -> "0.9"
+ *   jadx       -> "1.5.6"
+ * aapt2 prints one version line; apksigner prints the bare number; jadx prints
+ * the bare number. The patterns tolerate all three shapes.
+ */
+const SDK_VERSION_PATTERNS: Readonly<Record<string, RegExp>> = {
+  aapt2: /\b(\d+\.\d+(?:\.\d+)?)-\d+\b/,
+  apksigner: /^\s*v?(\d+\.\d+(?:\.\d+)?)\s*$/m,
+  jadx: /^\s*v?(\d+\.\d+(?:\.\d+)?)\s*$/m,
+};
+
 const sdkTool = (tool: string, extra: Partial<ToolRequirement> = {}): ToolRequirement => ({
   tool,
   executables: [tool],
   versionArgs: tool === "aapt2" ? ["version"] : ["--version"],
+  versionPattern: SDK_VERSION_PATTERNS[tool],
   requiredEnv: ["ANDROID_HOME", "JAVA_HOME"],
   sdkRelativePaths: [tool],
   sdkRootEnv: ["ANDROID_HOME"],
