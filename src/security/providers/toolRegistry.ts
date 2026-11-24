@@ -72,6 +72,12 @@ export interface ToolRequirement {
   /** Executable names to try, in order. */
   executables: string[];
   versionArgs: string[];
+  /**
+   * Fingerprint of this tool's own version banner. Used to reject a PATH name
+   * collision — several unrelated programs share names with security tools.
+   * The first capture group must contain the version.
+   */
+  versionPattern?: RegExp;
   /** Environment variables the tool cannot run without. */
   requiredEnv?: readonly string[];
   /** Package name per manager when it differs from the tool name. */
@@ -102,6 +108,11 @@ export interface ResolvedTool {
 }
 
 const HOST_PATH_SEP = path.delimiter;
+
+/** Removes ANSI SGR/CSI sequences so banner parsing sees plain text. */
+export function stripAnsi(value: string): string {
+  return value.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "").replace(/\u001b\][^\u0007]*\u0007/g, "");
+}
 
 function isExecutableFile(candidate: string): boolean {
   try {
@@ -421,11 +432,18 @@ export async function checkToolVersion(
   if (result.error) {
     return { tool: resolved.tool, state: "unavailable", reason: result.error };
   }
-  const text = `${result.stdout}\n${result.stderr}`.trim();
-  const match = expectPattern ? expectPattern.exec(text) : null;
-  const version = match?.[1];
+  const text = stripAnsi(`${result.stdout}\n${result.stderr}`).trim();
+  let version: string | undefined;
+  if (expectPattern) {
+    // Reset lastIndex: a caller-supplied /g pattern would otherwise be sticky.
+    expectPattern.lastIndex = 0;
+    const match = expectPattern.exec(text);
+    if (match) {
+      version = match.slice(1).find(group => typeof group === "string" && group.length > 0);
+    }
+  }
 
-  if (expectPattern && !match) {
+  if (expectPattern && version === undefined) {
     return {
       tool: resolved.tool,
       state: "wrong-binary",

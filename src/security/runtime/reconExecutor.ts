@@ -74,21 +74,6 @@ export interface ReconExecutionDeps {
 
 const DEFAULT_ARTIFACT_ROOT = () => path.join(defaultEvidenceRoot(), "_artifacts");
 
-/**
- * Version-output fingerprints. A tool whose name is shared with an unrelated
- * program (httpx is both a Python HTTP client and the ProjectDiscovery scanner)
- * is only trusted when its own banner appears.
- */
-const VERSION_PATTERNS: Readonly<Record<string, RegExp>> = {
-  httpx: /(?:(?:current version|projectdiscovery\.io)[^\n]*?v?(\d+\.\d+\.\d+)|v(\d+\.\d+\.\d+))/i,
-  nuclei: /(?:engine version|current version)[:\s]*v?(\d+\.\d+\.\d+)/i,
-  subfinder: /(?:current version|v)(\d+\.\d+\.\d+)/i,
-  dnsx: /(?:current version|v)(\d+\.\d+\.\d+)/i,
-  katana: /(?:current version|v)(\d+\.\d+\.\d+)/i,
-  naabu: /(?:current version|v)(\d+\.\d+\.\d+)/i,
-  ffuf: /v?(\d+\.\d+\.\d+)/i,
-  uncover: /(?:current version|v)(\d+\.\d+\.\d+)/i,
-};
 const ledgers = new Map<string, BudgetLedger>();
 
 function ledgerForEngagement(engagement: Engagement): BudgetLedger {
@@ -270,7 +255,7 @@ export async function executeReconCapability(
   const resolved = (deps.resolveProviderTool ?? ((item) => resolveTool(item)))(requirement);
   const verify = deps.verifyProviderTool
     ?? ((item: ResolvedTool, req: ReturnType<typeof toolRequirementFor>) =>
-        checkToolVersion(item, req.versionArgs, VERSION_PATTERNS[driver.id]));
+        checkToolVersion(item, req.versionArgs, req.versionPattern));
   const readiness = await verify(resolved, requirement);
 
   if (readiness.state !== "validated" && readiness.state !== "available") {
