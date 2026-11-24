@@ -296,11 +296,27 @@ export async function executeReconCapability(
   // katana accepts one seed per invocation; the driver reports the effective set.
   const toolVersion = readiness.version;
 
+  // Build exactly once. File-producing providers need their destination while
+  // constructing argv; rebuilding later could change targets after scope and
+  // budget checks have already trusted the first invocation.
+  const artifactDirectory = path.join(deps.evidenceRoot ?? DEFAULT_ARTIFACT_ROOT(), request.invocationId);
+  const outputDirectory = path.join(artifactDirectory, "derived");
+  try {
+    await fsp.mkdir(outputDirectory, { recursive: true, mode: 0o700 });
+  } catch (error) {
+    return blocked(request.invocationId, driver.capability, driver.id, [{
+      code: "ARTIFACT_DIRECTORY_FAILED",
+      message: error instanceof Error ? error.message : String(error),
+      correction: "Choose a writable evidence directory and retry.",
+    }]);
+  }
+
   let invocation;
   try {
     invocation = driver.build(request.arguments, {
       workspaceRoot: cwd,
       wordlistRoot: deps.wordlistRoot ?? defaultWordlistRoot(),
+      outputRoot: outputDirectory,
     });
   } catch (error) {
     return blocked(request.invocationId, driver.capability, driver.id, [{
@@ -431,28 +447,6 @@ export async function executeReconCapability(
     }], coverage);
   }
 
-  const artifactDirectory = path.join(deps.evidenceRoot ?? DEFAULT_ARTIFACT_ROOT(), request.invocationId);
-  // Providers that emit a tree (jadx, apktool) write here. It lives beside the
-  // captured stdout/stderr so one invocation owns exactly one directory.
-  const outputDirectory = path.join(artifactDirectory, "derived");
-  await fsp.mkdir(outputDirectory, { recursive: true, mode: 0o700 });
-  // Re-run build now that the output directory exists, so a driver that embeds
-  // its destination in argv targets the real path.
-  if (invocation.writesFiles) {
-    try {
-      invocation = driver.build(request.arguments, {
-        workspaceRoot: cwd,
-        wordlistRoot: deps.wordlistRoot ?? defaultWordlistRoot(),
-        outputRoot: outputDirectory,
-      });
-    } catch (error) {
-      return blocked(request.invocationId, driver.capability, driver.id, [{
-        code: "SEMANTIC_ERROR",
-        message: error instanceof Error ? error.message : String(error),
-        correction: "Correct the argument values and retry once.",
-      }]);
-    }
-  }
   const run = deps.runProcess ?? runBoundedProcess;
   const started = Date.now();
   let processResult: BoundedProcessResult | null = null;
@@ -503,10 +497,18 @@ export async function executeReconCapability(
       readFile: async (absolutePath: string, maxBytes: number) => {
         const resolvedPath = path.resolve(absolutePath);
         const relative = path.relative(outputDirectory, resolvedPath);
-        // A driver may only read inside the directory this invocation owns.
+        // A driver may only read regular, non-symlink files inside the directory
+        // this invocation owns. Lexical containment alone is insufficient when
+        // provider output can contain links.
         if (relative.startsWith("..") || path.isAbsolute(relative)) return null;
         try {
-          const handle = await fsp.open(resolvedPath, "r");
+          const stat = await fsp.lstat(resolvedPath);
+          if (!stat.isFile() || stat.isSymbolicLink()) return null;
+          const realRoot = await fsp.realpath(outputDirectory);
+          const realFile = await fsp.realpath(resolvedPath);
+          const realRelative = path.relative(realRoot, realFile);
+          if (realRelative.startsWith("..") || path.isAbsolute(realRelative)) return null;
+          const handle = await fsp.open(realFile, "r");
           try {
             const buffer = Buffer.alloc(maxBytes);
             const { bytesRead } = await handle.read(buffer, 0, maxBytes, 0);
@@ -531,6 +533,8 @@ export async function executeReconCapability(
             return;
           }
           for (const entry of entries) {
+            // Never follow links from provider-controlled output.
+            if (entry.isSymbolicLink()) continue;
             const childRelative = prefix ? `${prefix}/${entry.name}` : entry.name;
             if (entry.isDirectory()) await walk(path.join(dir, entry.name), childRelative);
             else if (entry.isFile()) out.push(childRelative);

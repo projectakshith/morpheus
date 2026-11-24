@@ -13,7 +13,10 @@ import {
   findElements,
   parseApksignerVerify,
   parseBadging,
+  parseJadxClass,
+  parseJadxErrorCount,
   parseXmlTree,
+  jadxDriver,
 } from "../src/security/providers/androidDrivers";
 
 const FIXTURES = path.join(process.cwd(), "test", "fixtures", "android");
@@ -205,14 +208,38 @@ test("artifact paths cannot escape the workspace", () => {
   assert.equal(ok.targets.length, 1);
 });
 
-test("Android tool requirements demand the SDK and Java environments", () => {
-  for (const driver of ANDROID_DRIVERS) {
+test("Android SDK tool requirements demand the SDK and Java environments", () => {
+  for (const driver of [aapt2BadgingDriver, aapt2ManifestDriver, apksignerDriver]) {
     const requirement = androidToolRequirementFor(driver);
     assert.equal(requirement.tool, driver.executable);
     assert.ok(requirement.requiredEnv?.includes("ANDROID_HOME"), driver.id);
     assert.ok(requirement.requiredEnv?.includes("JAVA_HOME"), driver.id);
     assert.ok(requirement.sdkRelativePaths?.includes(driver.executable), driver.id);
   }
+});
+
+test("jadx is a standalone PATH provider with a strict version fingerprint", () => {
+  const requirement = androidToolRequirementFor(jadxDriver);
+  assert.equal(requirement.tool, "jadx");
+  assert.deepEqual(requirement.executables, ["jadx"]);
+  assert.equal(requirement.requiredEnv, undefined);
+  assert.equal(requirement.sdkRelativePaths, undefined);
+  assert.match("1.5.6", requirement.versionPattern);
+  assert.doesNotMatch("unrelated jadx wrapper", requirement.versionPattern);
+});
+
+test("jadx parses captured JSON classes and partial-decompilation banners", () => {
+  const info = parseJadxClass(read("jadx-class.json"));
+  assert.ok(info);
+  assert.equal(info.name, "androidx.webkit.PrerenderOperationCallback");
+  assert.equal(info.package, "androidx.webkit");
+  assert.equal(info.type, "interface");
+  assert.equal(info.dex, "classes.dex");
+  assert.equal(info.methodCount, 2);
+  assert.equal(info.fieldCount, 0);
+  assert.equal(parseJadxErrorCount("ERROR - finished with errors, count: 98"), 98);
+  assert.equal(parseJadxErrorCount("INFO - finished"), null);
+  assert.equal(parseJadxClass("{truncated"), null);
 });
 
 test("parsers tolerate malformed input without throwing", () => {

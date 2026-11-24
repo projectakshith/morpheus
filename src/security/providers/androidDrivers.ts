@@ -624,16 +624,195 @@ const sdkTool = (tool: string, extra: Partial<ToolRequirement> = {}): ToolRequir
   ...extra,
 });
 
+// ---------------------------------------------------------------------------
+// jadx
+// ---------------------------------------------------------------------------
+
+export interface JadxClassInfo {
+  name: string;
+  package: string;
+  type: string;
+  dex: string;
+  methodCount: number;
+  fieldCount: number;
+  accessFlags: number;
+}
+
+/**
+ * Parses one jadx `--output-format json` class file.
+ *
+ * Real shape, captured from jadx 1.5.6:
+ *   { package, type, dex, fields[], methods[], imports[], name, declaration, "access-flags" }
+ * Returns null when the object is not a class record.
+ */
+export function parseJadxClass(text: string): JadxClassInfo | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const record = parsed as Record<string, unknown>;
+  const name = typeof record.name === "string" ? record.name : "";
+  if (!name) return null;
+  return {
+    name,
+    package: typeof record.package === "string" ? record.package : "",
+    type: typeof record.type === "string" ? record.type : "class",
+    dex: typeof record.dex === "string" ? record.dex : "",
+    methodCount: Array.isArray(record.methods) ? record.methods.length : 0,
+    fieldCount: Array.isArray(record.fields) ? record.fields.length : 0,
+    accessFlags: typeof record["access-flags"] === "number" ? record["access-flags"] as number : 0,
+  };
+}
+
+/**
+ * Extracts the decompilation error count jadx prints when it finishes with
+ * failures. jadx exits nonzero *and* leaves valid output behind, so this count
+ * is the only honest source for "partial".
+ */
+export function parseJadxErrorCount(text: string): number | null {
+  const match = /finished with errors, count:\s*(\d+)/i.exec(text);
+  return match ? Number(match[1]) : null;
+}
+
+const MAX_CLASS_FILES = 5000;
+const MAX_CLASS_BYTES = 256 * 1024;
+const MAX_TOTAL_CLASS_BYTES = 48 * 1024 * 1024;
+
+export const jadxDriver: ProviderDriver = {
+  id: "jadx",
+  capability: "android.decompile",
+  executable: "jadx",
+  parserVersion: "1",
+  effects: ["read"],
+  displayName: "jadx",
+  localArtifact: true,
+  schema: {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      apk: APK_PATH_SCHEMA,
+      includeResources: { type: "boolean" },
+    },
+    required: ["apk"],
+  },
+  requestCeiling: () => 1,
+  build(args, context): ProviderInvocation {
+    const apk = artifactArg(args, context);
+    if (!context.outputRoot) throw new Error("The decompiler needs a provider output directory.");
+    const argv = [
+      "--output-dir", context.outputRoot,
+      "--output-format", "json",
+      "--no-imports",
+    ];
+    // Resource decoding creates a large tree that the class parser does not read.
+    if (args.includeResources !== true) argv.push("--no-res");
+    argv.push(apk);
+    return {
+      argv,
+      targets: [apk],
+      requests: 1,
+      notes: ["jadx exits nonzero on partial decompilation; class output is still valid"],
+      outputDirectory: context.outputRoot,
+      writesFiles: true,
+    };
+  },
+  async parse(stdout, context): Promise<ProviderParseResult> {
+    const observations: NormalizedObservation[] = [];
+    const notes: string[] = [];
+    const errorCount = parseJadxErrorCount(stdout);
+    if (errorCount !== null) {
+      notes.push(`jadx reported ${errorCount} decompilation error(s); unaffected classes were still produced`);
+    }
+    if (!context?.outputDirectory || !context.listFiles || !context.readFile) {
+      return { observations, malformed: 0, notes: [...notes, "no output directory was supplied for parsing"] };
+    }
+
+    const allFiles = await context.listFiles(context.outputDirectory);
+    const classFiles = allFiles.filter(file => file.endsWith(".json"));
+    notes.push(`${allFiles.length} output file(s), ${classFiles.length} class record(s)`);
+
+    const selected = classFiles.slice(0, MAX_CLASS_FILES);
+    if (classFiles.length > selected.length) {
+      notes.push(`class parsing capped at ${MAX_CLASS_FILES} of ${classFiles.length}`);
+    }
+
+    let totalBytes = 0;
+    let malformed = 0;
+    const classes: JadxClassInfo[] = [];
+    for (const relative of selected) {
+      if (totalBytes >= MAX_TOTAL_CLASS_BYTES) {
+        notes.push(`class parsing stopped at the ${MAX_TOTAL_CLASS_BYTES}B byte budget`);
+        break;
+      }
+      const text = await context.readFile(`${context.outputDirectory}/${relative}`, MAX_CLASS_BYTES);
+      if (text === null) { malformed += 1; continue; }
+      totalBytes += text.length;
+      const info = parseJadxClass(text);
+      if (info) classes.push(info);
+      else malformed += 1;
+    }
+
+    const byDex: Record<string, number> = {};
+    const byType: Record<string, number> = {};
+    for (const info of classes) {
+      if (info.dex) byDex[info.dex] = (byDex[info.dex] ?? 0) + 1;
+      byType[info.type] = (byType[info.type] ?? 0) + 1;
+      observations.push(observation("android_class", info.name, {
+        package: info.package,
+        type: info.type,
+        dex: info.dex,
+        methodCount: info.methodCount,
+        fieldCount: info.fieldCount,
+      }, observations.length));
+    }
+
+    observations.push(observation("android_decompile_summary", "apk", {
+      classesDecompiled: classes.length,
+      classFilesPresent: classFiles.length,
+      byDex,
+      byType,
+      decompilationErrors: errorCount,
+      parsedBytes: totalBytes,
+    }, observations.length));
+
+    if (errorCount !== null && errorCount > 0) {
+      observations.push(observation("android_decompile_partial", "apk", {
+        decompilationErrors: errorCount,
+        classesRecovered: classes.length,
+      }, observations.length, "DERIVED"));
+    }
+
+    return { observations, malformed, notes };
+  },
+};
+
 export const ANDROID_TOOL_REQUIREMENTS: Readonly<Record<string, ToolRequirement>> = {
   aapt2: sdkTool("aapt2"),
   "aapt2-manifest": sdkTool("aapt2"),
   apksigner: sdkTool("apksigner"),
+  jadx: {
+    tool: "jadx",
+    executables: ["jadx"],
+    versionArgs: ["--version"],
+    versionPattern: /^\s*v?(\d+\.\d+\.\d+)\s*$/m,
+    packages: { brew: "jadx" },
+    description: "Dex to Java decompiler",
+    estimatedBytes: 30_000_000,
+    manual: {
+      darwin: "brew install jadx",
+      linux: "Download the jadx release zip and place the jadx launcher on PATH",
+    },
+  },
 };
 
 export const ANDROID_DRIVERS: readonly ProviderDriver[] = [
   aapt2BadgingDriver,
   aapt2ManifestDriver,
   apksignerDriver,
+  jadxDriver,
 ];
 
 export function androidDriverFor(capability: string): ProviderDriver | undefined {

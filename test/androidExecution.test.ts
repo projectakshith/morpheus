@@ -24,6 +24,7 @@ test("the registry resolves both recon and Android capabilities", () => {
   assert.ok(all.includes("android.inventory"), "android capabilities must be registered");
   assert.ok(all.includes("android.manifest"));
   assert.ok(all.includes("android.signing"));
+  assert.ok(all.includes("android.decompile"));
 
   assert.ok(capabilitiesFor("android").every(capability => capability.startsWith("android.")));
   assert.ok(capabilitiesFor("recon").includes("dns.resolve"));
@@ -120,6 +121,57 @@ test("an Android capability executes end to end through the shared pipeline", as
   assert.ok(result.evidencePath, "evidence must be persisted");
   assert.equal(ledger.snapshot().consumed.requests, result.budget.actual.requests);
   assert.deepEqual(result.tool?.env, { ANDROID_HOME: "/opt/android", JAVA_HOME: "/opt/java" });
+});
+
+test("jadx receives one derived-output directory and salvages classes after a nonzero exit", async () => {
+  resetBudgetLedgers();
+  const classJson = await fs.readFile(path.join(process.cwd(), "test", "fixtures", "android", "jadx-class.json"), "utf8");
+  const { deps, workspace, root } = await harness("ERROR - finished with errors, count: 98\n");
+  const calls: string[][] = [];
+
+  const result = await executeReconCapability({
+    capability: "android.decompile",
+    invocationId: "android-jadx-1",
+    arguments: { apk: "app.apk" },
+    cwd: workspace,
+  }, {
+    ...deps,
+    evidenceRoot: path.join(root, "artifacts"),
+    runProcess: async (options): Promise<BoundedProcessResult> => {
+      calls.push([...options.argv]);
+      const outputIndex = options.argv.indexOf("--output-dir");
+      assert.ok(outputIndex >= 0, "jadx argv must include an output directory");
+      const outputDirectory = options.argv[outputIndex + 1];
+      await fs.mkdir(path.join(outputDirectory, "sources", "androidx", "webkit"), { recursive: true });
+      await fs.writeFile(path.join(outputDirectory, "sources", "androidx", "webkit", "PrerenderOperationCallback.json"), classJson);
+      const stdoutText = "ERROR - finished with errors, count: 98\n";
+      const stdoutPath = path.join(root, "jadx-stdout.txt");
+      const stderrPath = path.join(root, "jadx-stderr.txt");
+      await fs.writeFile(stdoutPath, stdoutText);
+      await fs.writeFile(stderrPath, "");
+      const output = (file: string, text: string) => ({
+        path: file,
+        sha256: createHash("sha256").update(text).digest("hex"),
+        sizeBytes: Buffer.byteLength(text),
+        totalBytes: Buffer.byteLength(text),
+        truncated: false,
+      });
+      return {
+        id: "jadx-run", status: "failed", exitCode: 3, signal: null,
+        startedAt: NOW.toISOString(), completedAt: NOW.toISOString(), durationMs: 5,
+        stdout: output(stdoutPath, stdoutText), stderr: output(stderrPath, ""),
+      };
+    },
+  });
+
+  assert.equal(calls.length, 1, "the provider process must run once");
+  assert.equal(result.status, "partial", JSON.stringify(result.diagnostics));
+  assert.equal(result.provider.id, "jadx");
+  assert.ok(result.observations.some(item => item.kind === "android_class"));
+  assert.ok(result.observations.some(item => item.kind === "android_decompile_summary"));
+  assert.ok(result.observations.some(item => item.kind === "android_decompile_partial"));
+  assert.equal(result.diagnostics[0]?.code, "NONZERO_EXIT");
+  assert.deepEqual(result.coverage.completed, [path.join(workspace, "app.apk")]);
 });
 
 test("an Android capability rejects unknown arguments before spawning", async () => {
