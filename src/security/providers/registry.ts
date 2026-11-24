@@ -1,0 +1,84 @@
+import type { ProviderDriver } from "./types.js";
+import type { ToolRequirement } from "./toolRegistry.js";
+import { RECON_DRIVERS, RECON_TOOL_REQUIREMENTS } from "./reconDrivers.js";
+import { ANDROID_DRIVERS, ANDROID_TOOL_REQUIREMENTS } from "./androidDrivers.js";
+
+/**
+ * The single place a capability resolves to a driver and a tool requirement.
+ *
+ * Adding a provider family means registering it here once; authorization,
+ * budgeting, execution, artifact persistence, and coverage are already generic
+ * and must not be re-implemented per family.
+ */
+
+export interface RegisteredDriver {
+  driver: ProviderDriver;
+  requirement: ToolRequirement;
+  /** Provider family, used only for reporting and diagnostics. */
+  family: "recon" | "android" | "other";
+}
+
+const POSITIVE_KINDS: Readonly<Record<string, readonly string[]>> = {
+  // A negative DNS status (NXDOMAIN/SERVFAIL) is not a resolution.
+  "dns.resolve": ["dns_a", "dns_aaaa", "dns_cname", "dns_mx", "dns_ns", "dns_txt", "dns_soa", "dns_caa", "dns_srv"],
+};
+
+/** Observation kinds that prove a target produced a positive answer. */
+export function positiveKindsFor(capability: string): readonly string[] | undefined {
+  return POSITIVE_KINDS[capability];
+}
+
+function synthesizeRequirement(driver: ProviderDriver): ToolRequirement {
+  return {
+    tool: driver.id,
+    executables: [driver.executable],
+    versionArgs: ["-version"],
+    description: `${driver.displayName} provider`,
+  };
+}
+
+const registry: RegisteredDriver[] = [
+  ...RECON_DRIVERS.map(driver => ({
+    driver: driver as ProviderDriver,
+    requirement: RECON_TOOL_REQUIREMENTS[driver.id] ?? synthesizeRequirement(driver as ProviderDriver),
+    family: "recon" as const,
+  })),
+  ...ANDROID_DRIVERS.map(driver => ({
+    driver,
+    requirement: ANDROID_TOOL_REQUIREMENTS[driver.id] ?? synthesizeRequirement(driver),
+    family: "android" as const,
+  })),
+];
+
+const byCapability = new Map<string, RegisteredDriver[]>();
+for (const entry of registry) {
+  const existing = byCapability.get(entry.driver.capability) ?? [];
+  existing.push(entry);
+  byCapability.set(entry.driver.capability, existing);
+}
+
+/** Every registered capability, in stable order. */
+export function registeredCapabilities(): string[] {
+  return [...byCapability.keys()].sort();
+}
+
+export function registeredDrivers(): readonly RegisteredDriver[] {
+  return registry;
+}
+
+/**
+ * Resolves a capability to a driver. When a capability has more than one
+ * provider the explicit providerId wins; otherwise the first registered
+ * provider is used, which keeps selection deterministic.
+ */
+export function resolveDriver(capability: string, providerId?: string): RegisteredDriver | undefined {
+  const candidates = byCapability.get(capability);
+  if (!candidates?.length) return undefined;
+  if (!providerId) return candidates[0];
+  return candidates.find(entry => entry.driver.id === providerId);
+}
+
+/** Lists the capabilities a family provides. */
+export function capabilitiesFor(family: RegisteredDriver["family"]): string[] {
+  return registry.filter(entry => entry.family === family).map(entry => entry.driver.capability).sort();
+}

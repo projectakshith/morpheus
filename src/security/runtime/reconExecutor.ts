@@ -1,11 +1,13 @@
 import path from "node:path";
+import { existsSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { checkTarget, loadEngagement, type Engagement } from "../../core/engagement";
 import { assertPublicResolution } from "../../core/network";
 import { validateSchemaArguments, type ToolArgumentDiagnostic } from "../../core/toolArguments";
 import { BudgetLedger, type RuntimeBudget } from "./budgetLedger";
 import { runBoundedProcess, type BoundedProcessResult } from "./processRunner";
-import { driverFor, toolRequirementFor, type NormalizedObservation, type ReconDriver } from "../providers/reconDrivers";
+import type { NormalizedObservation, ProviderDriver } from "../providers/types";
+import { positiveKindsFor, resolveDriver } from "../providers/registry";
 import {
   checkToolVersion,
   defaultWordlistRoot,
@@ -15,6 +17,7 @@ import {
   type HostProfile,
   type InstallPlan,
   type ResolvedTool,
+  type ToolRequirement,
 } from "../providers/toolRegistry";
 import { writeEvidenceFile, defaultEvidenceRoot } from "../../tools/security";
 import type { Coverage } from "./contracts";
@@ -59,9 +62,9 @@ export interface ReconExecution {
 
 export interface ReconExecutionDeps {
   loadEngagement?: (cwd: string) => Promise<Engagement | null>;
-  resolveProviderTool?: (requirement: ReturnType<typeof toolRequirementFor>) => ResolvedTool;
-  verifyProviderTool?: (resolved: ResolvedTool, requirement: ReturnType<typeof toolRequirementFor>) => Promise<{ state: string; version?: string; reason?: string }>;
-  planProviderInstall?: (requirement: ReturnType<typeof toolRequirementFor>) => InstallPlan;
+  resolveProviderTool?: (requirement: ToolRequirement) => ResolvedTool;
+  verifyProviderTool?: (resolved: ResolvedTool, requirement: ToolRequirement) => Promise<{ state: string; version?: string; reason?: string }>;
+  planProviderInstall?: (requirement: ToolRequirement) => InstallPlan;
   host?: HostProfile;
   runProcess?: typeof runBoundedProcess;
   resolveHost?: (host: string) => Promise<string[]>;
@@ -136,7 +139,7 @@ function scopeFilter(engagement: Engagement, targets: string[]): { allowed: stri
   return { allowed, rejected };
 }
 
-function suggest(driver: ReconDriver, observations: NormalizedObservation[]): SuggestedAction[] {
+function suggest(driver: ProviderDriver, observations: NormalizedObservation[]): SuggestedAction[] {
   const suggestions: SuggestedAction[] = [];
   if (driver.capability === "subdomains.passive") {
     const hosts = observations.filter(item => item.kind === "subdomain").map(item => item.target).slice(0, 64);
@@ -234,7 +237,8 @@ export async function executeReconCapability(
     }]);
   }
 
-  const driver = driverFor(request.capability, request.providerId);
+  const registered = resolveDriver(request.capability, request.providerId);
+  const driver = registered?.driver;
   if (!driver) {
     return blocked(request.invocationId, request.capability, request.providerId ?? "none", [{
       code: "UNKNOWN_CAPABILITY",
@@ -251,10 +255,10 @@ export async function executeReconCapability(
   // Resolve the real binary for this host, then verify it is the program we
   // think it is. A path that resolves but reports the wrong version string is a
   // name collision, not a ready provider.
-  const requirement = toolRequirementFor(driver);
+  const requirement = registered!.requirement;
   const resolved = (deps.resolveProviderTool ?? ((item) => resolveTool(item)))(requirement);
   const verify = deps.verifyProviderTool
-    ?? ((item: ResolvedTool, req: ReturnType<typeof toolRequirementFor>) =>
+    ?? ((item: ResolvedTool, req: ToolRequirement) =>
         checkToolVersion(item, req.versionArgs, req.versionPattern));
   const readiness = await verify(resolved, requirement);
 
@@ -292,14 +296,48 @@ export async function executeReconCapability(
   }
 
   const coverage = emptyCoverage(invocation.targets);
-  const scoped = scopeFilter(engagement, invocation.targets);
-  for (const rejected of scoped.rejected) coverage.skipped.push(rejected.target);
-  if (!scoped.allowed.length) {
-    return blocked(request.invocationId, driver.capability, driver.id, [{
-      code: "OUT_OF_SCOPE",
-      message: `Every target is outside the engagement: ${scoped.rejected.map(item => `${item.target} (${item.reason})`).join("; ")}.`,
-      correction: "Use a host inside the recorded engagement scope.",
-    }], coverage);
+
+  // Local-artifact drivers (Android packages, binaries, source trees) never
+  // touch the network. Their targets are workspace files, so the authority
+  // check is containment in the engagement workspace — not host scope — and
+  // the private-resolution guard must not run against a filesystem path.
+  const localArtifact = driver.localArtifact === true;
+  let scopedTargets: string[];
+  if (localArtifact) {
+    const workspaceRoot = path.resolve(cwd);
+    const allowed: string[] = [];
+    const rejected: Array<{ target: string; reason: string }> = [];
+    for (const target of invocation.targets) {
+      const absolute = path.resolve(target);
+      const relative = path.relative(workspaceRoot, absolute);
+      if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) {
+        rejected.push({ target, reason: "outside the engagement workspace" });
+      } else if (!existsSync(absolute)) {
+        rejected.push({ target, reason: "artifact not found in the engagement workspace" });
+      } else {
+        allowed.push(absolute);
+      }
+    }
+    for (const item of rejected) coverage.skipped.push(item.target);
+    if (!allowed.length) {
+      return blocked(request.invocationId, driver.capability, driver.id, [{
+        code: "ARTIFACT_UNAVAILABLE",
+        message: `No artifact target is usable: ${rejected.map(item => `${item.target} (${item.reason})`).join("; ")}.`,
+        correction: "Place the package inside the engagement workspace and pass its relative path.",
+      }], coverage);
+    }
+    scopedTargets = allowed;
+  } else {
+    const scoped = scopeFilter(engagement, invocation.targets);
+    for (const rejected of scoped.rejected) coverage.skipped.push(rejected.target);
+    if (!scoped.allowed.length) {
+      return blocked(request.invocationId, driver.capability, driver.id, [{
+        code: "OUT_OF_SCOPE",
+        message: `Every target is outside the engagement: ${scoped.rejected.map(item => `${item.target} (${item.reason})`).join("; ")}.`,
+        correction: "Use a host inside the recorded engagement scope.",
+      }], coverage);
+    }
+    scopedTargets = scoped.allowed;
   }
 
   if (!driver.effects.every(effect => effect === "observe" || effect === "external")) {
@@ -314,9 +352,9 @@ export async function executeReconCapability(
     }
   }
 
-  if (!engagement.allowPrivateTargets && driver.capability !== "subdomains.passive" && driver.capability !== "internet.assets") {
+  if (!localArtifact && !engagement.allowPrivateTargets && driver.capability !== "subdomains.passive" && driver.capability !== "internet.assets") {
     const resolve = deps.resolveHost ?? defaultResolveHost;
-    for (const target of scoped.allowed) {
+    for (const target of scopedTargets) {
       if (driver.capability === "web.content-discovery") break;
       await assertPublicResolution(hostOf(target), engagement, { resolveHost: resolve });
     }
@@ -330,7 +368,7 @@ export async function executeReconCapability(
     durationMs: Math.min(Number(request.arguments.timeoutMs ?? 300_000) + 5_000, engagement.maxDurationMinutes * 60_000),
     dataBytes: 512 * 1024 * 1024,
     concurrency: Math.min(Number(request.arguments.concurrency ?? 4), engagement.maxRequestsPerSecond),
-    targets: scoped.allowed.length,
+    targets: scopedTargets.length,
   };
   try {
     ledger.reserve(reservationId, amount);
@@ -386,16 +424,26 @@ export async function executeReconCapability(
   }
 
   const parsed = stdoutText ? driver.parse(stdoutText) : { observations: [], malformed: 0, notes: [] };
-  for (const target of scoped.allowed) coverage.attempted.push(target);
-  // A negative status record (NXDOMAIN/SERVFAIL) is not a resolution.
-  const positiveAnswerKinds = new Set(["dns_a", "dns_aaaa", "dns_cname", "dns_mx", "dns_ns", "dns_txt", "dns_soa", "dns_caa", "dns_srv"]);
-  const resolvedTargets = new Set(parsed.observations
-    .filter(item => positiveAnswerKinds.has(item.kind))
-    .map(item => hostOf(item.target)));
-  for (const target of scoped.allowed) {
-    const host = hostOf(target);
-    if (resolvedTargets.has(host)) coverage.completed.push(target);
-    else coverage.unresolved.push(target);
+  for (const target of scopedTargets) coverage.attempted.push(target);
+
+  if (localArtifact) {
+    // A local artifact is "completed" when the provider produced at least one
+    // observation for it. Silence means the parse failed, not that it is clean.
+    for (const target of scopedTargets) {
+      if (parsed.observations.length > 0) coverage.completed.push(target);
+      else coverage.unresolved.push(target);
+    }
+  } else {
+    // A negative status record (NXDOMAIN/SERVFAIL) is not a resolution.
+    const positive = positiveKindsFor(driver.capability);
+    const resolvedTargets = new Set(parsed.observations
+      .filter(item => (positive ? positive.includes(item.kind) : item.kind !== "dns_unresolved"))
+      .map(item => hostOf(item.target)));
+    for (const target of scopedTargets) {
+      const host = hostOf(target);
+      if (resolvedTargets.has(host)) coverage.completed.push(target);
+      else coverage.unresolved.push(target);
+    }
   }
   if (driver.capability === "subdomains.passive") coverage.blindSpots.push("passive sources miss hosts with no public record");
   if (parsed.malformed) coverage.blindSpots.push(`${parsed.malformed} unparseable provider record(s) were discarded`);
@@ -447,7 +495,7 @@ export async function executeReconCapability(
   };
 
   try {
-    const host = hostOf(scoped.allowed[0]);
+    const host = localArtifact ? path.basename(scopedTargets[0]) : hostOf(scopedTargets[0]);
     const persist = deps.writeEvidence ?? ((evidenceHost: string, payload: unknown, invocationId: string) =>
       writeEvidenceFile(evidenceHost, payload, defaultEvidenceRoot(), undefined, { invocationId, startedAt: started }));
     execution.evidencePath = await persist(host, {
