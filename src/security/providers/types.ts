@@ -1,0 +1,111 @@
+import path from "node:path";
+import type { ToolParameterSchema } from "../../core/types";
+import type { SecurityEffect } from "../runtime/contracts";
+
+export type ObservationConfidence = "OBSERVED" | "DERIVED";
+
+export interface NormalizedObservation {
+  kind: string;
+  confidence: ObservationConfidence;
+  /** Stable identity used for deduplication and evidence cross-referencing. */
+  key: string;
+  target: string;
+  attributes: Record<string, unknown>;
+  /** Index of the provider record this came from; -1 for synthesized records. */
+  recordIndex: number;
+}
+
+export interface ProviderInvocation {
+  argv: string[];
+  stdin?: string;
+  /** Logical targets used for coverage accounting. */
+  targets: string[];
+  /** Upper bound of network requests or file operations this invocation may consume. */
+  requests: number;
+  notes: string[];
+  /** Directory the provider writes derived output into, when it is not stdout. */
+  outputDirectory?: string;
+}
+
+export interface ProviderParseResult {
+  observations: NormalizedObservation[];
+  malformed: number;
+  notes: string[];
+}
+
+export interface DriverBuildContext {
+  /** Absolute workspace root; local-file providers must stay inside it. */
+  workspaceRoot: string;
+  /** Absolute directory allowed to hold operator-supplied wordlists. */
+  wordlistRoot?: string;
+  /** Absolute directory this invocation may write derived output into. */
+  outputRoot?: string;
+  /** Directory holding the operator-supplied target artifact, when applicable. */
+  artifactRoot?: string;
+}
+
+/**
+ * A provider driver declares everything the runtime needs and nothing else.
+ * It never spawns, never authorizes, and never writes evidence: those stay in
+ * the executor so every capability inherits identical guarantees.
+ */
+export interface ProviderDriver {
+  id: string;
+  capability: string;
+  executable: string;
+  parserVersion: string;
+  effects: readonly SecurityEffect[];
+  displayName: string;
+  /** Closed JSON Schema for the model-facing arguments. */
+  schema: ToolParameterSchema;
+  /** True when the operator supplies a local package instead of a network target. */
+  localArtifact?: boolean;
+  build(args: Record<string, unknown>, context: DriverBuildContext): ProviderInvocation;
+  parse(stdout: string, context?: ParseContext): ProviderParseResult;
+  /** Maximum provider work units a single invocation may consume. */
+  requestCeiling(args: Record<string, unknown>): number;
+}
+
+export interface ParseContext {
+  /** Absolute path of a directory the provider populated. */
+  outputDirectory?: string;
+  /** Absolute path of the operator-supplied input artifact. */
+  artifactPath?: string;
+  /** Reads a file produced by the provider, bounded by the caller. */
+  readFile?: (absolutePath: string, maxBytes: number) => Promise<string | null>;
+  /** Lists provider output files, relative to the output directory. */
+  listFiles?: (absoluteDirectory: string) => Promise<string[]>;
+}
+
+export function observation(
+  kind: string,
+  target: string,
+  attributes: Record<string, unknown>,
+  recordIndex: number,
+  confidence: ObservationConfidence = "OBSERVED",
+): NormalizedObservation {
+  return { kind, confidence, key: `${kind}:${target}:${JSON.stringify(attributes)}`, target, attributes, recordIndex };
+}
+
+export function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+
+export function asStrings(value: unknown): string[] {
+  if (Array.isArray(value)) return value.map(item => String(item)).filter(Boolean);
+  if (typeof value === "string" && value) return [value];
+  return [];
+}
+
+/** Rejects any supplied path that would escape the workspace. */
+export function resolveInsideWorkspace(root: string, candidate: unknown, label: string): string {
+  const raw = String(candidate ?? "").trim();
+  if (!raw) throw new Error(`${label} is required.`);
+  if (raw.includes("\0")) throw new Error(`${label} contains a NUL byte.`);
+  const absolute = path.resolve(root, raw);
+  const relative = path.relative(root, absolute);
+  if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) {
+    throw new Error(`${label} must be inside the engagement workspace.`);
+  }
+  return absolute;
+}
