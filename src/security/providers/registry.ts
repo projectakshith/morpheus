@@ -7,6 +7,7 @@ import { SUPPLYCHAIN_DRIVERS, SUPPLYCHAIN_TOOL_REQUIREMENTS } from "./supplyChai
 import { APPSEC_DRIVERS, APPSEC_TOOL_REQUIREMENTS } from "./appsecDrivers.js";
 import { TLSAPI_DRIVERS, TLSAPI_TOOL_REQUIREMENTS } from "./tlsApiDrivers.js";
 import { NATIVE_DRIVERS, NATIVE_TOOL_REQUIREMENTS } from "./nativeVerify.js";
+import { dnsVerifyDriver, DNS_VERIFY_REQUIREMENT } from "./nativeDnsVerify.js";
 
 /**
  * The single place a capability resolves to a driver and a tool requirement.
@@ -78,6 +79,7 @@ const registry: RegisteredDriver[] = [
     requirement: NATIVE_TOOL_REQUIREMENTS[driver.id] ?? synthesizeRequirement(driver),
     family: "native" as const,
   })),
+  { driver: dnsVerifyDriver, requirement: DNS_VERIFY_REQUIREMENT, family: "native" as const },
 ];
 
 const byCapability = new Map<string, RegisteredDriver[]>();

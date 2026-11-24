@@ -64,6 +64,12 @@ export interface NativeRunInput {
   /** The armed engagement, used for per-request authorization. */
   engagement: Engagement;
   outputDirectory: string;
+  /**
+   * Hostname resolver supplied by the runtime, so a native provider reuses the
+   * same resolution path (and its guards) as every other capability instead of
+   * opening its own.
+   */
+  resolveHost?: (host: string) => Promise<string[]>;
   signal?: AbortSignal;
 }
 

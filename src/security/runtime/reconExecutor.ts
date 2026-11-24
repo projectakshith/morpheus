@@ -529,6 +529,11 @@ export async function executeReconCapability(
         args: request.arguments,
         engagement,
         outputDirectory,
+        // Only an explicitly injected resolver is forwarded. The executor's own
+        // default resolver swallows failures into an empty array, which would
+        // make "SERVFAIL" and "does not exist" indistinguishable to a verifier
+        // that must tell them apart.
+        ...(deps.resolveHost ? { resolveHost: deps.resolveHost } : {}),
         ...(request.signal ? { signal: request.signal } : {}),
       });
     } else {
