@@ -146,3 +146,31 @@ test("java discovery does not depend on the operator shell profile", () => {
     assert.equal(has("java"), false, "java is on PATH but JAVA_HOME was not derived");
   }
 });
+
+test("per-user pip installs are discoverable without a shell profile", () => {
+  // `pip install --user` writes to ~/Library/Python/<X.Y>/bin on macOS and
+  // ~/.local/bin on Linux. Neither is on a non-login PATH, so a tool that is
+  // genuinely installed resolved as NOT-FOUND until this was fixed.
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "morpheus-home-"));
+  const pythonBin = path.join(home, "Library", "Python", "3.11", "bin");
+  fs.mkdirSync(pythonBin, { recursive: true });
+  const tool = path.join(pythonBin, "fixture-pip-tool");
+  fs.writeFileSync(tool, "#!/bin/sh\nexit 0\n");
+  fs.chmodSync(tool, 0o755);
+
+  const found = findOnPath(["fixture-pip-tool"], { HOME: home, PATH: "" });
+  assert.equal(found, tool, "a per-user pip install must be discovered");
+
+  // ~/.local/bin is the Linux counterpart and must also be searched.
+  const localBin = path.join(home, ".local", "bin");
+  fs.mkdirSync(localBin, { recursive: true });
+  const localTool = path.join(localBin, "fixture-local-tool");
+  fs.writeFileSync(localTool, "#!/bin/sh\nexit 0\n");
+  fs.chmodSync(localTool, 0o755);
+  assert.equal(findOnPath(["fixture-local-tool"], { HOME: home, PATH: "" }), localTool);
+
+  // A tool that is genuinely absent still resolves to nothing.
+  assert.equal(findOnPath(["fixture-absent-tool"], { HOME: home, PATH: "" }), null);
+
+  fs.rmSync(home, { recursive: true, force: true });
+});

@@ -126,18 +126,53 @@ function isExecutableFile(candidate: string): boolean {
   }
 }
 
+/**
+ * Per-user install locations that are never on a non-login PATH.
+ *
+ *   pip install --user  -> ~/Library/Python/<X.Y>/bin (macOS)
+ *                       -> ~/.local/bin           (Linux)
+ *   pipx install        -> ~/.local/bin           (both)
+ *
+ * A tool that is genuinely installed must not resolve as not-found merely
+ * because the operator's interactive shell profile was never sourced.
+ */
+function perUserBinDirs(env: NodeJS.ProcessEnv): string[] {
+  const home = env.HOME ?? os.homedir();
+  const dirs: string[] = [path.join(home, ".local", "bin")];
+  if (process.platform === "darwin") {
+    const pythonRoot = path.join(home, "Library", "Python");
+    try {
+      for (const version of fs.readdirSync(pythonRoot)) {
+        const bin = path.join(pythonRoot, version, "bin");
+        if (fs.existsSync(bin)) dirs.push(bin);
+      }
+    } catch { /* no per-user pip installs on this host */ }
+  } else if (process.platform === "win32") {
+    const base = env.APPDATA ?? path.join(home, "AppData", "Roaming");
+    dirs.push(path.join(base, "Python", "Scripts"));
+  }
+  return dirs;
+}
+
 /** Searches PATH plus common per-user and vendor locations. */
 export function findOnPath(executables: readonly string[], env: NodeJS.ProcessEnv = process.env): string | null {
+  const home = env.HOME ?? os.homedir();
   const directories = (env.PATH ?? "").split(HOST_PATH_SEP).filter(Boolean).map(entry => {
     // A PATH entry may legitimately contain a leading ~ in an interactive shell.
-    return entry.startsWith("~") ? path.join(os.homedir(), entry.slice(1)) : entry;
+    return entry.startsWith("~") ? path.join(home, entry.slice(1)) : entry;
   });
   const extra = process.platform === "darwin"
     ? ["/opt/homebrew/bin", "/usr/local/bin", "/opt/homebrew/sbin"]
     : process.platform === "linux"
-      ? ["/usr/local/bin", "/usr/bin", "/snap/bin", path.join(os.homedir(), ".local", "bin")]
+      ? ["/usr/local/bin", "/usr/bin", "/snap/bin"]
       : [];
-  for (const directory of [...directories, ...extra]) {
+  const searchOrder = [
+    ...directories,
+    ...extra,
+    // Lowest priority: a per-user install must not shadow an explicit PATH tool.
+    ...perUserBinDirs(env),
+  ];
+  for (const directory of searchOrder) {
     for (const name of executables) {
       for (const suffix of process.platform === "win32" ? [".exe", ".cmd", ".bat", ""] : [""]) {
         const candidate = path.join(directory, `${name}${suffix}`);
