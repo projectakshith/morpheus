@@ -1,0 +1,34 @@
+{
+  "version": "1.186.0",
+  "results": [
+    {
+      "check_id": "test-eval",
+      "path": "src/a.ts",
+      "start": {
+        "line": 1,
+        "col": 39,
+        "offset": 38
+      },
+      "end": {
+        "line": 1,
+        "col": 46,
+        "offset": 45
+      },
+      "extra": {
+        "message": "eval of untrusted input",
+        "metadata": {},
+        "severity": "ERROR",
+        "fingerprint": "requires login",
+        "lines": "requires login",
+        "validation_state": "NO_VALIDATOR",
+        "engine_kind": "OSS"
+      }
+    }
+  ],
+  "errors": [],
+  "paths": {
+    "scanned": [
+      "src/a.ts"
+    ]
+  }
+}

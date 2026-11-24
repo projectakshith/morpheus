@@ -1,0 +1,522 @@
+{
+  "matches": [
+    {
+      "vulnerability": {
+        "id": "GHSA-35jh-r3h4-6jhm",
+        "dataSource": "https://github.com/advisories/GHSA-35jh-r3h4-6jhm",
+        "namespace": "github:language:javascript",
+        "severity": "High",
+        "urls": [
+          "https://nvd.nist.gov/vuln/detail/CVE-2021-23337",
+          "https://github.com/lodash/lodash/commit/3469357cff396a26c363f8c1b5a91dde28ba4b1c",
+          "https://snyk.io/vuln/SNYK-JS-LODASH-1040724",
+          "https://github.com/lodash/lodash/blob/ddfd9b11a0126db2302cb70ec9973b66baec0975/lodash.js#L14851",
+          "https://snyk.io/vuln/SNYK-JAVA-ORGFUJIONWEBJARS-1074932",
+          "https://snyk.io/vuln/SNYK-JAVA-ORGWEBJARS-1074930",
+          "https://snyk.io/vuln/SNYK-JAVA-ORGWEBJARSBOWER-1074928",
+          "https://snyk.io/vuln/SNYK-JAVA-ORGWEBJARSBOWERGITHUBLODASH-1074931",
+          "https://snyk.io/vuln/SNYK-JAVA-ORGWEBJARSNPM-1074929",
+          "https://www.oracle.com//security-alerts/cpujul2021.html",
+          "https://www.oracle.com/security-alerts/cpuoct2021.html",
+          "https://www.oracle.com/security-alerts/cpujan2022.html",
+          "https://www.oracle.com/security-alerts/cpujul2022.html",
+          "https://cert-portal.siemens.com/productcert/pdf/ssa-637483.pdf",
+          "https://security.netapp.com/advisory/ntap-20210312-0006",
+          "https://github.com/rubysec/ruby-advisory-db/blob/master/gems/lodash-rails/CVE-2021-23337.yml"
+        ],
+        "description": "Command Injection in lodash",
+        "cvss": [
+          {
+            "type": "Secondary",
+            "version": "3.1",
+            "vector": "CVSS:3.1/AV:N/AC:L/PR:H/UI:N/S:U/C:H/I:H/A:H",
+            "metrics": {
+              "baseScore": 7.2,
+              "exploitabilityScore": 1.3,
+              "impactScore": 5.9
+            },
+            "vendorMetadata": {}
+          }
+        ],
+        "epss": [
+          {
+            "cve": "CVE-2021-23337",
+            "epss": 0.20158,
+            "percentile": 0.97523,
+            "date": "2026-11-23"
+          }
+        ],
+        "cwes": [
+          {
+            "cve": "CVE-2021-23337",
+            "cwe": "CWE-94",
+            "source": "nvd@nist.gov",
+            "type": "Primary"
+          }
+        ],
+        "fix": {
+          "versions": [
+            "4.17.21"
+          ],
+          "state": "fixed",
+          "available": [
+            {
+              "version": "4.17.21",
+              "date": "2021-05-07",
+              "kind": "first-observed"
+            }
+          ]
+        },
+        "advisories": [],
+        "risk": 14.81613
+      },
+      "relatedVulnerabilities": [
+        {
+          "id": "CVE-2021-23337",
+          "dataSource": "https://nvd.nist.gov/vuln/detail/CVE-2021-23337",
+          "namespace": "nvd:cpe",
+          "severity": "High",
+          "urls": [
+            "https://cert-portal.siemens.com/productcert/pdf/ssa-637483.pdf",
+            "https://github.com/lodash/lodash/blob/ddfd9b11a0126db2302cb70ec9973b66baec0975/lodash.js%23L14851",
+            "https://security.netapp.com/advisory/ntap-20210312-0006/",
+            "https://snyk.io/vuln/SNYK-JAVA-ORGFUJIONWEBJARS-1074932",
+            "https://snyk.io/vuln/SNYK-JAVA-ORGWEBJARS-1074930",
+            "https://snyk.io/vuln/SNYK-JAVA-ORGWEBJARSBOWER-1074928",
+            "https://snyk.io/vuln/SNYK-JAVA-ORGWEBJARSBOWERGITHUBLODASH-1074931",
+            "https://snyk.io/vuln/SNYK-JAVA-ORGWEBJARSNPM-1074929",
+            "https://snyk.io/vuln/SNYK-JS-LODASH-1040724",
+            "https://www.oracle.com//security-alerts/cpujul2021.html",
+            "https://www.oracle.com/security-alerts/cpujan2022.html",
+            "https://www.oracle.com/security-alerts/cpujul2022.html",
+            "https://www.oracle.com/security-alerts/cpuoct2021.html"
+          ],
+          "description": "Lodash versions prior to 4.17.21 are vulnerable to Command Injection via the template function.",
+          "cvss": [
+            {
+              "source": "nvd@nist.gov",
+              "type": "Primary",
+              "version": "3.1",
+              "vector": "CVSS:3.1/AV:N/AC:L/PR:H/UI:N/S:U/C:H/I:H/A:H",
+              "metrics": {
+                "baseScore": 7.2,
+                "exploitabilityScore": 1.3,
+                "impactScore": 5.9
+              },
+              "vendorMetadata": {}
+            },
+            {
+              "source": "nvd@nist.gov",
+              "type": "Primary",
+              "version": "2.0",
+              "vector": "AV:N/AC:L/Au:S/C:P/I:P/A:P",
+              "metrics": {
+                "baseScore": 6.5,
+                "exploitabilityScore": 8,
+                "impactScore": 6.5
+              },
+              "vendorMetadata": {}
+            },
+            {
+              "source": "report@snyk.io",
+              "type": "Secondary",
+              "version": "3.1",
+              "vector": "CVSS:3.1/AV:N/AC:L/PR:H/UI:N/S:U/C:H/I:H/A:H",
+              "metrics": {
+                "baseScore": 7.2,
+                "exploitabilityScore": 1.3,
+                "impactScore": 5.9
+              },
+              "vendorMetadata": {}
+            }
+          ],
+          "epss": [
+            {
+              "cve": "CVE-2021-23337",
+              "epss": 0.20158,
+              "percentile": 0.97523,
+              "date": "2026-11-23"
+            }
+          ],
+          "cwes": [
+            {
+              "cve": "CVE-2021-23337",
+              "cwe": "CWE-94",
+              "source": "nvd@nist.gov",
+              "type": "Primary"
+            }
+          ]
+        }
+      ],
+      "matchDetails": [
+        {
+          "type": "exact-direct-match",
+          "matcher": "javascript-matcher",
+          "searchedBy": {
+            "language": "javascript",
+            "namespace": "github:language:javascript",
+            "package": {
+              "name": "lodash",
+              "version": "4.17.20"
+            }
+          },
+          "found": {
+            "vulnerabilityID": "GHSA-35jh-r3h4-6jhm",
+            "versionConstraint": "<4.17.21 (semantic)"
+          },
+          "fix": {
+            "suggestedVersion": "4.17.21"
+          }
+        }
+      ],
+      "artifact": {
+        "id": "b6861faac7bb3c22",
+        "name": "lodash",
+        "version": "4.17.20",
+        "type": "npm",
+        "locations": [
+          {
+            "path": "/package-lock.json",
+            "accessPath": "/package-lock.json",
+            "annotations": {
+              "evidence": "primary"
+            }
+          }
+        ],
+        "language": "javascript",
+        "licenses": [],
+        "cpes": [
+          "cpe:2.3:a:lodash:lodash:4.17.20:*:*:*:*:node.js:*:*"
+        ],
+        "purl": "pkg:npm/lodash@4.17.20",
+        "upstreams": []
+      }
+    }
+  ],
+  "source": {
+    "type": "directory",
+    "target": "/tmp/sc2"
+  },
+  "descriptor": {
+    "name": "grype",
+    "version": "0.122.1",
+    "configuration": {
+      "output": [
+        "json"
+      ],
+      "file": "",
+      "pretty": false,
+      "distro": "",
+      "add-cpes-if-none": false,
+      "output-template-file": "",
+      "check-for-app-update": true,
+      "only-fixed": false,
+      "only-notfixed": false,
+      "ignore-wontfix": "",
+      "platform": "",
+      "search": {
+        "scope": "squashed",
+        "unindexed-archives": false,
+        "indexed-archives": true
+      },
+      "ignore": [
+        {
+          "vulnerability": "",
+          "include-aliases": false,
+          "reason": "",
+          "namespace": "",
+          "fix-state": "",
+          "package": {
+            "name": "kernel-headers",
+            "version": "",
+            "language": "",
+            "type": "rpm",
+            "location": "",
+            "upstream-name": "kernel"
+          },
+          "vex-status": "",
+          "vex-justification": "",
+          "match-type": "exact-indirect-match"
+        },
+        {
+          "vulnerability": "",
+          "include-aliases": false,
+          "reason": "",
+          "namespace": "",
+          "fix-state": "",
+          "package": {
+            "name": "linux(-.*)?-headers-.*",
+            "version": "",
+            "language": "",
+            "type": "deb",
+            "location": "",
+            "upstream-name": "linux.*"
+          },
+          "vex-status": "",
+          "vex-justification": "",
+          "match-type": "exact-indirect-match"
+        },
+        {
+          "vulnerability": "",
+          "include-aliases": false,
+          "reason": "",
+          "namespace": "",
+          "fix-state": "",
+          "package": {
+            "name": "linux-libc-dev",
+            "version": "",
+            "language": "",
+            "type": "deb",
+            "location": "",
+            "upstream-name": "linux"
+          },
+          "vex-status": "",
+          "vex-justification": "",
+          "match-type": "exact-indirect-match"
+        },
+        {
+          "vulnerability": "",
+          "include-aliases": false,
+          "reason": "",
+          "namespace": "",
+          "fix-state": "",
+          "package": {
+            "name": "linux-kbuild-.*",
+            "version": "",
+            "language": "",
+            "type": "deb",
+            "location": "",
+            "upstream-name": "linux.*"
+          },
+          "vex-status": "",
+          "vex-justification": "",
+          "match-type": "exact-indirect-match"
+        }
+      ],
+      "exclude": [],
+      "externalSources": {
+        "enable": false,
+        "maven": {
+          "searchUpstreamBySha1": true,
+          "baseUrl": "https://search.maven.org/solrsearch/select",
+          "rateLimit": 300000000
+        }
+      },
+      "match": {
+        "java": {
+          "using-cpes": false
+        },
+        "jvm": {
+          "using-cpes": true
+        },
+        "dotnet": {
+          "using-cpes": false
+        },
+        "golang": {
+          "using-cpes": false,
+          "always-use-cpe-for-stdlib": false,
+          "allow-main-module-pseudo-version-comparison": false
+        },
+        "javascript": {
+          "using-cpes": false
+        },
+        "python": {
+          "using-cpes": false
+        },
+        "ruby": {
+          "using-cpes": false
+        },
+        "rust": {
+          "using-cpes": false
+        },
+        "hex": {
+          "using-cpes": false
+        },
+        "stock": {
+          "using-cpes": true
+        },
+        "dpkg": {
+          "using-cpes": false,
+          "missing-epoch-strategy": "zero",
+          "use-cpes-for-eol": false
+        },
+        "rpm": {
+          "using-cpes": false,
+          "missing-epoch-strategy": "auto",
+          "use-cpes-for-eol": false
+        }
+      },
+      "fail-on-severity": "",
+      "registry": {
+        "insecure-skip-tls-verify": false,
+        "insecure-use-http": false,
+        "ca-cert": ""
+      },
+      "show-suppressed": false,
+      "include-matcher-suppressions": false,
+      "by-cve": false,
+      "SortBy": {
+        "sort-by": "risk"
+      },
+      "name": "",
+      "default-image-pull-source": "",
+      "from": null,
+      "vex-documents": [],
+      "vex-add": [],
+      "match-upstream-kernel-headers": false,
+      "fix-channel": {
+        "redhat-eus": {
+          "apply": "auto",
+          "versions": ">= 8.0"
+        },
+        "ubuntu-esm": {
+          "apply": "auto",
+          "versions": ""
+        }
+      },
+      "timestamp": true,
+      "alerts": {
+        "enable-eol-distro-warnings": true
+      },
+      "db": {
+        "cache-dir": "/Users/akshithrajesh/Library/Caches/grype/db",
+        "update-url": "https://grype.anchore.io/databases",
+        "ca-cert": "",
+        "auto-update": true,
+        "validate-by-hash-on-start": true,
+        "validate-age": true,
+        "max-allowed-built-age": 432000000000000,
+        "require-update-check": false,
+        "update-available-timeout": 30000000000,
+        "update-download-timeout": 300000000000,
+        "max-update-check-frequency": 7200000000000
+      },
+      "exp": {},
+      "dev": {
+        "db": {
+          "debug": false
+        }
+      }
+    },
+    "db": {
+      "status": {
+        "schemaVersion": "v6.1.10",
+        "from": "https://grype.anchore.io/databases/v6/vulnerability-db_v6.1.10_2026-11-24T00:20:31Z_1795501325.tar.zst?checksum=sha256%3Afdf0cdec0b112f6769c3fd38cd5f992a3bb6162a4ab2fe30d639d14ae41ea8a9",
+        "built": "2026-11-24T06:22:05Z",
+        "path": "/Users/akshithrajesh/Library/Caches/grype/db/6/vulnerability.db",
+        "valid": true
+      },
+      "providers": {
+        "alma": {
+          "captured": "2026-11-24T00:20:56Z",
+          "input": "xxh64:a180306c12e1d339"
+        },
+        "alpine": {
+          "captured": "2026-11-24T00:20:35Z",
+          "input": "xxh64:2eeb219779f42b6f"
+        },
+        "amazon": {
+          "captured": "2026-11-24T00:21:06Z",
+          "input": "xxh64:438f7e80d05fcd53"
+        },
+        "arch": {
+          "captured": "2026-11-24T00:20:40Z",
+          "input": "xxh64:a8599839332d1869"
+        },
+        "bitnami": {
+          "captured": "2026-11-24T00:21:04Z",
+          "input": "xxh64:d540bd80761c0dff"
+        },
+        "chainguard": {
+          "captured": "2026-11-24T00:20:46Z",
+          "input": "xxh64:46e316d6dac178ea"
+        },
+        "chainguard-libraries": {
+          "captured": "2026-11-24T00:20:42Z",
+          "input": "xxh64:a422c58f5e8ce55e"
+        },
+        "debian": {
+          "captured": "2026-11-24T00:21:18Z",
+          "input": "xxh64:513b631109244bfa"
+        },
+        "dhi": {
+          "captured": "2026-11-24T00:20:55Z",
+          "input": "xxh64:225397d91aa617f4"
+        },
+        "echo": {
+          "captured": "2026-11-24T00:20:33Z",
+          "input": "xxh64:48a73d9e82983a8f"
+        },
+        "eol": {
+          "captured": "2026-11-24T00:20:39Z",
+          "input": "xxh64:a245ba94d9412197"
+        },
+        "epss": {
+          "captured": "2026-11-24T00:20:47Z",
+          "input": "xxh64:1a514e12a94b918b"
+        },
+        "fedora": {
+          "captured": "2026-11-24T00:20:37Z",
+          "input": "xxh64:bd29d0db8fbc91a5"
+        },
+        "github": {
+          "captured": "2026-11-24T00:20:59Z",
+          "input": "xxh64:91710fc1f56d2f2e"
+        },
+        "govulndb": {
+          "captured": "2026-11-24T00:20:36Z",
+          "input": "xxh64:4f09d57c80eb1d10"
+        },
+        "hummingbird": {
+          "captured": "2026-11-24T00:23:39Z",
+          "input": "xxh64:7eb7c7de72eb2c07"
+        },
+        "kev": {
+          "captured": "2026-11-24T00:20:55Z",
+          "input": "xxh64:c1fbaf39ed03910f"
+        },
+        "mariner": {
+          "captured": "2026-11-24T00:20:43Z",
+          "input": "xxh64:e3b99f7f64ce1bbc"
+        },
+        "minimos": {
+          "captured": "2026-11-24T00:20:43Z",
+          "input": "xxh64:f7b4accff97f8836"
+        },
+        "nvd": {
+          "captured": "2026-11-24T00:22:15Z",
+          "input": "xxh64:65a21a341aa251d8"
+        },
+        "oracle": {
+          "captured": "2026-11-24T00:20:51Z",
+          "input": "xxh64:1d942cb121627409"
+        },
+        "photon": {
+          "captured": "2026-11-24T00:20:58Z",
+          "input": "xxh64:85a27d35b0c8d398"
+        },
+        "rhel": {
+          "captured": "2026-11-24T01:30:04Z",
+          "input": "xxh64:43f66c5def1f3892"
+        },
+        "secureos": {
+          "captured": "2026-11-24T00:20:31Z",
+          "input": "xxh64:f5220e63c18dc227"
+        },
+        "sles": {
+          "captured": "2026-11-24T00:23:07Z",
+          "input": "xxh64:1a689fb9d5ef0c7f"
+        },
+        "ubuntu": {
+          "captured": "2026-11-24T00:21:58Z",
+          "input": "xxh64:f32cc237cba244d1"
+        },
+        "wolfi": {
+          "captured": "2026-11-24T00:20:45Z",
+          "input": "xxh64:3710b2196c520792"
+        }
+      }
+    },
+    "timestamp": "2026-11-24T15:52:33.262444+05:30"
+  }
+}
