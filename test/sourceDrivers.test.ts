@@ -13,7 +13,7 @@ test("Semgrep builds closed, workspace-contained argv", () => {
   }, { workspaceRoot: "/tmp/engagement" });
 
   assert.deepEqual(invocation.argv, [
-    "--json", "--quiet", "--config", "p/owasp-top-ten", "/tmp/engagement/src", "/tmp/engagement/test",
+    "--json", "--quiet", "--config", "p/owasp-top-ten", "/tmp/engagement/src", "/tmp/engagement/test", "--timeout", "300",
   ]);
   assert.deepEqual(invocation.targets, ["/tmp/engagement/src", "/tmp/engagement/test"]);
   assert.equal(invocation.requests, 1);
