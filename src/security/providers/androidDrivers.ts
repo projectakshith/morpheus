@@ -734,6 +734,17 @@ export const jadxDriver: ProviderDriver = {
     const classFiles = allFiles.filter(file => file.endsWith(".json"));
     notes.push(`${allFiles.length} output file(s), ${classFiles.length} class record(s)`);
 
+    // An empty tree is not a result. jadx exits nonzero having decoded nothing
+    // on some inputs; emitting a zero-count summary would let the executor
+    // report "success" and mark the artifact completed — a false clean.
+    if (!classFiles.length) {
+      return {
+        observations: [],
+        malformed: 0,
+        notes: [...notes, `jadx wrote ${allFiles.length} output file(s) but no class records; treat the decompile as inconclusive`],
+      };
+    }
+
     const selected = classFiles.slice(0, MAX_CLASS_FILES);
     if (classFiles.length > selected.length) {
       notes.push(`class parsing capped at ${MAX_CLASS_FILES} of ${classFiles.length}`);
@@ -836,10 +847,24 @@ export const apktoolDriver: ProviderDriver = {
       return { observations: [], malformed: 0, notes: ["no output directory was supplied for Apktool parsing"] };
     }
     const files = await context.listFiles(context.outputDirectory);
+    // An empty tree is not a result: apktool can exit nonzero having decoded
+    // nothing. A zero-count summary would make the executor report "success"
+    // and mark the artifact completed — a false clean.
+    if (!files.length) {
+      return { observations: [], malformed: 0, notes: ["apktool wrote no output files; treat the decode as inconclusive"] };
+    }
     const manifest = files.includes("AndroidManifest.xml")
       ? await context.readFile(`${context.outputDirectory}/AndroidManifest.xml`, 256 * 1024) ?? ""
       : "";
     const summary = parseApktoolOutput(files, manifest);
+    // Files that are neither manifest, smali nor resources prove nothing decoded.
+    if (!summary.manifestPresent && summary.smaliFiles === 0 && summary.resourceFiles === 0) {
+      return {
+        observations: [],
+        malformed: 0,
+        notes: [`apktool wrote ${files.length} file(s) but decoded no manifest, smali or resources; treat the decode as inconclusive`],
+      };
+    }
     const observations: NormalizedObservation[] = [
       observation("android_smali_resources_summary", summary.manifestPackage || "apk", { ...summary }, 0),
     ];

@@ -272,3 +272,104 @@ test("a missing Android SDK reports an install plan rather than a crash", async 
   assert.ok(result.installPlan, "an absent SDK must produce an install plan");
   assert.ok(result.installPlan!.argv || result.installPlan!.manualInstructions);
 });
+
+test("an empty Apktool tree is not evidence of success", async () => {
+  resetBudgetLedgers();
+  const { deps, workspace, root } = await harness("");
+  // apktool exits nonzero AND writes nothing usable. A zero-count summary is
+  // not a result: reporting "completed" here would be a false clean.
+  const result = await executeReconCapability({
+    capability: "android.smali-resources",
+    invocationId: "android-apktool-empty",
+    arguments: { apk: "app.apk" },
+    cwd: workspace,
+  }, {
+    ...deps,
+    evidenceRoot: path.join(root, "artifacts"),
+    resolveProviderTool: (requirement) => ({
+      tool: requirement.tool,
+      executablePath: "/opt/fake/apktool",
+      executable: "apktool",
+      env: {},
+      missingEnv: [],
+      source: "path" as const,
+      notes: [],
+    }),
+    verifyProviderTool: async () => ({ state: "validated", version: "2.9.3" }),
+    runProcess: async (): Promise<BoundedProcessResult> => {
+      const artifact = (file: string, text: string) => ({
+        path: file,
+        sha256: createHash("sha256").update(text).digest("hex"),
+        sizeBytes: Buffer.byteLength(text),
+        totalBytes: Buffer.byteLength(text),
+        truncated: false,
+      });
+      return {
+        id: "apktool-empty", status: "failed", exitCode: 1, signal: null,
+        startedAt: NOW.toISOString(), completedAt: NOW.toISOString(), durationMs: 5,
+        stdout: artifact(path.join(root, "apktool-empty-stdout.txt"), ""),
+        stderr: artifact(path.join(root, "apktool-empty-stderr.txt"), "brut.directory.exception: could not decode resources"),
+      };
+    },
+  });
+
+  assert.equal(
+    result.observations.length,
+    0,
+    `an empty tree must produce no observations, saw ${JSON.stringify(result.observations.map(item => item.kind))}`,
+  );
+  assert.equal(result.status, "failed", "a nonzero exit with no usable output is a failure, not a partial success");
+  assert.deepEqual(result.coverage.completed, [], "an empty tree must never mark the artifact completed");
+  assert.deepEqual(result.coverage.unresolved, [path.join(workspace, "app.apk")]);
+  assert.equal(result.diagnostics[0]?.code, "NONZERO_EXIT");
+});
+
+test("a partial Apktool tree is reported as partial with completed coverage", async () => {
+  resetBudgetLedgers();
+  const { deps, workspace, root } = await harness("");
+  const result = await executeReconCapability({
+    capability: "android.smali-resources",
+    invocationId: "android-apktool-partial",
+    arguments: { apk: "app.apk" },
+    cwd: workspace,
+  }, {
+    ...deps,
+    evidenceRoot: path.join(root, "artifacts"),
+    resolveProviderTool: (requirement) => ({
+      tool: requirement.tool,
+      executablePath: "/opt/fake/apktool",
+      executable: "apktool",
+      env: {},
+      missingEnv: [],
+      source: "path" as const,
+      notes: [],
+    }),
+    verifyProviderTool: async () => ({ state: "validated", version: "2.9.3" }),
+    runProcess: async (options): Promise<BoundedProcessResult> => {
+      // Partial decode: manifest and one smali file survive, resources failed.
+      const outputIndex = options.argv.indexOf("-o");
+      const outputDirectory = options.argv[outputIndex + 1];
+      await fs.mkdir(path.join(outputDirectory, "smali", "com", "example"), { recursive: true });
+      await fs.writeFile(path.join(outputDirectory, "AndroidManifest.xml"), "<manifest package=\"com.example.app\"></manifest>");
+      await fs.writeFile(path.join(outputDirectory, "smali", "com", "example", "Main.smali"), ".class public Lcom/example/Main;");
+      const artifact = (file: string, text: string) => ({
+        path: file,
+        sha256: createHash("sha256").update(text).digest("hex"),
+        sizeBytes: Buffer.byteLength(text),
+        totalBytes: Buffer.byteLength(text),
+        truncated: false,
+      });
+      return {
+        id: "apktool-partial", status: "failed", exitCode: 1, signal: null,
+        startedAt: NOW.toISOString(), completedAt: NOW.toISOString(), durationMs: 5,
+        stdout: artifact(path.join(root, "apktool-partial-stdout.txt"), ""),
+        stderr: artifact(path.join(root, "apktool-partial-stderr.txt"), "brut.androlib.AndrolibException: could not decode resources"),
+      };
+    },
+  });
+
+  assert.ok(result.observations.length > 0, "a partial tree must still yield observations");
+  assert.equal(result.status, "partial", "nonzero exit with usable output is partial");
+  assert.deepEqual(result.coverage.completed, [path.join(workspace, "app.apk")]);
+  assert.equal(result.diagnostics[0]?.code, "NONZERO_EXIT");
+});
