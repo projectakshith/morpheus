@@ -375,10 +375,9 @@ export function buildHeroFeedLines(width: number, totalLines: number, quote?: st
 
   const accentBase = hexToRgb(theme.accent);
   const attackness = Math.max(0, Math.min(1, (accentBase[0] - accentBase[1]) / 120));
-  const heroBg = scaleHex(theme.bgFeed, 0.55);
-  const feedBg = bgHex(mixHex("#0c100d", heroBg, attackness));
-  const textBg = bgHex(mixHex("#0e120f", heroBg, attackness));
-  const emptyFg = fgHex(mixHex("#161c17", scaleHex(theme.bgFeed, 0.8), attackness));
+  const feedBg = bgHex(theme.bg);
+  const textBg = bgHex(theme.bg);
+  const emptyFg = fgHex(theme.bg);
   const titleColor = mixHex("#ffeed2", theme.text, attackness);
   const accentColor = mixHex("#a5f087", theme.accentBright, attackness);
   const numberColor = mixHex("#dacca7", theme.secondary, attackness);
@@ -426,19 +425,30 @@ export function buildHeroFeedLines(width: number, totalLines: number, quote?: st
       if (pixel && pixel.char !== " ") {
         let [r, g, b] = warmPixel(pixel.r, pixel.g, pixel.b);
 
+        // Smooth 4-edge vignette so the portrait dissolves into theme.bg with no hard box edges
+        const edgeX = Math.min(srcX, 119 - srcX);
+        const edgeY = Math.min(y, H - 1 - y);
+        const edgeFade = Math.min(1, Math.max(0, edgeX) / 14) * Math.min(1, Math.max(0, edgeY) / 4);
+
         if (srcX < 48) {
-          const dim = 0.16 + 0.22 * Math.max(0, (srcX - 15) / 33);
+          const dim = (0.16 + 0.22 * Math.max(0, (srcX - 15) / 33)) * edgeFade;
           r = Math.floor(r * dim);
           g = Math.floor(g * dim);
           b = Math.floor(b * dim);
-        } else if (srcX <= 82 && [":", "-", "+", ".", "*", "\\", "/", "=", "`"].includes(pixel.char)) {
-          const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-          if (lum > 25) {
-            const boost = Math.min(1.35, 180 / Math.max(1, lum));
-            r = Math.min(240, Math.floor(r * boost));
-            g = Math.min(255, Math.floor(g * boost));
-            b = Math.min(240, Math.floor(b * boost));
+        } else {
+          if (srcX <= 82 && [":", "-", "+", ".", "*", "\\", "/", "=", "`"].includes(pixel.char)) {
+            const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+            if (lum > 25) {
+              const boost = Math.min(1.35, 180 / Math.max(1, lum));
+              r = Math.min(240, Math.floor(r * boost));
+              g = Math.min(255, Math.floor(g * boost));
+              b = Math.min(240, Math.floor(b * boost));
+            }
           }
+          const [bgR, bgG, bgB] = hexToRgb(theme.bg);
+          r = Math.round(bgR + (r - bgR) * edgeFade);
+          g = Math.round(bgG + (g - bgG) * edgeFade);
+          b = Math.round(bgB + (b - bgB) * edgeFade);
         }
 
         rowCells.push({

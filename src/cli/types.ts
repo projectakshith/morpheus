@@ -18,6 +18,7 @@ export interface FeedLine {
   id: string;
   threadId: string;
   stepId?: string;
+  inspectThreadId?: string;
   diagramSource?: string;
   node: ReactNode;
 }

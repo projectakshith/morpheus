@@ -232,83 +232,56 @@ export function buildThreadFeedLines({
 }: BuildFeedOptions): FeedLine[] {
   const lines: FeedLine[] = [];
 
-  const heroHeight = Math.min(14, feedHeight);
-  lines.push(...buildHeroFeedLines(leftWidth, heroHeight, matrixQuote));
-
-  if (threads.length > 0) {
+  if (threads.length === 0) {
+    const heroHeight = Math.min(20, feedHeight);
+    const topBlank = Math.max(0, Math.floor((feedHeight - heroHeight) / 2));
+    for (let i = 0; i < topBlank; i++) {
+      lines.push({
+        id: `hero_top_pad_${i}`,
+        threadId: "hero",
+        node: <Text>{" ".repeat(leftWidth)}</Text>,
+      });
+    }
+    lines.push(...buildHeroFeedLines(leftWidth, heroHeight, matrixQuote));
+  } else {
     lines.push({
-      id: "hero_divider",
+      id: "feed_top_pad",
       threadId: "intro",
-      node: (
-        <Text>
-          {" ".repeat(leftWidth)}
-        </Text>
-      ),
+      node: <Text>{" ".repeat(leftWidth)}</Text>,
     });
   }
 
   threads.forEach((thread, tIdx) => {
-    const userGlyph = glyphs.user || "";
-    const userHdrText = `╭─ ${userGlyph} you `;
-    const userHdrLen = visibleLength(userHdrText);
-    const topBarLen = Math.max(0, leftWidth - userHdrLen - 1);
-
-    lines.push({
-      id: `${thread.id}_user_hdr`,
-      threadId: thread.id,
-      node: (
-        <Text wrap="truncate-end">
-          <Text color={theme.accent}>╭─ </Text>
-          <Text color={theme.accent}>{userGlyph} </Text>
-          <Text color={theme.secondary} bold>
-            you{" "}
-          </Text>
-          <Text color={theme.borderSubtle}>{"─".repeat(topBarLen)}</Text>
-          <Text color={theme.borderSubtle}>╮</Text>
-        </Text>
-      ),
-    });
-
     const promptLines = thread.prompt.split("\n");
-    promptLines.forEach((pLine) => {
+    promptLines.forEach((pLine, pIdx) => {
       const wrapped = wrapLine(pLine, Math.max(10, maxLineWidth - 4));
-      wrapped.forEach((wLine) => {
-        const leftGutter = "│  ";
+      wrapped.forEach((wLine, wIdx) => {
+        const isFirst = pIdx === 0 && wIdx === 0;
+        const leftGutter = isFirst ? "┃ " : "┃ ";
         const visLen = visibleLength(leftGutter) + visibleLength(wLine);
-        const pad = Math.max(0, leftWidth - visLen - 1);
+        const pad = Math.max(0, leftWidth - visLen);
         lines.push({
           id: `${thread.id}_prompt_${lines.length}`,
           threadId: thread.id,
           node: (
             <Text wrap="truncate-end">
-              <Text color={theme.borderSubtle}>{leftGutter}</Text>
+              <Text color={theme.accentBright}>{leftGutter}</Text>
               <Text color={theme.text} bold>{wLine.split(/(\[image \d+\])/g).map((part, partIndex) =>
                 /^\[image \d+\]$/.test(part)
                   ? <Text key={partIndex} backgroundColor="#123b25" color="#a7f3b4" bold>{` ▣ ${part.slice(1, -1)} `}</Text>
                   : part
               )}</Text>
               {" ".repeat(pad)}
-              <Text color={theme.borderSubtle}>│</Text>
             </Text>
           ),
         });
       });
     });
 
-    lines.push({
-      id: `${thread.id}_prompt_bottom`,
-      threadId: thread.id,
-      node: (
-        <Text wrap="truncate-end">
-          <Text color={theme.borderSubtle}>
-            {"╰" + "─".repeat(Math.max(0, leftWidth - 2)) + "╯"}
-          </Text>
-        </Text>
-      ),
-    });
-
     const timelineSteps = thread.steps.filter((s) => s.type === "thinking" || s.type === "note");
-    const activeToolStep = thread.steps.find((s) => s.type === "tool" && s.isRunning);
+    const thinkingSteps = timelineSteps.filter((s) => s.type === "thinking");
+    const toolSteps = thread.steps.filter((s) => s.type === "tool");
+    const activeToolStep = toolSteps.find((s) => s.isRunning);
     const hasFollowingContent =
       timelineSteps.length > 0 ||
       Boolean(activeToolStep) ||
@@ -329,65 +302,56 @@ export function buildThreadFeedLines({
       });
     }
 
-    timelineSteps.forEach((tStep, stepIdx) => {
-      if (tStep.type === "note") {
-        pushNoteLines(lines, thread.id, tStep, stepIdx > 0, leftWidth, maxLineWidth);
-        return;
-      }
+    // Collapse completed thoughts into ONE quiet summary row unless explicitly expanded via Tab/click.
+    // Running thoughts stay as a single clean live row (expandable via Tab).
+    const completedThinking = thinkingSteps.filter((s) => !s.isRunning);
+    const runningThinking = thinkingSteps.find((s) => s.isRunning);
+    const anyCompletedExpanded = completedThinking.some((s) =>
+      expandedThinkingIds ? expandedThinkingIds.has(s.id) : collapsedThinkingIds ? !collapsedThinkingIds.has(s.id) : false
+    );
 
-      const isExpanded = tStep.isRunning || (expandedThinkingIds
-        ? expandedThinkingIds.has(tStep.id)
-        : collapsedThinkingIds
-        ? !collapsedThinkingIds.has(tStep.id)
-        : false);
-
-      const rawMs = tStep.isRunning
-        ? (tStep.startTime ? Date.now() - tStep.startTime : (tStep.durationMs || 0))
-        : (tStep.durationMs || 0);
-      const sec = (rawMs / 1000).toFixed(1);
-
-      const brainGlyph = glyphs.brain || "󰧑";
-
-      if (!isExpanded) {
-        let glimpse = "";
-        if (tStep.content) {
-          const firstLine = tStep.content
-            .trim()
-            .split("\n")[0]
-            ?.replace(/^#+\s*/, "")
-            ?.replace(/[`*_]/g, "")
-            ?.trim();
-          if (firstLine) {
-            glimpse = firstLine.length > 28 ? `${firstLine.slice(0, 27)}…` : firstLine;
-          }
+    if (completedThinking.length > 0 && !anyCompletedExpanded) {
+      const totalMs = completedThinking.reduce((sum, s) => sum + (s.durationMs || 0), 0);
+      const totalSec = (totalMs / 1000).toFixed(1);
+      const lastCompleted = completedThinking[completedThinking.length - 1];
+      let glimpse = "";
+      if (completedThinking.length === 1 && lastCompleted.content) {
+        const firstLine = lastCompleted.content
+          .trim()
+          .split("\n")[0]
+          ?.replace(/^#+\s*/, "")
+          ?.replace(/[`*_]/g, "")
+          ?.trim();
+        if (firstLine) {
+          glimpse = firstLine.length > 42 ? `${firstLine.slice(0, 41)}…` : firstLine;
         }
-
-        const tag = `  ${brainGlyph} thought (${sec}s)`;
-        const glimpsePart = glimpse ? ` · "${glimpse}"` : "";
-        const togglePart = " [+]";
-        const visLen = visibleLength(tag) + visibleLength(glimpsePart) + visibleLength(togglePart);
-        const pad = Math.max(0, leftWidth - visLen);
-
-        lines.push({
-          id: `${tStep.id}_think_hdr`,
-          threadId: thread.id,
-          stepId: tStep.id,
-          node: (
-            <Text wrap="truncate-end">
-              <Text color={theme.muted}>{tag}</Text>
-              {glimpse ? (
-                <Text color={theme.muted} italic>{glimpsePart}</Text>
-              ) : null}
-              <Text color={theme.accent}>{togglePart}</Text>
-              {" ".repeat(pad)}
-            </Text>
-          ),
-        });
-      } else {
-        const tag = `╭─ ${brainGlyph} thought (${sec}s)${tStep.isRunning ? " · live" : ""}`;
-        const togglePart = " [-]";
-        const visLen = visibleLength(tag) + visibleLength(togglePart);
-        const pad = Math.max(0, leftWidth - visLen);
+      }
+      const label = completedThinking.length === 1
+        ? `  ◇ thought (${totalSec}s)`
+        : `  ◇ ${completedThinking.length} thoughts (${totalSec}s)`;
+      const glimpsePart = glimpse ? ` · "${glimpse}"` : "";
+      const hint = "  [tab]";
+      const pad = Math.max(0, leftWidth - visibleLength(label) - visibleLength(glimpsePart) - visibleLength(hint));
+      lines.push({
+        id: `${lastCompleted.id}_think_group`,
+        threadId: thread.id,
+        stepId: lastCompleted.id,
+        node: (
+          <Text wrap="truncate-end">
+            <Text color={theme.muted}>{label}</Text>
+            {glimpsePart ? <Text color={theme.muted} italic>{glimpsePart}</Text> : null}
+            <Text color={theme.border}>{hint}</Text>
+            {" ".repeat(pad)}
+          </Text>
+        ),
+      });
+    } else if (completedThinking.length > 0 && anyCompletedExpanded) {
+      completedThinking.forEach((tStep) => {
+        const rawMs = tStep.durationMs || 0;
+        const sec = (rawMs / 1000).toFixed(1);
+        const tag = `  ◆ thought (${sec}s)`;
+        const togglePart = "  [tab]";
+        const pad = Math.max(0, leftWidth - visibleLength(tag) - visibleLength(togglePart));
 
         lines.push({
           id: `${tStep.id}_think_hdr`,
@@ -396,41 +360,18 @@ export function buildThreadFeedLines({
           node: (
             <Text wrap="truncate-end">
               <Text color={theme.secondary}>{tag}</Text>
-              <Text color={theme.accent}>{togglePart}</Text>
+              <Text color={theme.border}>{togglePart}</Text>
               {" ".repeat(pad)}
             </Text>
           ),
         });
 
-        if (tStep.isRunning) {
-          const scanWidth = Math.min(14, Math.max(8, Math.floor(leftWidth * 0.28)));
-          const dynamicLabel = `reasoning (${sec}s)...`;
-          const usedLen = 3 + scanWidth + 2 + visibleLength(dynamicLabel);
-          lines.push({
-            id: `${tStep.id}_think_scanner`,
-            threadId: thread.id,
-            stepId: tStep.id,
-            node: (
-              <Text wrap="truncate-end">
-                <Text color={theme.borderSubtle}>│  </Text>
-                <OscillatingTiltedBar
-                  width={scanWidth}
-                  label={dynamicLabel}
-                />
-                {" ".repeat(Math.max(0, leftWidth - usedLen))}
-              </Text>
-            ),
-          });
-        }
-
         if (tStep.content) {
           const rawThinkLines = tStep.content.trim().split("\n");
-          const cappedLines = rawThinkLines.slice(-12);
+          const cappedLines = rawThinkLines.slice(-10);
           const hiddenCount = rawThinkLines.length - cappedLines.length;
-
           if (hiddenCount > 0) {
-            const hidText = `│ ... [${hiddenCount} earlier lines hidden]`;
-            const padHid = Math.max(0, leftWidth - visibleLength(hidText));
+            const hidText = `  │ ... [${hiddenCount} earlier lines]`;
             lines.push({
               id: `${tStep.id}_think_hidden`,
               threadId: thread.id,
@@ -438,18 +379,16 @@ export function buildThreadFeedLines({
               node: (
                 <Text wrap="truncate-end">
                   <Text color={theme.borderSubtle}>{hidText}</Text>
-                  {" ".repeat(padHid)}
+                  {" ".repeat(Math.max(0, leftWidth - visibleLength(hidText)))}
                 </Text>
               ),
             });
           }
-
           cappedLines.forEach((rLine) => {
             const wrapped = wrapLine(rLine, Math.max(10, maxLineWidth - 4));
             wrapped.forEach((wLine) => {
-              const leftGutter = "│ ";
-              const visLen = visibleLength(leftGutter) + visibleLength(wLine);
-              const padLine = Math.max(0, leftWidth - visLen);
+              const leftGutter = "  │ ";
+              const padLine = Math.max(0, leftWidth - visibleLength(leftGutter) - visibleLength(wLine));
               lines.push({
                 id: `${tStep.id}_think_${lines.length}`,
                 threadId: thread.id,
@@ -457,30 +396,88 @@ export function buildThreadFeedLines({
                 node: (
                   <Text wrap="truncate-end">
                     <Text color={theme.borderSubtle}>{leftGutter}</Text>
-                    <Text color={theme.muted} italic>
-                      {wLine}
-                    </Text>
+                    <Text color={theme.muted} italic>{wLine}</Text>
                     {" ".repeat(padLine)}
                   </Text>
                 ),
               });
             });
           });
+        }
+      });
+    }
 
-          lines.push({
-            id: `${tStep.id}_think_footer`,
-            threadId: thread.id,
-            stepId: tStep.id,
-            node: (
-              <Text wrap="truncate-end">
-                <Text color={theme.borderSubtle}>╰─</Text>
-                {" ".repeat(Math.max(0, leftWidth - 2))}
-              </Text>
-            ),
+    // Notes
+    timelineSteps.forEach((tStep, stepIdx) => {
+      if (tStep.type === "note") {
+        pushNoteLines(lines, thread.id, tStep, stepIdx > 0, leftWidth, maxLineWidth);
+      }
+    });
+
+    // Live running thought: single clean row (or expanded if toggled)
+    if (runningThinking) {
+      const rawMs = runningThinking.startTime ? Date.now() - runningThinking.startTime : (runningThinking.durationMs || 0);
+      const sec = (rawMs / 1000).toFixed(1);
+      const isLiveExpanded = expandedThinkingIds ? expandedThinkingIds.has(runningThinking.id) : false;
+
+      if (!isLiveExpanded) {
+        let preview = "";
+        if (runningThinking.content) {
+          const lastLine = runningThinking.content.trim().split("\n").pop()?.replace(/^#+\s*/, "")?.replace(/[`*_]/g, "")?.trim();
+          if (lastLine) preview = lastLine.length > 48 ? ` · "${lastLine.slice(0, 47)}…"` : ` · "${lastLine}"`;
+        }
+        const scanWidth = 8;
+        const label = `thinking (${sec}s)${preview}`;
+        const usedLen = 2 + scanWidth + 2 + visibleLength(label);
+        lines.push({
+          id: `${runningThinking.id}_think_scanner`,
+          threadId: thread.id,
+          stepId: runningThinking.id,
+          node: (
+            <Text wrap="truncate-end">
+              {"  "}
+              <OscillatingTiltedBar width={scanWidth} label={label} />
+              {" ".repeat(Math.max(0, leftWidth - usedLen))}
+            </Text>
+          ),
+        });
+      } else {
+        const tag = `  ◆ thinking (${sec}s) · live`;
+        lines.push({
+          id: `${runningThinking.id}_think_hdr`,
+          threadId: thread.id,
+          stepId: runningThinking.id,
+          node: (
+            <Text wrap="truncate-end">
+              <Text color={theme.accentBright}>{tag}</Text>
+              {" ".repeat(Math.max(0, leftWidth - visibleLength(tag)))}
+            </Text>
+          ),
+        });
+        if (runningThinking.content) {
+          const cappedLines = runningThinking.content.trim().split("\n").slice(-8);
+          cappedLines.forEach((rLine) => {
+            const wrapped = wrapLine(rLine, Math.max(10, maxLineWidth - 4));
+            wrapped.forEach((wLine) => {
+              const leftGutter = "  │ ";
+              const padLine = Math.max(0, leftWidth - visibleLength(leftGutter) - visibleLength(wLine));
+              lines.push({
+                id: `${runningThinking.id}_think_${lines.length}`,
+                threadId: thread.id,
+                stepId: runningThinking.id,
+                node: (
+                  <Text wrap="truncate-end">
+                    <Text color={theme.borderSubtle}>{leftGutter}</Text>
+                    <Text color={theme.muted} italic>{wLine}</Text>
+                    {" ".repeat(padLine)}
+                  </Text>
+                ),
+              });
+            });
           });
         }
       }
-    });
+    }
 
     if (thread.response || thread.isStreaming) {
       if (timelineSteps.length > 0) {
@@ -495,7 +492,7 @@ export function buildThreadFeedLines({
         });
       }
 
-      const brand = `╭─ ${MORPHEUS_MARK} morpheus`;
+      const brand = `  ${MORPHEUS_MARK} morpheus`;
       const turnModel = thread.model || model;
       const modelLabel = turnModel ? truncateCells(turnModel, Math.max(0, leftWidth - visibleLength(brand) - 4)) : "";
       const padHdr = Math.max(1, leftWidth - visibleLength(brand) - visibleLength(modelLabel) - 1);
@@ -504,9 +501,8 @@ export function buildThreadFeedLines({
         threadId: thread.id,
         node: (
           <Text wrap="truncate-end">
-            <Text color={theme.accent}>╭─ </Text>
             <Text color={theme.accentBright} bold>
-              {MORPHEUS_MARK} morpheus
+              {brand}
             </Text>
             {" ".repeat(padHdr)}
             <Text color={theme.muted}>{modelLabel}</Text>
@@ -568,19 +564,35 @@ export function buildThreadFeedLines({
           ),
         });
       });
+    }
 
-      if (!thread.isStreaming) {
-        lines.push({
-          id: `${thread.id}_asst_footer`,
-          threadId: thread.id,
-          node: (
-            <Text wrap="truncate-end">
-              <Text color={theme.borderSubtle}>╰─</Text>
-              {" ".repeat(Math.max(0, leftWidth - 2))}
-            </Text>
-          ),
-        });
-      }
+    // Discord-style Thread Pill: clean single-line link to the Thread Inspector when tools ran
+    if (!thread.isStreaming && toolSteps.length > 0 && thread.status !== "running") {
+      lines.push({
+        id: `${thread.id}_pill_spacer`,
+        threadId: thread.id,
+        node: <Text>{" ".repeat(leftWidth)}</Text>,
+      });
+      const failedCount = toolSteps.filter((s) => s.isError).length;
+      const editCount = toolSteps.filter((s) => s.name === "edit_file" || s.name === "write_file").length;
+      const pillParts = [`${toolSteps.length} ${toolSteps.length === 1 ? "tool" : "tools"}`];
+      if (editCount > 0) pillParts.push(`${editCount} ${editCount === 1 ? "edit" : "edits"}`);
+      if (failedCount > 0) pillParts.push(`${failedCount} failed`);
+      const leftPill = `  ↳ ${pillParts.join(" · ")}`;
+      const rightPill = "→ inspect ";
+      const padPill = Math.max(1, leftWidth - visibleLength(leftPill) - visibleLength(rightPill));
+      lines.push({
+        id: `${thread.id}_thread_pill`,
+        threadId: thread.id,
+        inspectThreadId: thread.id,
+        node: (
+          <Text wrap="truncate-end">
+            <Text color={theme.muted}>{leftPill}</Text>
+            {" ".repeat(padPill)}
+            <Text color={theme.accent}>{rightPill}</Text>
+          </Text>
+        ),
+      });
     }
 
     if (thread.status === "queued") {
@@ -596,14 +608,9 @@ export function buildThreadFeedLines({
         ),
       });
     } else if (thread.status === "running") {
-      const activeToolStep = thread.steps.find((s) => s.type === "tool" && s.isRunning);
-      const activeThinkingStep = thread.steps.find((s) => s.type === "thinking" && s.isRunning);
       const rawSec = ((Date.now() - (thread.startTime || Date.now())) / 1000).toFixed(1);
 
-      // Keep a persistent activity cue even while response text is streaming;
-      // the reveal trail is transient and can settle during a long-running turn.
-      // An active thought already has its own scanner.
-      if (!activeThinkingStep) {
+      if (!runningThinking) {
         let activeLabel = "";
         if (activeToolStep) {
           activeLabel = getCoolActionLabel(activeToolStep);
@@ -619,11 +626,12 @@ export function buildThreadFeedLines({
         lines.push({
           id: lineId,
           threadId: thread.id,
+          inspectThreadId: thread.id,
           node: (
             <Text wrap="truncate-end">
               {"  "}
-              <OscillatingTiltedBar width={12} label={activeLabel} />
-              {" ".repeat(Math.max(0, leftWidth - 16 - visibleLength(activeLabel)))}
+              <OscillatingTiltedBar width={10} label={activeLabel} />
+              {" ".repeat(Math.max(0, leftWidth - 14 - visibleLength(activeLabel)))}
             </Text>
           ),
         });
@@ -637,16 +645,6 @@ export function buildThreadFeedLines({
         node: (
           <Text>
             {" ".repeat(leftWidth)}
-          </Text>
-        ),
-      });
-      const sep = "  " + "─".repeat(Math.max(4, leftWidth - 4));
-      lines.push({
-        id: `${thread.id}_turn_divider`,
-        threadId: thread.id,
-        node: (
-          <Text wrap="truncate-end">
-            <Text color={theme.borderSubtle}>{sep}</Text>
           </Text>
         ),
       });

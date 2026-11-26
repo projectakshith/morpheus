@@ -20,6 +20,7 @@ export interface InputBoxProps {
   availableModels?: string[];
   cwd?: string;
   onTab?: () => void;
+  onInspect?: () => void;
   isThinking?: boolean;
   thinkingText?: string;
 }
@@ -38,6 +39,7 @@ export function InputBox({
   availableModels = [],
   cwd,
   onTab,
+  onInspect,
   isThinking = false,
   thinkingText,
 }: InputBoxProps) {
@@ -251,8 +253,12 @@ export function InputBox({
       return;
     }
 
-    /* Right Arrow: if at end of input and ghost text exists, accept ghost text */
+    /* Right Arrow: if input is empty and no ghost text, open thread inspector; otherwise accept ghost text or move cursor */
     if (key.rightArrow) {
+      if (value.length === 0 && !ghostText && onInspect) {
+        onInspect();
+        return;
+      }
       if (cursorPos === value.length && ghostText) {
         setValue((prev) => prev + ghostText);
         setCursorPos((prev) => prev + ghostText.length);
@@ -304,7 +310,7 @@ export function InputBox({
     }
   });
 
-  const promptPrefix = `${glyphs.prompt} `;
+  const promptPrefix = "→ ";
   const popupEase = 1 - Math.pow(1 - popupAnimationProgress, 3);
   const popupOffset = Math.round((1 - popupEase) * POPUP_TOTAL_HEIGHT);
   const innerWidth = Math.max(10, width - 4);
@@ -313,8 +319,8 @@ export function InputBox({
   const boxBorderColor = isDisabled
     ? theme.borderSubtle
     : value.length > 0 || images.length > 0
-    ? theme.accentBright
-    : theme.border;
+    ? theme.accent
+    : theme.borderSubtle;
 
   if (isDisabled) {
     const disabledMsg = disabledMessage || "processing task... [esc] to stop";

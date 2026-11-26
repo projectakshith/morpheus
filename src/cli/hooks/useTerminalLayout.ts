@@ -8,6 +8,8 @@ export interface TerminalLayout {
   paddingBottom: number;
   terminalWidth: number;
   terminalHeight: number;
+  contentWidth: number;
+  contentOffsetX: number;
   isSplitLayout: boolean;
   leftWidth: number;
   rightWidth: number;
@@ -20,27 +22,32 @@ export interface TerminalLayout {
   maxLineWidth: number;
 }
 
-export function useTerminalLayout(isThinking: boolean = false): TerminalLayout {
+export function useTerminalLayout(_isThinking: boolean = false): TerminalLayout {
   const { columns, rows } = useWindowSize();
 
   const frameWidth = columns || process.stdout.columns || 80;
   const frameHeight = rows || process.stdout.rows || 24;
-  const paddingX = frameWidth >= 40 ? 1 : 0;
+  const paddingX = frameWidth >= 60 ? 2 : frameWidth >= 40 ? 1 : 0;
   const paddingTop = frameHeight >= 16 ? 1 : 0;
   const paddingBottom = paddingTop;
   const terminalWidth = frameWidth - paddingX * 2;
   const terminalHeight = frameHeight - paddingTop - paddingBottom;
-  const isSplitLayout = terminalWidth >= 72;
-  const leftWidth = isSplitLayout ? Math.floor(terminalWidth * 0.58) : terminalWidth;
-  const rightWidth = isSplitLayout ? terminalWidth - leftWidth : 0;
 
-  const headerHeight = 2;
-  const statusBarHeight = isSplitLayout ? 0 : 2;
+  // Full-width immersive canvas; prose wraps comfortably via maxLineWidth
+  const contentWidth = terminalWidth;
+  const contentOffsetX = 0;
+
+  const isSplitLayout = false;
+  const leftWidth = contentWidth;
+  const rightWidth = contentWidth;
+
+  const headerHeight = 1;
+  const statusBarHeight = 0;
   const inputBoxHeight = 3;
-  const usageFooterHeight = terminalWidth >= 140 ? 1 : 2;
+  const usageFooterHeight = 1;
   const workspaceHeight = Math.max(4, terminalHeight - headerHeight - statusBarHeight - inputBoxHeight - usageFooterHeight);
   const feedHeight = workspaceHeight;
-  const maxLineWidth = Math.max(20, leftWidth - 6);
+  const maxLineWidth = Math.min(104, Math.max(20, contentWidth - 6));
 
   return {
     frameWidth,
@@ -50,6 +57,8 @@ export function useTerminalLayout(isThinking: boolean = false): TerminalLayout {
     paddingBottom,
     terminalWidth,
     terminalHeight,
+    contentWidth,
+    contentOffsetX,
     isSplitLayout,
     leftWidth,
     rightWidth,

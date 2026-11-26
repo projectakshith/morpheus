@@ -6,9 +6,9 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { Box, Text, useInput } from "ink";
 import { Header } from "./Header";
-import { StatusBar } from "./StatusBar";
 import { UsageFooter } from "./UsageFooter";
-import { DiffColumn, RIGHT_FOOTER_HEIGHT } from "./DiffColumn";
+import { RIGHT_FOOTER_HEIGHT } from "./DiffColumn";
+import { ThreadInspector } from "./ThreadInspector";
 import { buildActivityLines } from "./activity/buildActivityLines";
 import { greetingName } from "../intro/greeting";
 import { InputBox } from "./InputBox";
@@ -61,6 +61,8 @@ export function App({
   const [workerModelSaveError, setWorkerModelSaveError] = useState(false);
   const [workerModelRole, setWorkerModelRole] = useState<SubagentRole | null>(null);
   const [activeModal, setActiveModal] = useState<"none" | "model" | "session" | "settings" | "diff" | "neo" | "usage" | "programs" | "diagram" | "tool-output" | "questions">("none");
+  const [viewMode, setViewMode] = useState<"chat" | "inspector">("chat");
+  const [inspectorThreadId, setInspectorThreadId] = useState<string | null>(null);
   const [selectedToolOutputId, setSelectedToolOutputId] = useState<string | null>(null);
   const [selectedDiffFile, setSelectedDiffFile] = useState<string | null>(null);
   const [scrollOffset, setScrollOffset] = useState(0);
@@ -218,9 +220,12 @@ export function App({
     paddingBottom,
     terminalWidth,
     terminalHeight,
+    contentWidth,
+    contentOffsetX,
     isSplitLayout,
     leftWidth,
     rightWidth,
+    inputBoxHeight,
     workspaceHeight,
     usageFooterHeight,
     feedHeight,
@@ -257,8 +262,14 @@ export function App({
 
   useMouseEvents({
     onOpenDiagram: source => { setDiagramSource(source); setDiagramScroll(0); setDiagramScrollX(0); setDiagramZoom(1); setActiveModal("diagram"); },
-    offsetX: paddingX,
+    onInspectThread: (tId) => {
+      setInspectorThreadId(tId);
+      setRightScrollTop(0);
+      setViewMode("inspector");
+    },
+    offsetX: paddingX + contentOffsetX,
     offsetY: paddingTop,
+    headerRows: 1,
     activeModal,
     isIntroActive,
     setIsIntroActive,
@@ -337,13 +348,13 @@ export function App({
       const t = threads[i];
       const thinkSteps = t.steps.filter((s) => s.type === "thinking");
       if (thinkSteps.length > 0) {
-        const lastStep = thinkSteps[thinkSteps.length - 1];
         setExpandedThinkingIds((prev) => {
           const next = new Set(prev);
-          if (next.has(lastStep.id)) {
-            next.delete(lastStep.id);
+          const anyExpanded = thinkSteps.some((s) => next.has(s.id));
+          if (anyExpanded) {
+            for (const s of thinkSteps) next.delete(s.id);
           } else {
-            next.add(lastStep.id);
+            for (const s of thinkSteps) next.add(s.id);
           }
           return next;
         });
@@ -436,6 +447,11 @@ export function App({
     return buildFullScreenIntro(terminalWidth, terminalHeight, introProgress, introTick, matrixQuote, REDUCED_MOTION ? undefined : greetName);
   }, [isIntroActive, terminalWidth, terminalHeight, introProgress, introTick, matrixQuote, greetName]);
 
+  const totalToolCount = useMemo(
+    () => threads.reduce((sum, t) => sum + t.steps.filter((s) => s.type === "tool").length, 0),
+    [threads]
+  );
+
   if (isIntroActive) {
     return (
       <Box
@@ -461,6 +477,7 @@ export function App({
     <Box
       backgroundColor={theme.bg}
       flexDirection="column"
+      alignItems="center"
       width={frameWidth}
       height={frameHeight}
       paddingX={paddingX}
@@ -477,10 +494,12 @@ export function App({
         gitStatus={baseContext.current.gitStatus}
         mode={security.active ? "security" : "coding"}
         target={security.target}
-        width={terminalWidth}
+        width={contentWidth}
+        viewMode={viewMode}
+        toolCount={totalToolCount}
       />
 
-      <Box flexDirection="row" width={terminalWidth} height={effectiveWorkspaceHeight} overflow="hidden">
+      <Box flexDirection="row" width={contentWidth} height={activeModal === "none" && viewMode === "inspector" && !visibleQuestions ? effectiveWorkspaceHeight + inputBoxHeight + usageFooterHeight : effectiveWorkspaceHeight} overflow="hidden">
         {activeModal === "model" ? (
           <ModelSelector
             currentModel={workerModelRole ? subagentModels[workerModelRole] ?? currentModel : currentModel}
@@ -632,110 +651,124 @@ export function App({
               closeModal();
             }}
           />
+        ) : viewMode === "inspector" ? (
+          <ThreadInspector
+            threads={threads}
+            fileEdits={fileEdits}
+            width={contentWidth}
+            height={activeModal === "none" && !visibleQuestions ? effectiveWorkspaceHeight + inputBoxHeight + usageFooterHeight : effectiveWorkspaceHeight}
+            status={status}
+            stepCount={stepCount}
+            maxSteps={stepBudget}
+            elapsedSeconds={elapsedSeconds}
+            usage={usage}
+            initialThreadId={inspectorThreadId}
+            toggledToolIds={expandedToolIds}
+            openedTurnIds={collapsedThreadIds}
+            scrollTop={rightScrollTop}
+            onScrollChange={(next) => {
+              isRightUserScrolledRef.current = next < maxRightScrollRef.current;
+              setRightScrollTop(next);
+            }}
+            onOpenToolOutput={openToolOutput}
+            onOpenFileDiff={openDiffModal}
+            onClose={() => setViewMode("chat")}
+          />
         ) : (
-          <>
-            <Box
-              flexDirection="column"
-              width={leftWidth}
-              height={effectiveWorkspaceHeight}
-            >
-              <Box flexDirection="column" height={effectiveFeedHeight} overflow="hidden">
-                {visibleLines.map((line) => (
-                  <Box key={line.id} height={1} overflow="hidden">
-                    {line.node}
-                  </Box>
-                ))}
-                {Array.from({ length: Math.max(0, effectiveFeedHeight - visibleLines.length) }).map((_, idx) => (
-                  <Box key={`feed_pad_${idx}`} height={1} overflow="hidden">
-                    <Text>{" ".repeat(leftWidth)}</Text>
-                  </Box>
-                ))}
-              </Box>
+          <Box
+            flexDirection="column"
+            width={contentWidth}
+            height={effectiveWorkspaceHeight}
+          >
+            <Box flexDirection="column" height={effectiveFeedHeight} overflow="hidden">
+              {visibleLines.map((line) => (
+                <Box key={line.id} height={1} overflow="hidden">
+                  {line.node}
+                </Box>
+              ))}
+              {Array.from({ length: Math.max(0, effectiveFeedHeight - visibleLines.length) }).map((_, idx) => (
+                <Box key={`feed_pad_${idx}`} height={1} overflow="hidden">
+                  <Text>{" ".repeat(contentWidth)}</Text>
+                </Box>
+              ))}
             </Box>
-
-            {isSplitLayout && (
-              <DiffColumn
-                width={rightWidth}
-                height={effectiveWorkspaceHeight}
-                lines={visibleRightLines}
-                statusInfo={{
-                  status,
-                  stepCount,
-                  maxSteps: stepBudget,
-                  usage,
-                  elapsedSeconds,
-                  queueCount: queuedCount,
-                }}
-              />
-            )}
-          </>
+          </Box>
         )}
       </Box>
-
-      {!isSplitLayout && (
-        <StatusBar
-          status={status}
-          stepCount={stepCount}
-          maxSteps={stepBudget}
-          usage={usage}
-          elapsedSeconds={elapsedSeconds}
-          width={terminalWidth}
-          scrollOffset={scrollOffset}
-          queueCount={queuedCount}
-          mode={security.active ? "security" : "coding"}
-        />
-      )}
 
       {visibleQuestions ? (
         <QuestionFlow
           key={pendingQuestion?.requestId}
           questions={visibleQuestions}
-          width={terminalWidth}
+          width={contentWidth}
           height={questionHeight}
           onCancel={() => resolveQuestions(null)}
           onComplete={resolveQuestions}
         />
       ) : null}
-      <InputBox
-        onSubmit={(value, images) => {
-          void executeTask(value, images);
-        }}
-        isDisabled={activeModal !== "none" || Boolean(pendingQuestion)}
-        disabledMessage={
-          pendingQuestion ? "answer the questions above · Esc cancels" : activeModal === "model"
-            ? "selecting model... (use [↑/↓] to navigate, [enter] to select, [esc] to cancel)"
-            : activeModal === "session"
-            ? "browsing sessions... (use [↑/↓] to navigate, [enter] to resume, [esc] to cancel)"
-            : activeModal === "settings"
-            ? "settings dashboard... (use [↑/↓] to navigate, [enter] to toggle, [esc] to cancel)"
-            : pendingPermission
-            ? "approval pending · ctrl+y approve once · ctrl+n deny · /new starts another session"
-            : activeModal === "diff"
-            ? "code & diff inspector... (use [Tab] to toggle pane, [↑/↓] to scroll/select, [←/→] switch files, [esc] to close)"
-            : activeModal === "diagram"
-            ? "diagram viewer · touchpad scrolls · s shows source · Esc closes"
-            : activeModal === "tool-output"
-            ? "tool output... (use [↑/↓] to scroll, [c] to copy all, [esc] to close)"
-            : undefined
-        }
-        placeholder={
-          status === "running"
-            ? queuedCount > 0
-              ? ` [${queuedCount} queued] type prompt to queue or run /command...`
-              : " agent working · type prompt to queue or run /command..."
-            : security.active
-            ? security.target
-              ? ` attack · describe the next step against ${security.target}...`
-              : " attack · name a target and what you want tested..."
-            : undefined
-        }
-        history={promptHistory}
-        width={terminalWidth}
-        availableModels={availableModelIds}
-        cwd={process.cwd()}
-        onTab={handleTab}
-      />
-      <UsageFooter usage={usage} model={currentModel} baseURL={baseURL} isLocal={isLocal} width={terminalWidth} height={usageFooterHeight} />
+      {viewMode !== "inspector" || activeModal !== "none" ? (
+        <>
+          <InputBox
+            onSubmit={(value, images) => {
+              void executeTask(value, images);
+            }}
+            isDisabled={activeModal !== "none" || Boolean(pendingQuestion)}
+            disabledMessage={
+              pendingQuestion ? "answer the questions above · Esc cancels"
+                : activeModal === "model"
+                ? "selecting model... (use [↑/↓] to navigate, [enter] to select, [esc] to cancel)"
+                : activeModal === "session"
+                ? "browsing sessions... (use [↑/↓] to navigate, [enter] to resume, [esc] to cancel)"
+                : activeModal === "settings"
+                ? "settings dashboard... (use [↑/↓] to navigate, [enter] to toggle, [esc] to cancel)"
+                : pendingPermission
+                ? "approval pending · ctrl+y approve once · ctrl+n deny · /new starts another session"
+                : activeModal === "diff"
+                ? "code & diff inspector... (use [Tab] to toggle pane, [↑/↓] to scroll/select, [←/→] switch files, [esc] to close)"
+                : activeModal === "diagram"
+                ? "diagram viewer · touchpad scrolls · s shows source · Esc closes"
+                : activeModal === "tool-output"
+                ? "tool output... (use [↑/↓] to scroll, [c] to copy all, [esc] to close)"
+                : undefined
+            }
+            placeholder={
+              status === "running"
+                ? queuedCount > 0
+                  ? ` [${queuedCount} queued] type prompt to queue or run /command...`
+                  : " agent working · type prompt to queue or run /command..."
+                : security.active
+                ? security.target
+                  ? ` attack · describe the next step against ${security.target}...`
+                  : " attack · name a target and what you want tested..."
+                : undefined
+            }
+            history={promptHistory}
+            width={contentWidth}
+            availableModels={availableModelIds}
+            cwd={process.cwd()}
+            onTab={handleTab}
+            onInspect={() => {
+              setInspectorThreadId(null);
+              setRightScrollTop(0);
+              setViewMode("inspector");
+            }}
+          />
+          <UsageFooter
+            usage={usage}
+            model={currentModel}
+            baseURL={baseURL}
+            isLocal={isLocal}
+            width={contentWidth}
+            height={usageFooterHeight}
+            minimal={true}
+            status={status}
+            stepCount={stepCount}
+            maxSteps={stepBudget}
+            elapsedSeconds={elapsedSeconds}
+            editCount={fileEdits.length}
+          />
+        </>
+      ) : null}
       {pendingPermission ? (
         <PermissionApproval request={pendingPermission} />
       ) : null}

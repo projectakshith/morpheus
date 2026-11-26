@@ -9,6 +9,7 @@ import { theme } from "../theme";
 export interface MouseEventsOptions {
   offsetX?: number;
   offsetY?: number;
+  headerRows?: number;
   activeModal?: string;
   isIntroActive: boolean;
   setIsIntroActive: Dispatch<SetStateAction<boolean>>;
@@ -32,12 +33,14 @@ export interface MouseEventsOptions {
   onOpenToolOutput?: (toolId: string) => void;
   onScrollToolOutput?: (delta: number) => void;
   onOpenDiagram?: (source: string) => void;
+  onInspectThread?: (threadId: string) => void;
   themeVersion?: number;
 }
 
 export function useMouseEvents({
   offsetX = 0,
   offsetY = 0,
+  headerRows = 2,
   activeModal,
   isIntroActive,
   setIsIntroActive,
@@ -61,6 +64,7 @@ export function useMouseEvents({
   onOpenToolOutput,
   onScrollToolOutput,
   onOpenDiagram,
+  onInspectThread,
   themeVersion,
 }: MouseEventsOptions): void {
   const onOpenToolOutputRef = useRef(onOpenToolOutput);
@@ -70,6 +74,9 @@ export function useMouseEvents({
 
   const onOpenDiagramRef = useRef(onOpenDiagram);
   onOpenDiagramRef.current = onOpenDiagram;
+
+  const onInspectThreadRef = useRef(onInspectThread);
+  onInspectThreadRef.current = onInspectThread;
 
   useEffect(() => {
     try {
@@ -190,11 +197,15 @@ export function useMouseEvents({
               return next;
             });
           } else if (button === 0 && !isRelease) {
-            const workspaceRow = row - 3;
+            const workspaceRow = row - (headerRows + 1);
             if (workspaceRow >= 0 && workspaceRow < visibleLinesRef.current.length) {
               const clickedLine = visibleLinesRef.current[workspaceRow];
               if (clickedLine?.diagramSource) {
                 onOpenDiagramRef.current?.(clickedLine.diagramSource);
+                return;
+              }
+              if (clickedLine?.inspectThreadId) {
+                onInspectThreadRef.current?.(clickedLine.inspectThreadId);
                 return;
               }
               if (clickedLine?.stepId) {
