@@ -194,6 +194,70 @@ Cloud providers require explicit identity and account/tenant binding. Discovery 
 
 Untrusted binaries are data. Run analyzers in an isolated workspace/container with network disabled unless the task requires it.
 
+### 4.8 Controlled egress and OPSEC profiles
+
+MORPHEUS must support operator-owned egress routing for engagements that require source-network separation or low-noise execution. Call this **controlled egress**, not anonymity or “untraceability”: target logs, proxy/VPN logs, account identity, TLS/application fingerprints, timing correlation, endpoint telemetry, and operator mistakes can still identify or link activity.
+
+#### Prior art and selection
+
+| Candidate | Official source | Verdict | MORPHEUS use |
+|---|---|---|---|
+| Tor SOCKS | `https://spec.torproject.org/path-spec/stream-isolation.html` | adopt | Optional TCP egress. Use application-provided SOCKS isolation tokens so unrelated engagements, identities, and sessions do not share circuits. |
+| Tor `SafeSocks`/`TestSocks` | `https://support.torproject.org/little-t-tor/troubleshooting/check-for-leaks/` | adopt | Startup validation and fail-closed DNS-leak detection for Tor profiles. |
+| libcurl proxy support | `https://curl.se/libcurl/c/CURLOPT_PROXY.html` | adopt | Native HTTP transport. `socks5h://` delegates hostname resolution to the proxy; plain `socks5://` may resolve locally. Explicit proxy options override ambient environment variables. |
+| WireGuard + Linux network namespaces | `https://www.wireguard.com/netns/` | compose | Strong process/container egress boundary. A namespace can expose only a WireGuard interface, preventing ordinary direct fallback. |
+| mitmproxy modes | `https://docs.mitmproxy.org/stable/concepts/modes/` | adopt for capture | HTTP(S), local, WireGuard, TUN, transparent, upstream, SOCKS, and DNS capture for authorized traffic analysis. It is an inspection provider, not an anonymity guarantee. |
+| proxychains-ng | `https://github.com/rofl0r/proxychains-ng` | compatibility fallback | Wrap dynamically linked TCP clients that lack proxy support. Not the primary boundary: preload hooks can be bypassed, static/setuid programs are problematic, and UDP coverage is limited. |
+| MORPHEUS egress controller | this plan | build | Own profiles, policy, credential refs, provider compatibility, health checks, leak tests, fail-closed dispatch, evidence, and cleanup. Do not build a new onion network, VPN protocol, or generic proxy server. |
+
+#### Architecture
+
+```mermaid
+flowchart LR
+  R[Capability request] --> P[Egress profile resolver]
+  P --> C[Compatibility and leak-policy check]
+  C --> H[Non-target health and egress verification]
+  H --> X[Bounded provider execution]
+  X -->|native proxy support| S[SOCKS5h / HTTP CONNECT]
+  X -->|whole-process boundary| N[Network namespace / container]
+  S --> E[Operator-owned proxy, Tor, or VPN egress]
+  N --> E
+  E --> T[Scoped target]
+  C -->|unsupported or unhealthy| B[Fail closed: no direct fallback]
+```
+
+#### Required contracts
+
+- `EgressProfile`: opaque ID, type `direct | http-connect | socks5h | tor | wireguard-netns`, endpoint reference, credential reference, DNS policy, isolation policy, health-check policy, permitted capabilities, and lifecycle state.
+- `EgressRequirement`: `direct-allowed | proxy-required | isolated-required`, declared by the engagement and copied into the hash-bound execution plan.
+- `ProviderTransportSupport`: explicit support for HTTP proxy, remote-DNS SOCKS, TCP-only, UDP, raw sockets, browser transport, namespace execution, and unsupported modes.
+- `EgressVerification`: timestamp, profile fingerprint, route type, observed egress address or opaque verifier result, DNS-leak result, transport fingerprint where measurable, and evidence refs. Never store proxy credentials in state or diagnostics.
+- `IsolationKey`: engagement ID plus identity/session reference. For Tor, map this to SOCKS authentication isolation tokens; do not rotate circuits per request because that increases correlation/noise and destroys session consistency.
+
+#### Mandatory behavior
+
+1. **Fail closed.** If a request requires an egress profile and it is unavailable, unhealthy, unsupported by the provider, or fails leak verification, return `EGRESS_UNAVAILABLE`, `EGRESS_UNSUPPORTED`, or `EGRESS_LEAK_DETECTED`. Never silently run direct.
+2. **Remote DNS where required.** SOCKS profiles use `socks5h` or an equivalent proxy-resolved hostname path. Disable or isolate local resolver access in namespace profiles. Tor profiles enable and verify `SafeSocks`; `TestSocks` is used during validation.
+3. **No ambient proxy inheritance.** Clear inherited `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and `NO_PROXY` unless the execution plan explicitly binds them. Provider-specific proxy arguments win over environment variables.
+4. **One route per execution plan.** Bind profile fingerprint and verification receipt into the plan/evidence. Redirects, OOB callbacks, browser subresources, and provider child processes must retain the same route or be blocked.
+5. **Session isolation, not random churn.** Keep authenticated workflows on a stable profile/session. Separate different engagements, tenants, accounts, and browser profiles. Record route changes as explicit events.
+6. **Low-noise controls are separate from identity routing.** Rate, concurrency, deterministic delay/jitter bounds, retries, and stop-on-429 belong to execution budgets. They reduce noise but do not create anonymity.
+7. **Protocol honesty.** Tor and ordinary SOCKS profiles are TCP-centric. UDP, raw SYN scans, ICMP, QUIC, DNS, and OOB transports require an explicitly compatible VPN/namespace profile or are blocked.
+8. **No public “free proxy” automation.** Use operator-owned or contractually approved infrastructure. Unknown relays can observe, alter, log, or inject traffic.
+9. **No stealth guarantee.** Reports state the route used and residual attribution risks; they never claim activity was untraceable.
+
+#### Capabilities
+
+| Priority | Capability | Strategy | Output |
+|---|---|---|---|
+| P0 | `egress.profile.validate` | MORPHEUS-native | readiness, protocol support, remote-DNS/leak result, profile fingerprint |
+| P0 | `egress.route.verify` | MORPHEUS-native through selected route | route receipt and observed egress without contacting the target |
+| P0 | `egress.execute` | compose with generic process runner | hash-bound route, sanitized environment, cleanup receipt |
+| P1 | `egress.tor` | Tor SOCKS + isolation tokens | circuit-isolation policy and SafeSocks/TestSocks evidence |
+| P1 | `egress.wireguard-netns` | WireGuard + network namespace/container | sole-egress interface proof, DNS policy, namespace cleanup |
+| P1 | `traffic.capture` | mitmproxy | bounded flow/HAR artifacts for authorized inspection; separate from anonymity |
+| P2 | `egress.compatibility-wrap` | proxychains-ng | typed fallback only for validated dynamically linked TCP providers |
+
 ## 5. Android/APK capability suite
 
 Android analysis must be a composite workflow, because no single decompiler handles Java/Kotlin, resources, smali, native libraries, dynamic behavior, and anti-analysis reliably.
@@ -352,6 +416,12 @@ Assign one writer per worktree. Agents must not edit the untracked `docs/opus-re
 **Providers:** Ghidra, rizin/radare2, angr, AFL++/libFuzzer, boofuzz.  
 **Acceptance:** isolated analysis; network disabled by default; fuzz corpus/crashes hashed; reproduction command and minimization artifact retained.
 
+### WP-N — Controlled egress and OPSEC profiles
+
+**Providers:** native profile controller, libcurl-compatible HTTP/SOCKS transport, Tor, WireGuard/network namespaces, mitmproxy capture; proxychains-ng only as a compatibility fallback.
+**Deliver:** typed egress profiles, provider transport matrix, opaque credential refs, remote-DNS policy, Tor stream-isolation keys, non-target route verification, fail-closed dispatch, route evidence, namespace/process cleanup, and residual-risk reporting.
+**Acceptance:** a required profile never falls back to direct; local DNS leakage is detected and blocks execution; redirect/child/browser traffic cannot escape the bound route; unsupported UDP/raw-socket operations are rejected before spawn; different engagements/identities receive distinct isolation keys; authenticated sessions retain a stable route; inherited proxy environment cannot override the plan; credentials are redacted; cleanup passes after success, timeout, cancellation, and crash.
+
 ## 7. Test strategy
 
 Every provider must have fixture-driven tests that do not require the real binary:
@@ -372,7 +442,14 @@ Every provider must have fixture-driven tests that do not require the real binar
 14. credential missing/expired;
 15. exact coverage denominator and unresolved set;
 16. artifact hashes and provenance;
-17. independent verification success/failure/inconclusive.
+17. independent verification success/failure/inconclusive;
+18. required egress unavailable and no direct fallback;
+19. SOCKS remote-DNS success and local-DNS leak rejection;
+20. proxy environment scrubbing and explicit-profile precedence;
+21. redirect, child-process, browser-resource, and OOB route retention;
+22. unsupported UDP/raw-socket transport rejection;
+23. Tor isolation-key separation and authenticated-session route stability;
+24. namespace/process cleanup after success, timeout, cancellation, and crash.
 
 Required commands per slice:
 
@@ -393,9 +470,10 @@ git diff --check
 6. WP-F Android static foundation.
 7. WP-G Android MobSF/native pipeline.
 8. WP-I source/supply chain and WP-J API in parallel.
-9. WP-H dynamic Android after device contracts exist.
-10. WP-K cloud/Kubernetes and WP-L AD.
-11. WP-M binary/fuzzing.
+9. WP-N controlled egress after the process runner and dispatch gate are stable; integrate one native HTTP path and one external TCP provider before broad rollout.
+10. WP-H dynamic Android after device and egress contracts exist.
+11. WP-K cloud/Kubernetes and WP-L AD.
+12. WP-M binary/fuzzing.
 
 Do not integrate dozens of binaries before one complete vertical capability proves discovery → selection → authorization → reservation → execution → artifact salvage → normalization → verification → coverage.
 
@@ -619,6 +697,7 @@ Each work package must add schemas following the same rules:
 - Authentication: `jwt_analyze`, `oauth_assess`, `session_assess`, `sqli_assess`, `password_audit`.
 - Binary/fuzzing: `binary_inventory`, `binary_decompile`, `binary_analyze`, `binary_fuzz`, `protocol_fuzz`.
 - Mobile: `apk_inventory`, `apk_decompile`, `apk_decode_resources`, `apk_static_scan`, `apk_signing_inspect`, `apk_native_analyze`, `android_instrument`, `android_runtime_explore`, `mobile_traffic_capture`.
+- Egress/OPSEC: `egress_profile_validate`, `egress_route_verify`; ordinary network operations reference an opaque `egressProfileRef` rather than accepting proxy URLs, credentials, environment variables, or arbitrary routing flags.
 
 For every schema, include: valid minimal call, valid maximal call, each missing required field, unknown field, wrong scalar type, empty array, maximum overflow, malformed target, conflicting options, unresolved artifact reference, and secret-redaction fixture.
 
@@ -669,4 +748,4 @@ Release gate for P0 tools:
 
 ## 12. Definition of program completion
 
-The program is complete when the capability matrix has explicit tested coverage, attack mode dynamically exposes only usable capabilities, every execution is hash-bound to the active contract/task/proposal/provider, budgets are transactional, partial artifacts survive failures, observations have provenance and epistemic labels, high-impact claims are independently verified, all model-facing tools satisfy the error-rate quality gates, and Android analysis handles Java/Kotlin, resources/smali, signatures, native libraries, static findings, and optional dynamic instrumentation as one coverage-accounted workflow.
+The program is complete when the capability matrix has explicit tested coverage, attack mode dynamically exposes only usable capabilities, every execution is hash-bound to the active contract/task/proposal/provider and any required egress profile, budgets are transactional, partial artifacts survive failures, observations have provenance and epistemic labels, high-impact claims are independently verified, required controlled-egress operations fail closed without DNS or direct-route fallback, all model-facing tools satisfy the error-rate quality gates, and Android analysis handles Java/Kotlin, resources/smali, signatures, native libraries, static findings, and optional dynamic instrumentation as one coverage-accounted workflow.
