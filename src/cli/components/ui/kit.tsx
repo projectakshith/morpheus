@@ -70,7 +70,7 @@ export function Modal({ title, icon: iconOverride, context, hints, width, height
     <Box
       flexDirection="column"
       borderStyle="round"
-      borderColor={theme.border}
+      borderColor={theme.borderSubtle}
       backgroundColor={theme.bg}
       width={width}
       height={height}

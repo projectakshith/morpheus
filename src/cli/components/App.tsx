@@ -8,7 +8,7 @@ import { Box, Text, useInput } from "ink";
 import { Header } from "./Header";
 import { UsageFooter } from "./UsageFooter";
 import { RIGHT_FOOTER_HEIGHT } from "./DiffColumn";
-import { ThreadInspector } from "./ThreadInspector";
+import { ThreadInspector, type InspectorTab } from "./ThreadInspector";
 import { buildActivityLines } from "./activity/buildActivityLines";
 import { greetingName } from "../intro/greeting";
 import { InputBox } from "./InputBox";
@@ -63,6 +63,11 @@ export function App({
   const [activeModal, setActiveModal] = useState<"none" | "model" | "session" | "settings" | "diff" | "neo" | "usage" | "programs" | "diagram" | "tool-output" | "questions">("none");
   const [viewMode, setViewMode] = useState<"chat" | "inspector">("chat");
   const [inspectorThreadId, setInspectorThreadId] = useState<string | null>(null);
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>("activity");
+  const [inspectorExpandedTurns, setInspectorExpandedTurns] = useState<Set<string>>(() => new Set());
+  const [inspectorExpandedSteps, setInspectorExpandedSteps] = useState<Set<string>>(() => new Set());
+  const [inspectorExpandedFiles, setInspectorExpandedFiles] = useState<Set<string>>(() => new Set());
+  const [inspectorCursorIndex, setInspectorCursorIndex] = useState(0);
   const [selectedToolOutputId, setSelectedToolOutputId] = useState<string | null>(null);
   const [selectedDiffFile, setSelectedDiffFile] = useState<string | null>(null);
   const [scrollOffset, setScrollOffset] = useState(0);
@@ -264,6 +269,12 @@ export function App({
     onOpenDiagram: source => { setDiagramSource(source); setDiagramScroll(0); setDiagramScrollX(0); setDiagramZoom(1); setActiveModal("diagram"); },
     onInspectThread: (tId) => {
       setInspectorThreadId(tId);
+      setInspectorExpandedTurns((prev) => {
+        const next = new Set(prev);
+        next.add(tId);
+        return next;
+      });
+      setInspectorTab("activity");
       setRightScrollTop(0);
       setViewMode("inspector");
     },
@@ -670,6 +681,16 @@ export function App({
               isRightUserScrolledRef.current = next < maxRightScrollRef.current;
               setRightScrollTop(next);
             }}
+            activeTab={inspectorTab}
+            onTabChange={setInspectorTab}
+            expandedTurns={inspectorExpandedTurns}
+            onExpandedTurnsChange={setInspectorExpandedTurns}
+            expandedSteps={inspectorExpandedSteps}
+            onExpandedStepsChange={setInspectorExpandedSteps}
+            expandedFiles={inspectorExpandedFiles}
+            onExpandedFilesChange={setInspectorExpandedFiles}
+            cursorIndex={inspectorCursorIndex}
+            onCursorIndexChange={setInspectorCursorIndex}
             onOpenToolOutput={openToolOutput}
             onOpenFileDiff={openDiffModal}
             onClose={() => setViewMode("chat")}
@@ -749,6 +770,9 @@ export function App({
             onTab={handleTab}
             onInspect={() => {
               setInspectorThreadId(null);
+              if (inspectorExpandedTurns.size === 0 && threads.length > 0) {
+                setInspectorExpandedTurns(new Set([threads[threads.length - 1].id]));
+              }
               setRightScrollTop(0);
               setViewMode("inspector");
             }}

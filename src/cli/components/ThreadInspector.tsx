@@ -25,6 +25,16 @@ export interface ThreadInspectorProps {
   openedTurnIds: Set<string>;
   scrollTop: number;
   onScrollChange: (next: number) => void;
+  activeTab: InspectorTab;
+  onTabChange: (tab: InspectorTab) => void;
+  expandedTurns: Set<string>;
+  onExpandedTurnsChange: React.Dispatch<React.SetStateAction<Set<string>>>;
+  expandedSteps: Set<string>;
+  onExpandedStepsChange: React.Dispatch<React.SetStateAction<Set<string>>>;
+  expandedFiles: Set<string>;
+  onExpandedFilesChange: React.Dispatch<React.SetStateAction<Set<string>>>;
+  cursorIndex: number;
+  onCursorIndexChange: React.Dispatch<React.SetStateAction<number>>;
   onOpenToolOutput?: (toolId: string) => void;
   onOpenFileDiff?: (filePath: string) => void;
   onClose: () => void;
@@ -32,6 +42,7 @@ export interface ThreadInspectorProps {
 
 interface InspectorRow {
   id: string;
+  turnId?: string;
   toggleKey?: string;
   selectTab?: { tab: InspectorTab; threadId: string };
   toolModalId?: string;
@@ -86,6 +97,7 @@ function buildActivityRows(
 
     rows.push({
       id: `turn_${t.id}`,
+      turnId: t.id,
       toggleKey: `turn:${t.id}`,
       isSelectable: true,
       render: (selected, rowWidth) => {
@@ -119,6 +131,7 @@ function buildActivityRows(
 
       rows.push({
         id: `think_hdr_${t.id}`,
+        turnId: t.id,
         toggleKey: thinkKey,
         isSelectable: true,
         render: (selected, rowWidth) => {
@@ -143,6 +156,7 @@ function buildActivityRows(
           const snippet = (ts.content || "").trim().split("\n")[0] || "(empty)";
           rows.push({
             id: `think_line_${ts.id}_${sIdx}`,
+            turnId: t.id,
             isSelectable: false,
             render: (_sel, rowWidth) => (
               <Text wrap="truncate-end">
@@ -160,6 +174,7 @@ function buildActivityRows(
       if (step.name === "task_state") {
         rows.push({
           id: `step_${step.id}`,
+          turnId: t.id,
           isSelectable: false,
           render: () => (
             <Text wrap="truncate-end">
@@ -192,6 +207,7 @@ function buildActivityRows(
 
       rows.push({
         id: `step_${step.id}`,
+        turnId: t.id,
         toggleKey: step.id,
         toolModalId: step.id,
         isSelectable: true,
@@ -252,6 +268,7 @@ function buildActivityRows(
           const pLine = previewLines[pIdx];
           rows.push({
             id: `step_body_${step.id}_${pIdx}`,
+            turnId: t.id,
             isSelectable: false,
             render: (_sel, rowWidth) => (
               <Text wrap="truncate-end">
@@ -410,23 +427,22 @@ export function ThreadInspector({
   stepCount,
   maxSteps = 25,
   elapsedSeconds,
-  initialThreadId,
   scrollTop,
   onScrollChange,
+  activeTab,
+  onTabChange: setActiveTab,
+  expandedTurns,
+  onExpandedTurnsChange: setExpandedTurns,
+  expandedSteps,
+  onExpandedStepsChange: setExpandedSteps,
+  expandedFiles,
+  onExpandedFilesChange: setExpandedFiles,
+  cursorIndex,
+  onCursorIndexChange: setCursorIndex,
   onOpenToolOutput,
   onOpenFileDiff,
   onClose,
 }: ThreadInspectorProps) {
-  const [activeTab, setActiveTab] = useState<InspectorTab>("activity");
-  const [expandedTurns, setExpandedTurns] = useState<Set<string>>(() => {
-    const s = new Set<string>();
-    if (initialThreadId) s.add(initialThreadId);
-    else if (threads.length > 0) s.add(threads[threads.length - 1].id);
-    return s;
-  });
-  const [expandedSteps, setExpandedSteps] = useState<Set<string>>(() => new Set());
-  const [expandedFiles, setExpandedFiles] = useState<Set<string>>(() => new Set());
-  const [cursorIndex, setCursorIndex] = useState(0);
 
   const innerWidth = Math.max(20, width - 2);
   const bodyHeight = Math.max(2, height - 4);
@@ -528,7 +544,18 @@ export function ThreadInspector({
         onScrollChange(0);
         return;
       }
-      // Pressing → on an already-expanded tool or file opens its full-screen result/diff page
+      // Enter on a tool call or file diff opens its full-screen page directly
+      if (key.return && row.toggleKey && !row.toggleKey.startsWith("turn:") && !row.toggleKey.startsWith("think:")) {
+        if (activeTab === "diffs" && row.editFilePath && onOpenFileDiff) {
+          onOpenFileDiff(row.editFilePath);
+          return;
+        }
+        if (activeTab === "activity" && row.toolModalId && onOpenToolOutput) {
+          onOpenToolOutput(row.toolModalId);
+          return;
+        }
+      }
+      // Pressing → on an already-expanded tool or file also opens its full-screen page
       if (key.rightArrow && row.toggleKey && !row.toggleKey.startsWith("turn:")) {
         if (activeTab === "diffs" && expandedFiles.has(row.toggleKey) && row.editFilePath && onOpenFileDiff) {
           onOpenFileDiff(row.editFilePath);
@@ -563,6 +590,34 @@ export function ThreadInspector({
             return next;
           });
         }
+      }
+      return;
+    }
+    if (input === "c") {
+      const row = clampedCursor >= 0 ? rows[clampedCursor] : undefined;
+      if (row?.turnId) {
+        const tId = row.turnId;
+        setExpandedTurns((prev) => {
+          const next = new Set(prev);
+          next.delete(tId);
+          return next;
+        });
+        const hdrIdx = rows.findIndex((r) => r.id === `turn_${tId}`);
+        if (hdrIdx >= 0) setCursorIndex(hdrIdx);
+      }
+      return;
+    }
+    if (input === "[" || input === "]") {
+      const turnIndices = rows
+        .map((r, idx) => (r.id.startsWith("turn_") ? idx : -1))
+        .filter((idx) => idx >= 0);
+      if (turnIndices.length === 0) return;
+      if (input === "[") {
+        const prev = [...turnIndices].reverse().find((idx) => idx < clampedCursor);
+        setCursorIndex(prev ?? turnIndices[0]);
+      } else {
+        const next = turnIndices.find((idx) => idx > clampedCursor);
+        setCursorIndex(next ?? turnIndices[turnIndices.length - 1]);
       }
       return;
     }
@@ -649,7 +704,7 @@ export function ThreadInspector({
       </Box>
 
       <Box height={1} width={width} paddingX={1} justifyContent="space-between" overflow="hidden">
-        <Text color={theme.muted}>↑/↓ move  ·  enter expand  ·  → / o full view  ·  tab switch  ·  ← back</Text>
+        <Text color={theme.muted}>↑/↓ move  ·  space inline  ·  enter full page  ·  c collapse turn  ·  [/] jump turn  ·  ← back</Text>
         <Text color={theme.muted}>
           {maxScroll > 0 ? `${clampedScroll + 1}/${maxScroll + 1}` : ""}
         </Text>
