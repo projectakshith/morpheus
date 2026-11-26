@@ -61,6 +61,29 @@ test("runner caps artifact bytes without buffering unbounded output", async () =
   });
 });
 
+test("runner strips ambient proxy routes before spawning providers", async () => {
+  await workspace(async root => {
+    const result = await runBoundedProcess({
+      executable: process.execPath,
+      argv: ["-e", "process.stdout.write(JSON.stringify({HTTP_PROXY:process.env.HTTP_PROXY,https_proxy:process.env.https_proxy,ALL_PROXY:process.env.ALL_PROXY,NO_PROXY:process.env.NO_PROXY,KEEP:process.env.KEEP}))"],
+      artifactDirectory: root,
+      timeoutMs: 5_000,
+      maxStdoutBytes: 1024,
+      maxStderrBytes: 1024,
+      env: {
+        HTTP_PROXY: "http://ambient.invalid:8080",
+        https_proxy: "http://ambient.invalid:8080",
+        ALL_PROXY: "socks5://ambient.invalid:1080",
+        NO_PROXY: "localhost",
+        KEEP: "retained",
+      },
+    });
+
+    assert.equal(result.status, "completed");
+    assert.deepEqual(JSON.parse(await fs.readFile(result.stdout.path, "utf8")), { KEEP: "retained" });
+  });
+});
+
 test("runner supports cancellation and reports missing executables", async () => {
   await workspace(async root => {
     const controller = new AbortController();
