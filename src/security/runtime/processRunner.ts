@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
+import { sanitizeProxyEnvironment } from "./stealthEgress.js";
 
 export type ProcessRunStatus = "completed" | "timed_out" | "cancelled" | "unavailable" | "failed";
 
@@ -118,7 +119,9 @@ export async function runBoundedProcess(options: BoundedProcessOptions): Promise
   const child = spawn(options.executable, [...options.argv], {
     shell: false,
     cwd: options.cwd,
-    env: options.env ? { ...options.env } : process.env,
+    // Network providers must never inherit an operator-shell proxy route. An
+    // explicit, validated egress binding is applied separately by the runtime.
+    env: sanitizeProxyEnvironment(options.env ?? process.env),
     stdio: [options.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
     detached: process.platform !== "win32",
   });
