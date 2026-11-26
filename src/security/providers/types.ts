@@ -2,6 +2,8 @@ import path from "node:path";
 import type { Engagement } from "../../core/engagement";
 import type { ToolParameterSchema } from "../../core/types";
 import type { SecurityEffect } from "../runtime/contracts";
+import type { ProviderEgressSupport } from "../runtime/egressDispatch";
+import type { EgressDispatch } from "../runtime/egressDispatch";
 
 export type ObservationConfidence = "OBSERVED" | "DERIVED";
 
@@ -45,6 +47,12 @@ export interface DriverBuildContext {
   outputRoot?: string;
   /** Directory holding the operator-supplied target artifact, when applicable. */
   artifactRoot?: string;
+  /**
+   * The route this invocation was authorized to use, when an egress profile is
+   * bound. A provider that carries traffic must append `dispatch.proxyArgv` to
+   * its argv rather than composing a proxy flag from its own arguments.
+   */
+  egress?: EgressDispatch;
 }
 
 /**
@@ -91,6 +99,13 @@ export interface ProviderDriver {
   localArtifact?: boolean;
   /** Present when the provider runs in-process and needs no binary. */
   native?: NativeProviderRun;
+  /**
+   * How this provider can be routed, declared from its own captured
+   * documentation. Absent means the provider offers no proxy transport, which
+   * makes it unavailable under a proxy-required profile instead of silently
+   * running direct.
+   */
+  egress?: ProviderEgressSupport;
   build(args: Record<string, unknown>, context: DriverBuildContext): ProviderInvocation;
   /**
    * Normalises provider output. May be async: a provider that writes a tree to

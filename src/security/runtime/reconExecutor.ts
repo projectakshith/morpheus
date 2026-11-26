@@ -22,6 +22,9 @@ import {
 } from "../providers/toolRegistry";
 import { writeEvidenceFile, defaultEvidenceRoot } from "../../tools/security";
 import type { Coverage } from "./contracts";
+import { dispatchEgress, type EgressDispatch } from "./egressDispatch";
+import type { EgressRouteReceipt } from "./egressTransport";
+import type { EgressProfile } from "./stealthEgress";
 
 export type RunnerOutcome = "success" | "partial" | "empty" | "blocked" | "failed" | "timed_out" | "cancelled";
 
@@ -57,6 +60,11 @@ export interface ReconExecution {
   suggestedNextActions: SuggestedAction[];
   budget: { reserved: RuntimeBudget; actual: RuntimeBudget };
   evidencePath?: string;
+  /**
+   * Present only when an egress profile was bound. Records the route the
+   * invocation was authorized to use, with no endpoint or credential material.
+   */
+  egress?: EgressRouteReceipt;
   startedAt: string;
   completedAt: string;
 }
@@ -74,6 +82,12 @@ export interface ReconExecutionDeps {
   ledgerFor?: (engagement: Engagement) => BudgetLedger;
   writeEvidence?: (host: string, payload: unknown, invocationId: string) => Promise<string>;
   now?: () => number;
+  /**
+   * The operator-configured route for this engagement. Absent keeps the
+   * historical direct behaviour untouched; present makes every dispatch
+   * fail closed when the provider cannot carry the bound route.
+   */
+  egress?: { profile: EgressProfile };
 }
 
 const DEFAULT_ARTIFACT_ROOT = () => path.join(defaultEvidenceRoot(), "_artifacts");
@@ -380,12 +394,34 @@ export async function executeReconCapability(
     }]);
   }
 
+  // Dispatch is decided before the provider builds its argv, because the route
+  // the invocation is authorized to use is an input to that build. A provider
+  // that cannot carry the bound route is refused here, before any spawn.
+  let egressDispatch: EgressDispatch | undefined;
+  if (deps.egress) {
+    const decision = dispatchEgress({
+      profile: deps.egress.profile,
+      egress: driver.egress,
+      args: request.arguments,
+    });
+    if (!decision.allowed) {
+      return blocked(request.invocationId, driver.capability, driver.id, [{
+        code: decision.code,
+        message: decision.message,
+        correction: "Select a provider that can carry the bound egress route, or bind a profile this provider supports.",
+      }]);
+    }
+    egressDispatch = decision.dispatch;
+  }
+  const egress: EgressRouteReceipt | undefined = egressDispatch?.receipt;
+
   let invocation;
   try {
     invocation = driver.build(request.arguments, {
       workspaceRoot: cwd,
       wordlistRoot: deps.wordlistRoot ?? defaultWordlistRoot(),
       outputRoot: outputDirectory,
+      ...(egressDispatch ? { egress: egressDispatch } : {}),
     });
   } catch (error) {
     return blocked(request.invocationId, driver.capability, driver.id, [{
@@ -723,6 +759,7 @@ export async function executeReconCapability(
     tool: { path: resolved.executablePath ?? resolved.executable, source: resolved.source, env: resolved.env },
     suggestedNextActions: suggest(driver, parsed.observations),
     budget: { reserved: amount, actual },
+    ...(egress ? { egress } : {}),
     startedAt: new Date(started).toISOString(),
     completedAt,
   };

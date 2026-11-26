@@ -10,6 +10,7 @@ import type {
   ProviderParseResult,
 } from "./types.js";
 import type { ToolRequirement } from "./toolRegistry.js";
+import type { ProviderEgressSupport } from "../runtime/egressDispatch";
 
 export type {
   DriverBuildContext,
@@ -142,6 +143,29 @@ function asStringArray(value: unknown, label: string, limit: number): string[] {
   return [...new Set(cleaned)];
 }
 
+/**
+ * Transport declarations, each taken from that tool's own captured `-h`
+ * output and verified against loopback traffic.
+ *
+ * A proxy is a TCP tunnel, so none of these providers can carry UDP, raw
+ * sockets, or a namespace-bound route. Declaring that here is what makes a
+ * proxy-required profile fail closed instead of silently going direct.
+ */
+const URL_PROXY = { form: "url" } as const;
+
+function urlProxy(flag: string, remoteDns: boolean): ProviderEgressSupport {
+  return {
+    httpProxy: true,
+    socks5RemoteDns: true,
+    namespace: false,
+    tcp: true,
+    udp: false,
+    rawSockets: false,
+    remoteDns,
+    proxyArgument: { flag, form: URL_PROXY.form },
+  };
+}
+
 
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -167,6 +191,10 @@ export const dnsxDriver: ReconDriver = {
   parserVersion: "1",
   effects: ["observe", "external"],
   displayName: "dnsx",
+  // Captured: dnsx tunnelled its queries through the proxy to 1.0.0.1:53 and
+  // 8.8.8.8:53, so no name was resolved locally. The resolver of record is
+  // third-party, which the operator sees rather than gets told otherwise.
+  egress: urlProxy("-proxy", true),
   schema: {
     type: "object",
     additionalProperties: false,
@@ -189,7 +217,7 @@ export const dnsxDriver: ReconDriver = {
     const types = Array.isArray(args.recordTypes) ? args.recordTypes.length : 3;
     return Math.max(1, names * Math.max(1, types));
   },
-  build(args) {
+  build(args, context) {
     const names = asStringArray(args.names, "names", 256);
     if (!names.length) throw new Error("names must contain at least one hostname.");
     const requested = asStringArray(args.recordTypes, "recordTypes", DNS_RECORD_FIELDS.length) as DnsRecordType[];
@@ -202,6 +230,7 @@ export const dnsxDriver: ReconDriver = {
     for (const type of recordTypes) argv.push(`-${type}`);
     const notes: string[] = [];
     if (asStringArray(args.names, "names", 256).length > 64) notes.push("large name set resolved in one invocation");
+    if (context.egress) argv.push(...context.egress.proxyArgv);
     return { argv, stdin: `${names.join("\n")}\n`, targets: names, requests: names.length * recordTypes.length, notes };
   },
   parse(stdout) {
@@ -244,6 +273,8 @@ export const subfinderDriver: ReconDriver = {
   parserVersion: "1",
   effects: ["observe", "external"],
   displayName: "subfinder",
+  // Captured: every passive source arrived at the proxy by hostname.
+  egress: urlProxy("-proxy", true),
   schema: {
     type: "object",
     additionalProperties: false,
@@ -258,7 +289,7 @@ export const subfinderDriver: ReconDriver = {
   requestCeiling() {
     return 1;
   },
-  build(args) {
+  build(args, context) {
     const domain = String(args.domain ?? "").trim().toLowerCase();
     if (!domain) throw new Error("domain is required.");
     const argv = ["-d", domain, "-json", "-silent"];
@@ -268,6 +299,7 @@ export const subfinderDriver: ReconDriver = {
     const timeoutMs = Number(args.timeoutMs ?? 120_000);
     argv.push("-timeout", String(Math.max(1, Math.ceil(timeoutMs / 1000))));
     const notes = ["passive enumeration; discovered hosts remain candidates until scope-validated"];
+    if (context.egress) argv.push(...context.egress.proxyArgv);
     return { argv, targets: [domain], requests: 1, notes };
   },
   parse(stdout) {
@@ -294,6 +326,8 @@ export const httpxDriver: ReconDriver = {
   parserVersion: "1",
   effects: ["observe", "external"],
   displayName: "httpx",
+  // Captured: http://localhost:18080 arrived at the proxy as `localhost`.
+  egress: urlProxy("-proxy", true),
   schema: {
     type: "object",
     additionalProperties: false,
@@ -314,7 +348,7 @@ export const httpxDriver: ReconDriver = {
     const ports = Array.isArray(args.ports) && args.ports.length ? args.ports.length : 1;
     return Math.max(1, targets * ports * 2);
   },
-  build(args) {
+  build(args, context) {
     const targets = asStringArray(args.targets, "targets", 256);
     if (!targets.length) throw new Error("targets must contain at least one host or URL.");
     const argv = ["-json", "-silent", "-sc", "-cl", "-title", "-td", "-server", "-timeout", String(Math.max(1, Math.round(Number(args.timeoutMs ?? 10_000) / 1000)))];
@@ -324,6 +358,7 @@ export const httpxDriver: ReconDriver = {
     if (ports.length) argv.push("-ports", ports.join(","));
     const concurrency = Number(args.concurrency ?? 10);
     if (Number.isInteger(concurrency)) argv.push("-threads", String(Math.min(50, Math.max(1, concurrency))));
+    if (context.egress) argv.push(...context.egress.proxyArgv);
     return { argv, stdin: `${targets.join("\n")}\n`, targets, requests: targets.length, notes: [] };
   },
   parse(stdout) {
@@ -361,6 +396,24 @@ export const naabuDriver: ReconDriver = {
   parserVersion: "1",
   effects: ["observe", "external"],
   displayName: "naabu",
+  egress: {
+    httpProxy: false,
+    socks5RemoteDns: true,
+    namespace: false,
+    tcp: true,
+    udp: false,
+    rawSockets: false,
+    // Captured: `naabu -host localhost -proxy 127.0.0.1:PORT` made the proxy
+    // connect to `127.0.0.1:18080`, so naabu resolved the name itself and the
+    // proxy only ever saw an address. Under a remote-only policy that is a DNS
+    // leak, so naabu is refused rather than trusted.
+    remoteDns: false,
+    // Captured help: `-proxy string  socks5 proxy (ip[:port] / fqdn[:port])`.
+    proxyArgument: { flag: "-proxy", form: "host-port" },
+    proxyRefusal: args => (args.scanType === "syn"
+      ? "a SYN scan emits raw packets that cannot travel through a SOCKS proxy; use scanType connect under a proxy route."
+      : null),
+  },
   schema: {
     type: "object",
     additionalProperties: false,
@@ -379,7 +432,7 @@ export const naabuDriver: ReconDriver = {
     const ports = Array.isArray(args.ports) && args.ports.length ? args.ports.length : Number(args.topPorts ?? 100) || 100;
     return Math.max(1, hosts * ports);
   },
-  build(args) {
+  build(args, context) {
     const hosts = asStringArray(args.hosts, "hosts", 64);
     if (!hosts.length) throw new Error("hosts must contain at least one hostname or address.");
     const argv = ["-json", "-silent", "-no-color"];
@@ -391,6 +444,7 @@ export const naabuDriver: ReconDriver = {
     if (Number.isInteger(rate)) argv.push("-rate", String(Math.min(5000, Math.max(1, rate))));
     argv.push("-timeout", String(Math.max(1, Math.round(Number(args.timeoutMs ?? 120_000) / 1000))));
     const notes = ["open ports are observations, not identified services"];
+    if (context.egress) argv.push(...context.egress.proxyArgv);
     return { argv, stdin: `${hosts.join("\n")}\n`, targets: hosts, requests: hosts.length, notes };
   },
   parse(stdout) {
@@ -500,6 +554,8 @@ export const katanaDriver: ReconDriver = {
   parserVersion: "1",
   effects: ["observe", "external"],
   displayName: "katana",
+  // Captured: 13 proxied connections, each by hostname.
+  egress: urlProxy("-proxy", true),
   schema: {
     type: "object",
     additionalProperties: false,
@@ -517,7 +573,7 @@ export const katanaDriver: ReconDriver = {
   requestCeiling(args) {
     return Math.min(10_000, Math.max(1, Number(args.maxUrls ?? 500)));
   },
-  build(args) {
+  build(args, context) {
     const targets = asStringArray(args.targets, "targets", 32);
     if (!targets.length) throw new Error("targets must contain at least one URL.");
     const argv = ["-jsonl", "-silent", "-no-color", "-d", String(Number(args.maxDepth ?? 3)), "-timeout", String(Math.max(1, Math.round(Number(args.timeoutMs ?? 120_000) / 1000)))];
@@ -526,6 +582,7 @@ export const katanaDriver: ReconDriver = {
     argv.push("-c", String(Math.min(50, Math.max(1, Number(args.concurrency ?? 10)))));
     argv.push("-u", targets[0]);
     const notes = targets.length > 1 ? ["katana crawls one seed per invocation; only the first target was used"] : [];
+    if (context.egress) argv.push(...context.egress.proxyArgv);
     return { argv, targets: [targets[0]], requests: Math.min(10_000, Math.max(1, Number(args.maxUrls ?? 500))), notes };
   },
   parse(stdout) {
@@ -554,6 +611,8 @@ export const uncoverDriver: ReconDriver = {
   parserVersion: "1",
   effects: ["observe", "external"],
   displayName: "uncover",
+  // Captured help: `-proxy string  http proxy to use with uncover`.
+  egress: urlProxy("-proxy", true),
   schema: {
     type: "object",
     additionalProperties: false,
@@ -574,7 +633,7 @@ export const uncoverDriver: ReconDriver = {
   requestCeiling(args) {
     return Math.max(1, Number(args.limit ?? 100));
   },
-  build(args) {
+  build(args, context) {
     const query = String(args.query ?? "").trim();
     if (!query) throw new Error("query is required.");
     const engines = asStringArray(args.engines, "engines", 8);
@@ -582,6 +641,7 @@ export const uncoverDriver: ReconDriver = {
     const limit = Number(args.limit ?? 100);
     const argv = ["-q", query, "-json", "-silent", "-e", engines.join(","), "-limit", String(Math.min(200, Math.max(1, limit)))];
     const notes = ["third-party asset data; results are candidates, never in-scope by default"];
+    if (context.egress) argv.push(...context.egress.proxyArgv);
     return { argv, targets: [query], requests: Math.min(200, Math.max(1, limit)), notes };
   },
   parse(stdout) {
@@ -614,6 +674,8 @@ export const nucleiDriver: ReconDriver = {
   parserVersion: "1",
   effects: ["observe", "external"],
   displayName: "nuclei",
+  // Captured: the proxied request reached the origin by hostname.
+  egress: urlProxy("-proxy", true),
   schema: {
     type: "object",
     additionalProperties: false,
@@ -639,7 +701,7 @@ export const nucleiDriver: ReconDriver = {
     const templates = Array.isArray(args.templateIds) && args.templateIds.length ? args.templateIds.length : 200;
     return Math.max(1, targets * Math.min(templates, 500));
   },
-  build(args) {
+  build(args, context) {
     const targets = asStringArray(args.targets, "targets", 128);
     if (!targets.length) throw new Error("targets must contain at least one host or URL.");
     const severities = asStringArray(args.severity, "severity", 5);
@@ -653,6 +715,7 @@ export const nucleiDriver: ReconDriver = {
     argv.push("-c", String(Math.min(50, Math.max(1, Number(args.concurrency ?? 10)))));
     argv.push("-timeout", String(Math.max(1, Math.round(Number(args.timeoutMs ?? 300_000) / 1000))));
     const notes = templateIds.length || tags.length ? [] : ["no template selector supplied; severity filter only"];
+    if (context.egress) argv.push(...context.egress.proxyArgv);
     return { argv, stdin: `${targets.join("\n")}\n`, targets, requests: Math.max(1, Number(args.rateLimit ?? 50)), notes };
   },
   parse(stdout) {
@@ -687,6 +750,8 @@ export const ffufDriver: ReconDriver = {
   parserVersion: "1",
   effects: ["observe", "external"],
   displayName: "ffuf",
+  // Captured: `-x socks5://...` reached the origin by hostname.
+  egress: urlProxy("-x", true),
   schema: {
     type: "object",
     additionalProperties: false,
@@ -722,6 +787,7 @@ export const ffufDriver: ReconDriver = {
     if (filter.length) argv.push("-fc", filter.join(","));
     argv.push("-rate", String(Math.min(500, Math.max(1, Number(args.rate ?? 50)))));
     argv.push("-maxtime", String(Math.max(1, Math.round(Number(args.timeoutMs ?? 300_000) / 1000))));
+    if (context.egress) argv.push(...context.egress.proxyArgv);
     return { argv, targets: [baseUrl], requests: Math.max(1, Number(args.rate ?? 50) * 60), notes: ["content discovery results are observations, not findings"] };
   },
   parse(stdout) {
