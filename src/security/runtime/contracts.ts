@@ -33,6 +33,8 @@ export interface ExecutionPlan {
   canonicalTaskDigest: string;
   contractHash: string;
   proposalHash: string;
+  /** SHA-256 fingerprint of the exact operator-selected egress profile. */
+  egressProfileFingerprint: string;
   capability: string;
   provider: { id: string; version?: string; parserVersion: string };
   executable: string;
@@ -137,7 +139,7 @@ export function validateExecutionPlan(value: unknown): string[] {
   for (const key of ["id", "taskId", "capability", "executable", "createdAt"] as const) {
     if (!validString(value[key])) errors.push(`${key} must be a non-empty string.`);
   }
-  for (const key of ["canonicalTaskDigest", "contractHash", "proposalHash"] as const) {
+  for (const key of ["canonicalTaskDigest", "contractHash", "proposalHash", "egressProfileFingerprint"] as const) {
     if (!validHash(value[key])) errors.push(`${key} must be a lowercase 64-character SHA-256 hex digest.`);
   }
   if (isRecord(value.provider)) {

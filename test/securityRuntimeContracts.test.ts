@@ -39,6 +39,7 @@ const plan: ExecutionPlan = {
   canonicalTaskDigest: "b".repeat(64),
   contractHash: "c".repeat(64),
   proposalHash: "d".repeat(64),
+  egressProfileFingerprint: "e".repeat(64),
   capability: "dns.resolve",
   provider: { id: "dnsx", version: "1.2.2", parserVersion: "1" },
   executable: "dnsx",
@@ -69,12 +70,14 @@ test("coverage enforces disjoint terminal sets and denominator membership", () =
   assert.match(validateCoverage({ ...coverage, attempted: ["a.example"], completed: ["b.example"], unresolved: [] }).join(), /completed item .* was not attempted/);
 });
 
-test("execution plans bind hashes, bounded budgets, safe argv, and artifact paths", () => {
+test("execution plans bind hashes, bounded budgets, safe argv, route fingerprint, and artifact paths", () => {
   assert.deepEqual(validateExecutionPlan(plan), []);
+  assert.match(validateExecutionPlan({ ...plan, egressProfileFingerprint: "short" }).join(), /egressProfileFingerprint/);
   assert.match(validateExecutionPlan({ ...plan, argv: ["-json", "line1\nline2"] }).join(), /unsafe argv/);
   assert.match(validateExecutionPlan({ ...plan, executable: "/tmp/dnsx" }).join(), /executable/);
   assert.match(validateExecutionPlan({ ...plan, budget: { ...plan.budget, concurrency: 0 } }).join(), /concurrency/);
   assert.match(validateExecutionPlan({ ...plan, proposalHash: "short" }).join(), /proposalHash/);
+  assert.match(validateExecutionPlan({ ...plan, egressProfileFingerprint: undefined }).join(), /egressProfileFingerprint/);
 });
 
 test("validation does not mutate runtime records", () => {
