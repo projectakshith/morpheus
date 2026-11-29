@@ -210,6 +210,18 @@ function emptyCoverage(intended: string[]): Coverage {
   };
 }
 
+/** Replace only the exact runtime-injected argv suffix in persisted evidence. */
+function sanitizedEvidenceArgv(argv: readonly string[], injected: readonly string[] | undefined): string[] {
+  if (!injected?.length) return [...argv];
+  const start = argv.length - injected.length;
+  if (start >= 0 && injected.every((value, index) => argv[start + index] === value)) {
+    return [...argv.slice(0, start), "[bound-egress]"];
+  }
+  // A provider must append the dispatch fragment. If it did not, preserve the
+  // original argv rather than masking an unrelated user-controlled argument.
+  return [...argv];
+}
+
 function hostOf(target: string): string {
   const raw = String(target ?? "").trim();
   try {
@@ -866,9 +878,7 @@ export async function executeReconCapability(
     // Provider argv is useful evidence, but the bound proxy endpoint is route
     // configuration, not evidence. Replace only the exact runtime-injected
     // fragment; never serialize endpoint or credential material.
-    const evidenceArgv = egressDispatch?.proxyArgv.length
-      ? invocation.argv.map((value, index) => egressDispatch.proxyArgv.includes(value) || egressDispatch.proxyArgv.some((_, proxyIndex) => invocation.argv[index - proxyIndex] === egressDispatch!.proxyArgv[0] && proxyIndex === 0) ? "[bound-egress]" : value)
-      : invocation.argv;
+    const evidenceArgv = sanitizedEvidenceArgv(invocation.argv, egressDispatch?.proxyArgv);
     const persist = deps.writeEvidence ?? ((evidenceHost: string, payload: unknown, invocationId: string) =>
       writeEvidenceFile(evidenceHost, payload, defaultEvidenceRoot(), undefined, { invocationId, startedAt: started }));
     execution.evidencePath = await persist(host, {
