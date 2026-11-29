@@ -79,6 +79,39 @@ export interface NativeRunInput {
    */
   resolveHost?: (host: string) => Promise<string[]>;
   signal?: AbortSignal;
+  /**
+   * The bound egress transport, when a route is configured. A native provider
+   * that makes requests must use it instead of global fetch, so the request
+   * travels the authorized route and a route failure raises EGRESS_* rather
+   * than silently using the host's direct network path.
+   */
+  egress?: NativeEgressTransport;
+}
+
+export interface NativeEgressRequest {
+  url: string;
+  method: string;
+  timeoutMs: number;
+  maxBodyBytes: number;
+  signal?: AbortSignal;
+}
+
+export interface NativeEgressResponse {
+  status: number;
+  /** Retained body, already cut at maxBodyBytes by the transport. */
+  text: string;
+  bodySha256: string;
+  bodyLength: number;
+  truncated: boolean;
+  headers: Record<string, string>;
+}
+
+/**
+ * A route-bound request function. The transport owns routing, remote DNS,
+ * streaming caps and fail-closed behavior; the provider only reads the result.
+ */
+export interface NativeEgressTransport {
+  request(input: NativeEgressRequest): Promise<NativeEgressResponse>;
 }
 
 /**

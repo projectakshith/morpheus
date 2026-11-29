@@ -37,6 +37,12 @@ export interface ProviderEgressSupport extends ProviderTransportSupport {
   /** The captured flag. Absent when the tool exposes no proxy option at all. */
   proxyArgument?: { flag: string; form: ProxyArgumentForm };
   /**
+   * True when the provider carries the route in-process rather than as process
+   * arguments. An in-process request never exposes a credential through `ps`,
+   * so a credentialed route is permitted for it.
+   */
+  inProcess?: boolean;
+  /**
    * Refusal reason when this specific invocation needs a protocol the route
    * cannot carry. Declared by the driver that owns the argument, because only
    * that driver knows what its own flags mean.
@@ -49,6 +55,11 @@ export interface EgressDispatch {
   receipt: EgressRouteReceipt;
   /** Argv fragment the provider's own build() appends. Empty for direct. */
   proxyArgv: readonly string[];
+  /**
+   * The validated binding, for building an in-process transport. It carries the
+   * endpoint, so it must never be serialized into an execution record.
+   */
+  binding: StealthEgressBinding;
 }
 
 export type EgressDispatchCode = "EGRESS_UNSUPPORTED" | "EGRESS_UNAVAILABLE" | "EGRESS_LEAK_DETECTED";
@@ -124,7 +135,30 @@ export function dispatchEgress(input: {
 
   // An explicit direct profile needs no proxy fragment and stays observable.
   if (binding.route === "direct") {
-    return { allowed: true, dispatch: { receipt: receiptFor(binding, false), proxyArgv: [] } };
+    return { allowed: true, dispatch: { receipt: receiptFor(binding, false), proxyArgv: [], binding } };
+  }
+
+  const declared = input.egress;
+  if (!declared) {
+    return refusal(
+      "EGRESS_UNSUPPORTED",
+      "this provider declares no transport, so it cannot carry the bound route.",
+    );
+  }
+
+  // An in-process provider carries the route inside this process, so no routing
+  // material reaches argv and a credential is safe to apply.
+  if (declared.inProcess === true) {
+    if (binding.dnsPolicy === "remote-only" && declared.remoteDns !== true) {
+      return refusal(
+        "EGRESS_LEAK_DETECTED",
+        "this provider resolves target names locally, so a remote-only DNS policy cannot be honoured for it.",
+      );
+    }
+    return {
+      allowed: true,
+      dispatch: { receipt: receiptFor(binding, Boolean(binding.credentialRef)), proxyArgv: [], binding },
+    };
   }
 
   // A spawned provider receives its route as process arguments, which are
@@ -137,7 +171,7 @@ export function dispatchEgress(input: {
     );
   }
 
-  if (!input.egress?.proxyArgument) {
+  if (!declared.proxyArgument) {
     return refusal(
       "EGRESS_UNSUPPORTED",
       "this provider exposes no proxy option, so it cannot carry the bound route.",
@@ -146,20 +180,20 @@ export function dispatchEgress(input: {
 
   // The most specific refusal wins: a SYN scan is rejected because of what the
   // scan itself emits, regardless of how the route resolves names.
-  const protocolRefusal = input.egress.proxyRefusal?.(input.args);
+  const protocolRefusal = declared.proxyRefusal?.(input.args);
   if (protocolRefusal) return refusal("EGRESS_UNSUPPORTED", protocolRefusal);
 
   // A profile that requires the proxy to resolve names cannot be carried by a
   // tool that resolves names locally: that is the leak the policy exists to
   // prevent, and it is invisible from the tool's exit status.
-  if (binding.dnsPolicy === "remote-only" && input.egress.remoteDns !== true) {
+  if (binding.dnsPolicy === "remote-only" && declared.remoteDns !== true) {
     return refusal(
       "EGRESS_LEAK_DETECTED",
       "this provider resolves target names locally, so a remote-only DNS policy cannot be honoured for it.",
     );
   }
 
-  const value = proxyValue(binding, input.egress.proxyArgument.form);
+  const value = proxyValue(binding, declared.proxyArgument.form);
   if (!value) {
     return refusal("EGRESS_UNAVAILABLE", "the bound profile has no endpoint this provider can be pointed at.");
   }
@@ -168,7 +202,8 @@ export function dispatchEgress(input: {
     allowed: true,
     dispatch: {
       receipt: receiptFor(binding, false),
-      proxyArgv: [input.egress.proxyArgument.flag, value],
+      proxyArgv: [declared.proxyArgument.flag, value],
+      binding,
     },
   };
 }

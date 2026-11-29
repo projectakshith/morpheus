@@ -7,7 +7,7 @@ import { assertPublicResolution } from "../../core/network";
 import { validateSchemaArguments, type ToolArgumentDiagnostic } from "../../core/toolArguments";
 import { BudgetLedger, type RuntimeBudget } from "./budgetLedger";
 import { runBoundedProcess, type BoundedProcessResult } from "./processRunner";
-import type { NormalizedObservation, ProviderDriver, ProviderParseResult } from "../providers/types";
+import type { NormalizedObservation, ProviderDriver, ProviderParseResult, NativeEgressTransport } from "../providers/types";
 import { positiveKindsFor, resolveDriver } from "../providers/registry";
 import {
   checkToolVersion,
@@ -23,7 +23,7 @@ import {
 import { writeEvidenceFile, defaultEvidenceRoot } from "../../tools/security";
 import type { Coverage } from "./contracts";
 import { dispatchEgress, type EgressDispatch } from "./egressDispatch";
-import type { EgressRouteReceipt } from "./egressTransport";
+import { requestThroughEgress, type EgressCredential, type EgressRouteReceipt } from "./egressTransport";
 import type { EgressProfile } from "./stealthEgress";
 
 export type RunnerOutcome = "success" | "partial" | "empty" | "blocked" | "failed" | "timed_out" | "cancelled";
@@ -87,13 +87,28 @@ export interface ReconExecutionDeps {
    * historical direct behaviour untouched; present makes every dispatch
    * fail closed when the provider cannot carry the bound route.
    */
-  egress?: { profile: EgressProfile };
+  egress?: {
+    profile: EgressProfile;
+    /**
+     * Resolves an opaque credential reference for an in-process route. An
+     * in-process request never exposes a secret through `ps`, so a credentialed
+     * route is usable here even though a spawned provider cannot take one.
+     */
+    resolveCredential?: (reference: string) => EgressCredential | null | Promise<EgressCredential | null>;
+  };
 }
 
 const DEFAULT_ARTIFACT_ROOT = () => path.join(defaultEvidenceRoot(), "_artifacts");
 
 /** Default wall-clock ceiling for a local artifact read (APK, binary, tree). */
 const LOCAL_ARTIFACT_TIMEOUT_MS = 120_000;
+
+/**
+ * Route failures raised by the egress layer. They are distinct from a provider
+ * failure: nothing reached the target, so the execution is blocked and its
+ * budget reservation is released rather than committed.
+ */
+const EGRESS_CODES = ["EGRESS_UNAVAILABLE", "EGRESS_UNSUPPORTED", "EGRESS_LEAK_DETECTED"] as const;
 /** Default wall-clock ceiling for a network probe. */
 const NETWORK_TIMEOUT_MS = 300_000;
 
@@ -415,6 +430,41 @@ export async function executeReconCapability(
   }
   const egress: EgressRouteReceipt | undefined = egressDispatch?.receipt;
 
+  /**
+   * Binds the authorized route to an in-process request function.
+   *
+   * Only the validated binding is used, so the request cannot be rerouted by
+   * provider arguments, ambient proxy variables, or anything the model wrote.
+   * A route failure surfaces as an EGRESS_* error and never as a direct request.
+   */
+  const nativeEgress: NativeEgressTransport | undefined = egressDispatch
+    ? {
+        async request(input) {
+          const result = await requestThroughEgress(
+            {
+              url: input.url,
+              method: input.method,
+              timeoutMs: input.timeoutMs,
+              maxBodyBytes: input.maxBodyBytes,
+            },
+            {
+              binding: egressDispatch!.binding,
+              ...(deps.egress?.resolveCredential ? { resolveCredential: deps.egress.resolveCredential } : {}),
+              ...(input.signal ? { signal: input.signal } : {}),
+            },
+          );
+          return {
+            status: result.response.status,
+            text: result.response.text,
+            bodySha256: result.response.bodySha256,
+            bodyLength: result.response.bodyLength,
+            truncated: result.response.truncated,
+            headers: result.response.headers,
+          };
+        },
+      }
+    : undefined;
+
   let invocation;
   try {
     invocation = driver.build(request.arguments, {
@@ -571,6 +621,7 @@ export async function executeReconCapability(
         // that must tell them apart.
         ...(deps.resolveHost ? { resolveHost: deps.resolveHost } : {}),
         ...(request.signal ? { signal: request.signal } : {}),
+        ...(nativeEgress ? { egress: nativeEgress } : {}),
       });
     } else {
       processResult = await run({
@@ -586,9 +637,22 @@ export async function executeReconCapability(
       });
     }
   } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    // A bound route that could not deliver is not a provider failure. Nothing
+    // touched the target, so report the route as the cause and give the budget
+    // back instead of charging the engagement for work that never ran.
+    const routeCode = EGRESS_CODES.find(candidate => message.startsWith(`${candidate}:`));
+    if (routeCode) {
+      try { ledger.release(reservationId); } catch { /* already settled */ }
+      return blocked(request.invocationId, driver.capability, driver.id, [{
+        code: routeCode,
+        message: message.slice(routeCode.length + 1).trim() || message,
+        correction: "Restore the bound egress route, or bind a profile this provider can carry.",
+      }], coverage);
+    }
     failure = {
       code: "EXECUTION_FAILED",
-      message: error instanceof Error ? error.message : String(error),
+      message,
       correction: "The cause decides whether a retry is justified.",
     };
   }

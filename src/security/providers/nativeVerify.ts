@@ -3,6 +3,7 @@ import { checkTarget, type Engagement } from "../../core/engagement";
 import { observation } from "./types.js";
 import type {
   DriverBuildContext,
+  NativeEgressTransport,
   NormalizedObservation,
   ProviderDriver,
   ProviderInvocation,
@@ -70,12 +71,36 @@ async function probe(
   marker: string,
   timeoutMs: number,
   signal?: AbortSignal,
+  egress?: NativeEgressTransport,
 ): Promise<HttpProbeResult> {
   // Defense in depth: the executor already filtered targets, but a redirect or
   // a control URL must also be authorized before a byte leaves this process.
   const decision = checkTarget(engagement, url.toString(), "GET");
   if (!decision.allowed) {
     throw new Error(`Scope denied for ${url.hostname}: ${decision.reason ?? "out of scope"}`);
+  }
+
+  // A bound route owns routing, DNS, streaming caps and fail-closed behavior.
+  // Using it here is what makes the verifier's evidence describe the same path
+  // the rest of the engagement travels.
+  if (egress) {
+    const routed = await egress.request({
+      url: url.toString(),
+      method: "GET",
+      timeoutMs,
+      maxBodyBytes: MAX_BODY_BYTES,
+      ...(signal ? { signal } : {}),
+    });
+    const contentType = routed.headers["content-type"];
+    return {
+      url: url.toString(),
+      status: routed.status,
+      bodySha256: routed.bodySha256,
+      bodyLength: routed.bodyLength,
+      truncated: routed.truncated,
+      markerFound: marker ? routed.text.includes(marker) : false,
+      ...(contentType ? { contentType } : {}),
+    };
   }
 
   const controller = new AbortController();
@@ -124,6 +149,19 @@ export const httpVerifyDriver: ProviderDriver = {
   parserVersion: "1",
   effects: ["observe", "external"],
   displayName: "native HTTP verifier",
+  // In-process, so no routing material reaches argv. The transport delegates
+  // name resolution to the proxy, hence remoteDns: true for every proxied
+  // route this verifier can carry.
+  egress: {
+    httpProxy: true,
+    socks5RemoteDns: true,
+    namespace: false,
+    tcp: true,
+    udp: false,
+    rawSockets: false,
+    remoteDns: true,
+    inProcess: true,
+  },
   schema: {
     type: "object",
     additionalProperties: false,
@@ -176,15 +214,15 @@ export const httpVerifyDriver: ProviderDriver = {
     return { observations: [], malformed: 0, notes: [] };
   },
   native: {
-    async run({ args, engagement, signal }): Promise<ProviderParseResult> {
+    async run({ args, engagement, signal, egress }): Promise<ProviderParseResult> {
       const candidateUrl = parseUrl(stringArg(args, "url"), "url");
       const controlRaw = stringArg(args, "controlUrl");
       const controlUrl = controlRaw ? parseUrl(controlRaw, "controlUrl") : null;
       const marker = stringArg(args, "matchText");
       const timeoutMs = Math.min(60_000, Math.max(1_000, Number(args.timeoutMs ?? 15_000) || 15_000));
 
-      const candidate = await probe(candidateUrl, engagement, marker, timeoutMs, signal);
-      const control = controlUrl ? await probe(controlUrl, engagement, marker, timeoutMs, signal) : null;
+      const candidate = await probe(candidateUrl, engagement, marker, timeoutMs, signal, egress);
+      const control = controlUrl ? await probe(controlUrl, engagement, marker, timeoutMs, signal, egress) : null;
       const verdict = verdictFor(candidate, control);
 
       const observations: NormalizedObservation[] = [
