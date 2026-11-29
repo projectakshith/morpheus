@@ -59,6 +59,7 @@ function processResult(): BoundedProcessResult {
 async function harness(cwd: string) {
   const evidence = await fs.mkdtemp(path.join(os.tmpdir(), "morpheus-route-evidence-"));
   const calls: Array<{ executable: string; argv: string[] }> = [];
+  const evidencePayloads: unknown[] = [];
   const deps: ReconExecutionDeps = {
     loadEngagement: async () => engagement,
     resolveProviderTool: requirement => ({
@@ -74,20 +75,23 @@ async function harness(cwd: string) {
     ledgerFor: () => new BudgetLedger({
       requests: 5000, durationMs: 86_400_000, dataBytes: 1_073_741_824, concurrency: 10, targets: 1000,
     }),
-    writeEvidence: async (_host, _payload, invocationId) => path.join(evidence, `${invocationId}.json`),
+    writeEvidence: async (_host, payload, invocationId) => {
+      evidencePayloads.push(payload);
+      return path.join(evidence, `${invocationId}.json`);
+    },
     runProcess: async options => {
       calls.push({ executable: options.executable, argv: [...options.argv] });
       return processResult();
     },
   };
-  return { deps, calls };
+  return { deps, calls, evidencePayloads };
 }
 
 test("a profile saved in the workspace arms the route with no caller wiring", async () => {
   resetBudgetLedgers();
   const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "morpheus-route-"));
   await saveEgressProfile(socksProfile, cwd);
-  const { deps, calls } = await harness(cwd);
+  const { deps, calls, evidencePayloads } = await harness(cwd);
 
   const result = await executeReconCapability({
     capability: "http.probe",
@@ -100,6 +104,9 @@ test("a profile saved in the workspace arms the route with no caller wiring", as
   assert.equal(result.egress?.profileId, "workspace-socks");
   assert.equal(result.egress?.route, "socks5h");
   assert.equal(calls[0].argv.includes("-proxy"), true);
+  const evidence = evidencePayloads[0] as Record<string, unknown>;
+  assert.deepEqual(evidence.egress, result.egress);
+  assert.equal(JSON.stringify(evidence).includes("19070"), false, "evidence must not expose the proxy endpoint");
 });
 
 test("a broken profile file blocks execution instead of running direct", async () => {

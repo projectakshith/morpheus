@@ -858,6 +858,12 @@ export async function executeReconCapability(
 
   try {
     const host = localArtifact ? path.basename(scopedTargets[0]) : hostOf(scopedTargets[0]);
+    // Provider argv is useful evidence, but the bound proxy endpoint is route
+    // configuration, not evidence. Replace only the exact runtime-injected
+    // fragment; never serialize endpoint or credential material.
+    const evidenceArgv = egressDispatch?.proxyArgv.length
+      ? invocation.argv.map((value, index) => egressDispatch.proxyArgv.includes(value) || egressDispatch.proxyArgv.some((_, proxyIndex) => invocation.argv[index - proxyIndex] === egressDispatch!.proxyArgv[0] && proxyIndex === 0) ? "[bound-egress]" : value)
+      : invocation.argv;
     const persist = deps.writeEvidence ?? ((evidenceHost: string, payload: unknown, invocationId: string) =>
       writeEvidenceFile(evidenceHost, payload, defaultEvidenceRoot(), undefined, { invocationId, startedAt: started }));
     execution.evidencePath = await persist(host, {
@@ -870,7 +876,8 @@ export async function executeReconCapability(
       counts: execution.counts,
       coverage: execution.coverage,
       artifacts,
-      argv: invocation.argv,
+      argv: evidenceArgv,
+      ...(egress ? { egress } : {}),
       notes: [...invocation.notes, ...parsed.notes],
       observations: parsed.observations.slice(0, 500),
       budget: execution.budget,
