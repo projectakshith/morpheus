@@ -106,6 +106,8 @@ test("a profile saved in the workspace arms the route with no caller wiring", as
   assert.equal(calls[0].argv.includes("-proxy"), true);
   const evidence = evidencePayloads[0] as Record<string, unknown>;
   assert.deepEqual(evidence.egress, result.egress);
+  assert.equal(evidence.egressPreflight !== undefined, true);
+  assert.equal((evidence.egressPreflight as Record<string, unknown>).profileFingerprint, result.egress?.profileFingerprint);
   assert.equal(JSON.stringify(evidence).includes("19070"), false, "evidence must not expose the proxy endpoint");
 });
 
