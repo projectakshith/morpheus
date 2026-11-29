@@ -175,6 +175,40 @@ test("the driver requires names and keeps its schema closed", () => {
   assert.ok(invocation.requests >= 2, "one lookup plus one wildcard probe");
 });
 
+test("NXDOMAIN reaches dns.verify instead of being rejected by the executor preflight", async () => {
+  resetBudgetLedgers();
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "morpheus-dnsverify-nxdomain-"));
+  const engagement = createEngagement({
+    target: "example.edu",
+    authorizedBy: "ENG-1",
+    maxTotalRequests: 5000,
+    allowedHosts: ["example.edu", "*.example.edu"],
+    // Keep the public-resolution guard active: NXDOMAIN is the result under test.
+    allowPrivateTargets: false,
+  }, NOW);
+  const ledger = new BudgetLedger({
+    requests: 5000, durationMs: 86_400_000, dataBytes: 1_073_741_824, concurrency: 10, targets: 1000,
+  });
+  const deps: ReconExecutionDeps = {
+    loadEngagement: async () => engagement,
+    resolveProviderTool: () => { throw new Error("native provider must not resolve a binary"); },
+    verifyProviderTool: async () => { throw new Error("native provider must not verify a binary"); },
+    resolveHost: tableResolver({}),
+    ledgerFor: () => ledger,
+    writeEvidence: async (_host, _payload, invocationId) => path.join(root, `${invocationId}.json`),
+  };
+
+  const result = await executeReconCapability({
+    capability: "dns.verify",
+    invocationId: "dns-verify-nxdomain",
+    arguments: { names: ["gone.example.edu"] },
+    cwd: process.cwd(),
+  }, deps);
+
+  assert.equal(result.status, "success", JSON.stringify(result.diagnostics));
+  assert.equal(result.observations.find(item => item.kind === "dns_verification")?.attributes.verdict, "does-not-resolve");
+});
+
 test("the executor passes its resolver through the native seam", async () => {
   resetBudgetLedgers();
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "morpheus-dnsverify-"));

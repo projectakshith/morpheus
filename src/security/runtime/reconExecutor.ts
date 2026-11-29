@@ -566,7 +566,10 @@ export async function executeReconCapability(
   if (!localArtifact && !engagement.allowPrivateTargets && driver.capability !== "subdomains.passive" && driver.capability !== "internet.assets") {
     const resolve = deps.resolveHost ?? defaultResolveHost;
     for (const target of scopedTargets) {
-      if (driver.capability === "web.content-discovery") break;
+      // dns.verify must receive NXDOMAIN/SERVFAIL itself so it can preserve the
+      // distinction in its finding. Running the generic preflight first would
+      // convert both into an executor exception and lose DNS-verifier evidence.
+      if (driver.capability === "web.content-discovery" || driver.capability === "dns.verify") break;
       await assertPublicResolution(hostOf(target), engagement, { resolveHost: resolve });
     }
   }
