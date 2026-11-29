@@ -24,6 +24,7 @@ import { writeEvidenceFile, defaultEvidenceRoot } from "../../tools/security";
 import type { Coverage } from "./contracts";
 import { dispatchEgress, type EgressDispatch } from "./egressDispatch";
 import { loadEgressProfile } from "./egressProfile";
+import { preflightEgress, type EgressPreflightReceipt } from "./egressPreflight";
 import { requestThroughEgress, type EgressCredential, type EgressRouteReceipt } from "./egressTransport";
 import type { EgressProfile } from "./stealthEgress";
 
@@ -66,6 +67,7 @@ export interface ReconExecution {
    * invocation was authorized to use, with no endpoint or credential material.
    */
   egress?: EgressRouteReceipt;
+  egressPreflight?: EgressPreflightReceipt;
   startedAt: string;
   completedAt: string;
 }
@@ -450,6 +452,7 @@ export async function executeReconCapability(
   // the invocation is authorized to use is an input to that build. A provider
   // that cannot carry the bound route is refused here, before any spawn.
   let egressDispatch: EgressDispatch | undefined;
+  let egressPreflight: EgressPreflightReceipt | undefined;
   if (profile && !driver.localOnly) {
     const decision = dispatchEgress({
       profile,
@@ -464,6 +467,21 @@ export async function executeReconCapability(
       }]);
     }
     egressDispatch = decision.dispatch;
+    try {
+      egressPreflight = preflightEgress({
+        profile,
+        egress: driver.egress!,
+        ...(deps.now ? { now: deps.now() } : {}),
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const code = message.startsWith("EGRESS_") ? message.slice(0, message.indexOf(":")) : "EGRESS_UNAVAILABLE";
+      return blocked(request.invocationId, driver.capability, driver.id, [{
+        code,
+        message: message.slice(code.length + 1).trim() || message,
+        correction: "Repair the bound egress route before retrying; direct fallback is disabled.",
+      }]);
+    }
   }
   const egress: EgressRouteReceipt | undefined = egressDispatch?.receipt;
 
@@ -869,6 +887,7 @@ export async function executeReconCapability(
     suggestedNextActions: suggest(driver, parsed.observations),
     budget: { reserved: amount, actual },
     ...(egress ? { egress } : {}),
+    ...(egressPreflight ? { egressPreflight } : {}),
     startedAt: new Date(started).toISOString(),
     completedAt,
   };
@@ -893,6 +912,7 @@ export async function executeReconCapability(
       artifacts,
       argv: evidenceArgv,
       ...(egress ? { egress } : {}),
+      ...(egressPreflight ? { egressPreflight } : {}),
       notes: [...invocation.notes, ...parsed.notes],
       observations: parsed.observations.slice(0, 500),
       budget: execution.budget,
