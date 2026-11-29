@@ -23,6 +23,7 @@ import {
 import { writeEvidenceFile, defaultEvidenceRoot } from "../../tools/security";
 import type { Coverage } from "./contracts";
 import { dispatchEgress, type EgressDispatch } from "./egressDispatch";
+import { loadEgressProfile } from "./egressProfile";
 import { requestThroughEgress, type EgressCredential, type EgressRouteReceipt } from "./egressTransport";
 import type { EgressProfile } from "./stealthEgress";
 
@@ -96,6 +97,11 @@ export interface ReconExecutionDeps {
      */
     resolveCredential?: (reference: string) => EgressCredential | null | Promise<EgressCredential | null>;
   };
+  /**
+   * Reads the engagement's stored route. Injectable so tests can supply one,
+   * and so a caller never has to know where the profile lives.
+   */
+  loadEgressProfile?: (cwd: string) => Promise<EgressProfile | null>;
 }
 
 const DEFAULT_ARTIFACT_ROOT = () => path.join(defaultEvidenceRoot(), "_artifacts");
@@ -409,13 +415,32 @@ export async function executeReconCapability(
     }]);
   }
 
+  // The route is resolved once per invocation. An explicit caller binding wins;
+  // otherwise the engagement's stored profile applies. A stored profile that is
+  // unreadable or invalid blocks, because treating a broken configuration as
+  // "no route" would turn a typo into unexpected direct traffic.
+  let profile = deps.egress?.profile;
+  if (!profile) {
+    try {
+      profile = (await (deps.loadEgressProfile ?? loadEgressProfile)(cwd)) ?? undefined;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const code = message.startsWith("EGRESS_") ? message.slice(0, message.indexOf(":")) : "EGRESS_PROFILE_INVALID";
+      return blocked(request.invocationId, driver.capability, driver.id, [{
+        code,
+        message: message.slice(code.length + 1).trim() || message,
+        correction: "Fix or remove .morpheus/egress.json; a broken route is never treated as direct.",
+      }]);
+    }
+  }
+
   // Dispatch is decided before the provider builds its argv, because the route
   // the invocation is authorized to use is an input to that build. A provider
   // that cannot carry the bound route is refused here, before any spawn.
   let egressDispatch: EgressDispatch | undefined;
-  if (deps.egress) {
+  if (profile) {
     const decision = dispatchEgress({
-      profile: deps.egress.profile,
+      profile,
       egress: driver.egress,
       args: request.arguments,
     });
