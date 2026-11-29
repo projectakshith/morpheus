@@ -14,6 +14,8 @@ export interface ActionProposal {
   kind: "action_proposal";
   taskId: string;
   contractHash: string;
+  /** SHA-256 fingerprint of the exact route profile authorized for this action. */
+  egressProfileFingerprint: string;
   canonicalTaskDigest: string;
   purpose: string;
   targetRef: string;
@@ -43,7 +45,8 @@ export type GateDiagnosticCode =
   | "STOP_CONDITION_ACTIVE"
   | "STALE_CONTRACT_HASH"
   | "TASK_ID_MISMATCH"
-  | "TASK_DIGEST_MISMATCH";
+  | "TASK_DIGEST_MISMATCH"
+  | "EGRESS_PROFILE_MISMATCH";
 
 export interface GateDiagnostic {
   code: GateDiagnosticCode;
@@ -57,6 +60,8 @@ export interface GateContext {
   capabilityValidators?: Record<string, (args: Record<string, unknown>) => string[]>;
   budgetRemaining: ActionBudget;
   stopConditionActive: boolean;
+  /** Fingerprint of the selected route; direct mode uses the explicit direct profile fingerprint. */
+  egressProfileFingerprint: string;
   now?: Date;
 }
 
@@ -82,8 +87,8 @@ function sha256(value: unknown): string {
   return createHash("sha256").update(canonical(value)).digest("hex");
 }
 
-export function contractHash(engagement: Engagement): string {
-  return sha256({ schemaVersion: 1, engagement });
+export function contractHash(engagement: Engagement, egressProfileFingerprint = ""): string {
+  return sha256({ schemaVersion: 1, engagement, egressProfileFingerprint });
 }
 
 export function proposalHash(proposal: ActionProposal): string {
@@ -93,7 +98,7 @@ export function proposalHash(proposal: ActionProposal): string {
 function requiredFieldsPresent(proposal: ActionProposal): boolean {
   return proposal.kind === "action_proposal" &&
     Boolean(proposal.taskId && proposal.contractHash && proposal.canonicalTaskDigest && proposal.purpose.trim() &&
-      proposal.targetRef && proposal.operation?.capability && proposal.hypothesis.trim() &&
+      proposal.egressProfileFingerprint && proposal.targetRef && proposal.operation?.capability && proposal.hypothesis.trim() &&
       proposal.supportingObservation.trim() && proposal.refutingObservation.trim() &&
       proposal.evidenceRequired.length && proposal.onSuccess && proposal.onFailure) &&
     Number.isSafeInteger(proposal.budget?.requests) && proposal.budget.requests >= 0 &&
@@ -116,7 +121,7 @@ function diagnostic(code: GateDiagnosticCode, detail: string): GateDiagnostic {
 
 export function evaluateActionProposal(proposal: ActionProposal, context: GateContext): ExecutionDecision {
   const diagnostics: GateDiagnostic[] = [];
-  const currentContractHash = contractHash(context.engagement);
+  const currentContractHash = contractHash(context.engagement, context.egressProfileFingerprint);
   const decision = (): ExecutionDecision => ({
     approved: diagnostics.length === 0,
     proposalHash: proposalHash(proposal),
@@ -133,6 +138,7 @@ export function evaluateActionProposal(proposal: ActionProposal, context: GateCo
   if (proposal.contractHash !== currentContractHash) diagnostics.push(diagnostic("STALE_CONTRACT_HASH", "Proposal contract hash does not match the active engagement."));
   if (proposal.taskId !== context.task.taskId) diagnostics.push(diagnostic("TASK_ID_MISMATCH", "Proposal task ID does not match the active task."));
   if (proposal.canonicalTaskDigest !== context.task.canonicalTaskDigest) diagnostics.push(diagnostic("TASK_DIGEST_MISMATCH", "Proposal task digest does not match the active task."));
+  if (proposal.egressProfileFingerprint !== context.egressProfileFingerprint) diagnostics.push(diagnostic("EGRESS_PROFILE_MISMATCH", "Proposal egress profile fingerprint does not match the active route."));
   if (context.stopConditionActive) diagnostics.push(diagnostic("STOP_CONDITION_ACTIVE", "An engagement stop condition is active."));
 
   if (!context.availableCapabilities.has(proposal.operation.capability)) {

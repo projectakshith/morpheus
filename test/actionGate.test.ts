@@ -31,7 +31,8 @@ function fixture() {
   const proposal: ActionProposal = {
     kind: "action_proposal",
     taskId: task.taskId!,
-    contractHash: contractHash(engagement),
+    contractHash: contractHash(engagement, "e".repeat(64)),
+    egressProfileFingerprint: "e".repeat(64),
     canonicalTaskDigest: task.canonicalTaskDigest!,
     purpose: "Read the public landing page",
     targetRef: "https://example.edu/",
@@ -56,6 +57,7 @@ function fixture() {
     },
     budgetRemaining: { requests: 10, durationMs: 60_000, dataBytes: 1_000_000 },
     stopConditionActive: false,
+    egressProfileFingerprint: "e".repeat(64),
     now: NOW,
   };
   return { engagement, task, proposal, context };
@@ -68,6 +70,12 @@ test("deterministic gate approves a valid read-only proposal", () => {
   assert.deepEqual(decision.diagnostics, []);
   assert.deepEqual(decision.budgetReservation, proposal.budget);
   assert.match(decision.proposalHash, /^[0-9a-f]{64}$/);
+});
+
+test("deterministic gate rejects a route fingerprint mismatch", () => {
+  const { proposal, context } = fixture();
+  const changedRoute = evaluateActionProposal({ ...proposal, egressProfileFingerprint: "f".repeat(64) }, context);
+  assert.deepEqual(changedRoute.diagnostics.map(item => item.code), ["EGRESS_PROFILE_MISMATCH"]);
 });
 
 test("deterministic gate rejects stale contracts and changed task identity", () => {
