@@ -130,6 +130,8 @@ export interface ProviderDriver {
   schema: ToolParameterSchema;
   /** True when the operator supplies a local package instead of a network target. */
   localArtifact?: boolean;
+  /** True when the provider is entirely offline and has no target host. */
+  localOnly?: boolean;
   /** Present when the provider runs in-process and needs no binary. */
   native?: NativeProviderRun;
   /**

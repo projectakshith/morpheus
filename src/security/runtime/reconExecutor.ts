@@ -438,7 +438,7 @@ export async function executeReconCapability(
   // the invocation is authorized to use is an input to that build. A provider
   // that cannot carry the bound route is refused here, before any spawn.
   let egressDispatch: EgressDispatch | undefined;
-  if (profile) {
+  if (profile && !driver.localOnly) {
     const decision = dispatchEgress({
       profile,
       egress: driver.egress,
@@ -513,8 +513,13 @@ export async function executeReconCapability(
   // check is containment in the engagement workspace — not host scope — and
   // the private-resolution guard must not run against a filesystem path.
   const localArtifact = driver.localArtifact === true;
+  const localOnly = driver.localOnly === true;
   let scopedTargets: string[];
-  if (localArtifact) {
+  if (localOnly) {
+    // Offline providers use a synthetic coverage target. It is not a host and
+    // must never pass through engagement host authorization or DNS guards.
+    scopedTargets = [...invocation.targets];
+  } else if (localArtifact) {
     const workspaceRoot = path.resolve(cwd);
     const allowed: string[] = [];
     const rejected: Array<{ target: string; reason: string }> = [];
@@ -563,7 +568,7 @@ export async function executeReconCapability(
     }
   }
 
-  if (!localArtifact && !engagement.allowPrivateTargets && driver.capability !== "subdomains.passive" && driver.capability !== "internet.assets") {
+  if (!localArtifact && !localOnly && !engagement.allowPrivateTargets && driver.capability !== "subdomains.passive" && driver.capability !== "internet.assets") {
     const resolve = deps.resolveHost ?? defaultResolveHost;
     for (const target of scopedTargets) {
       // dns.verify must receive NXDOMAIN/SERVFAIL itself so it can preserve the
@@ -586,7 +591,7 @@ export async function executeReconCapability(
   // Requests, targets and data are hard promises about work the provider will
   // perform. Clamping them would let a process consume more than it reserved,
   // so an insufficient amount blocks instead.
-  const defaultTimeout = driver.localArtifact ? LOCAL_ARTIFACT_TIMEOUT_MS : NETWORK_TIMEOUT_MS;
+  const defaultTimeout = driver.localArtifact || driver.localOnly ? LOCAL_ARTIFACT_TIMEOUT_MS : NETWORK_TIMEOUT_MS;
   const requestedDuration = Number(request.arguments.timeoutMs ?? defaultTimeout) + 5_000;
   const reservedDuration = Math.max(0, Math.min(requestedDuration, available.durationMs));
 

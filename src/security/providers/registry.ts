@@ -8,6 +8,7 @@ import { APPSEC_DRIVERS, APPSEC_TOOL_REQUIREMENTS } from "./appsecDrivers.js";
 import { TLSAPI_DRIVERS, TLSAPI_TOOL_REQUIREMENTS } from "./tlsApiDrivers.js";
 import { NATIVE_DRIVERS, NATIVE_TOOL_REQUIREMENTS } from "./nativeVerify.js";
 import { dnsVerifyDriver, DNS_VERIFY_REQUIREMENT } from "./nativeDnsVerify.js";
+import { jwtVerifyDriver, JWT_VERIFY_REQUIREMENT } from "./nativeJwt.js";
 
 /**
  * The single place a capability resolves to a driver and a tool requirement.
@@ -80,6 +81,7 @@ const registry: RegisteredDriver[] = [
     family: "native" as const,
   })),
   { driver: dnsVerifyDriver, requirement: DNS_VERIFY_REQUIREMENT, family: "native" as const },
+  { driver: jwtVerifyDriver, requirement: JWT_VERIFY_REQUIREMENT, family: "native" as const },
 ];
 
 const byCapability = new Map<string, RegisteredDriver[]>();
