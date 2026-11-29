@@ -202,6 +202,14 @@ function nameList(args: Record<string, unknown>): string[] {
   return [...new Set(value.map(item => String(item).trim().toLowerCase()).filter(Boolean))];
 }
 
+function requestCount(names: readonly string[]): number {
+  const parents = new Set(names.map(parentOf).filter((parent): parent is string => parent !== null));
+  // The lower bound preserves the existing budget contract for a single
+  // hostname while the normal case matches the actual name + distinct-parent
+  // resolver calls performed by verifyDnsNames.
+  return Math.max(2, names.length + parents.size);
+}
+
 function previousMap(args: Record<string, unknown>): Record<string, string[]> | undefined {
   const value = args.previous;
   if (value === undefined) return undefined;
@@ -237,8 +245,7 @@ export const dnsVerifyDriver: ProviderDriver = {
     required: ["names"],
   },
   requestCeiling(args) {
-    // One lookup per name plus at most one wildcard probe per name.
-    return Math.max(2, nameList(args).length * 2);
+    return requestCount(nameList(args));
   },
   build(args): ProviderInvocation {
     const names = nameList(args);
@@ -247,7 +254,7 @@ export const dnsVerifyDriver: ProviderDriver = {
     return {
       argv: [],
       targets: names,
-      requests: Math.max(2, names.length * 2),
+      requests: requestCount(names),
       notes: [
         "each name is looked up and its parent is probed once for a wildcard record",
         "a wildcard-derived result means the name was not shown to be individually created",

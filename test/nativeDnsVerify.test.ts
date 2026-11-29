@@ -158,6 +158,12 @@ test("the wildcard probe runs once per parent, not once per name", async () => {
   assert.equal(probes.length, 1, "one wildcard probe per parent domain");
 });
 
+test("DNS request accounting counts one wildcard probe per distinct parent", () => {
+  const invocation = dnsVerifyDriver.build({ names: ["a.example.edu", "b.example.edu", "c.other.edu"] }, { workspaceRoot: "/tmp" });
+  assert.equal(invocation.requests, 5, "three name lookups plus two distinct parent probes");
+  assert.equal(dnsVerifyDriver.requestCeiling({ names: ["a.example.edu", "b.example.edu", "c.other.edu"] }), 5);
+});
+
 test("the driver requires names and keeps its schema closed", () => {
   assert.throws(
     () => dnsVerifyDriver.build({}, { workspaceRoot: "/tmp" }),
