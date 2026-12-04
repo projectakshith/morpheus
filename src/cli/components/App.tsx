@@ -8,6 +8,7 @@ import { Box, Text, useInput } from "ink";
 import { Header } from "./Header";
 import { UsageFooter } from "./UsageFooter";
 import { RIGHT_FOOTER_HEIGHT } from "./DiffColumn";
+import { SessionRail } from "./SessionRail";
 import { ThreadInspector, type InspectorTab } from "./ThreadInspector";
 import { buildActivityLines } from "./activity/buildActivityLines";
 import { greetingName } from "../intro/greeting";
@@ -696,24 +697,43 @@ export function App({
             onClose={() => setViewMode("chat")}
           />
         ) : (
-          <Box
-            flexDirection="column"
-            width={contentWidth}
-            height={effectiveWorkspaceHeight}
-          >
-            <Box flexDirection="column" height={effectiveFeedHeight} overflow="hidden">
-              {visibleLines.map((line) => (
-                <Box key={line.id} height={1} overflow="hidden">
-                  {line.node}
-                </Box>
-              ))}
-              {Array.from({ length: Math.max(0, effectiveFeedHeight - visibleLines.length) }).map((_, idx) => (
-                <Box key={`feed_pad_${idx}`} height={1} overflow="hidden">
-                  <Text>{" ".repeat(contentWidth)}</Text>
-                </Box>
-              ))}
+          <>
+            <Box
+              flexDirection="column"
+              width={leftWidth}
+              height={effectiveWorkspaceHeight}
+            >
+              <Box flexDirection="column" height={effectiveFeedHeight} overflow="hidden">
+                {visibleLines.map((line) => (
+                  <Box key={line.id} height={1} overflow="hidden">
+                    {line.node}
+                  </Box>
+                ))}
+                {Array.from({ length: Math.max(0, effectiveFeedHeight - visibleLines.length) }).map((_, idx) => (
+                  <Box key={`feed_pad_${idx}`} height={1} overflow="hidden">
+                    <Text>{" ".repeat(leftWidth)}</Text>
+                  </Box>
+                ))}
+              </Box>
             </Box>
-          </Box>
+
+            {isSplitLayout && rightWidth > 0 && (
+              <SessionRail
+                width={rightWidth}
+                height={effectiveWorkspaceHeight}
+                status={status}
+                model={currentModel}
+                baseURL={baseURL}
+                isLocal={isLocal}
+                stepCount={stepCount}
+                maxSteps={stepBudget}
+                elapsedSeconds={elapsedSeconds}
+                usage={usage}
+                threads={threads}
+                fileEdits={fileEdits}
+              />
+            )}
+          </>
         )}
       </Box>
 
@@ -785,6 +805,7 @@ export function App({
             width={contentWidth}
             height={usageFooterHeight}
             minimal={true}
+            hintsOnly={isSplitLayout}
             status={status}
             stepCount={stepCount}
             maxSteps={stepBudget}

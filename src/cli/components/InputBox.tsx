@@ -328,7 +328,7 @@ export function InputBox({
       <Box
         height={3}
         width={width}
-        borderStyle="round"
+        borderStyle="single"
         backgroundColor={theme.bg}
         borderBackgroundColor={theme.bg}
         borderColor={theme.borderSubtle}
@@ -417,7 +417,7 @@ export function InputBox({
       <Box
         height={3}
         width={width}
-        borderStyle="round"
+        borderStyle="single"
         backgroundColor={theme.bg}
         borderBackgroundColor={theme.bg}
         borderColor={boxBorderColor}

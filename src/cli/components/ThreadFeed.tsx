@@ -10,6 +10,7 @@ import { CyberPulse, OscillatingTiltedBar, TiltedLoadingBar } from "./CyberPulse
 import { theme } from "../theme";
 import { glyphs, MORPHEUS_MARK } from "../glyphs";
 import { truncateCells } from "../../display/cells";
+import { describeStep } from "../../display/describeStep";
 import { applyTrail } from "../effects/streamReveal";
 
 export interface BuildFeedOptions {
@@ -252,6 +253,7 @@ export function buildThreadFeedLines({
   }
 
   threads.forEach((thread, tIdx) => {
+    const turnStartIdx = lines.length;
     const promptLines = thread.prompt.split("\n");
     promptLines.forEach((pLine, pIdx) => {
       const wrapped = wrapLine(pLine, Math.max(10, maxLineWidth - 4));
@@ -414,8 +416,8 @@ export function buildThreadFeedLines({
       }
     });
 
-    // Live running thought: single clean row (or expanded if toggled)
-    if (runningThinking) {
+    // Live running thought: single clean row (or expanded if toggled), unless an active tool call is already taking the live slot
+    if (runningThinking && !activeToolStep) {
       const rawMs = runningThinking.startTime ? Date.now() - runningThinking.startTime : (runningThinking.durationMs || 0);
       const sec = (rawMs / 1000).toFixed(1);
       const isLiveExpanded = expandedThinkingIds ? expandedThinkingIds.has(runningThinking.id) : false;
@@ -566,13 +568,64 @@ export function buildThreadFeedLines({
       });
     }
 
-    // Discord-style Thread Pill: clean single-line link to the Thread Inspector when tools ran
+    // Discord-style Thread Pill + inline bordered file-edit box (like reference)
     if (!thread.isStreaming && toolSteps.length > 0 && thread.status !== "running") {
       lines.push({
         id: `${thread.id}_pill_spacer`,
         threadId: thread.id,
         node: <Text>{" ".repeat(leftWidth)}</Text>,
       });
+
+      const editedStepPaths = toolSteps
+        .filter((s) => (s.name === "edit_file" || s.name === "write_file") && typeof s.args?.filePath === "string")
+        .map((s) => toRel(s.args!.filePath as string));
+      const uniqueEdited = [...new Set(editedStepPaths)];
+
+      if (uniqueEdited.length > 0) {
+        const firstFile = uniqueEdited[0];
+        const extra = uniqueEdited.length > 1 ? ` +${uniqueEdited.length - 1}` : "";
+        const boxText = ` ${firstFile}${extra} `;
+        const boxInnerW = Math.min(Math.max(20, boxText.length + 2), Math.max(20, leftWidth - 6));
+        const fittedText = truncateCells(boxText, boxInnerW);
+        const boxPad = " ".repeat(Math.max(0, boxInnerW - visibleLength(fittedText)));
+        const trailPad = " ".repeat(Math.max(0, leftWidth - boxInnerW - 4));
+        lines.push({
+          id: `${thread.id}_edit_box_top`,
+          threadId: thread.id,
+          inspectThreadId: thread.id,
+          node: (
+            <Text wrap="truncate-end">
+              <Text color={theme.border}>{"  ┌" + "─".repeat(boxInnerW) + "┐"}</Text>
+              {trailPad}
+            </Text>
+          ),
+        });
+        lines.push({
+          id: `${thread.id}_edit_box_mid`,
+          threadId: thread.id,
+          inspectThreadId: thread.id,
+          node: (
+            <Text wrap="truncate-end">
+              <Text color={theme.border}>{"  │"}</Text>
+              <Text color={theme.secondary}>{fittedText}{boxPad}</Text>
+              <Text color={theme.border}>{"│"}</Text>
+              {trailPad}
+            </Text>
+          ),
+        });
+        lines.push({
+          id: `${thread.id}_edit_box_bot`,
+          threadId: thread.id,
+          inspectThreadId: thread.id,
+          node: (
+            <Text wrap="truncate-end">
+              <Text color={theme.border}>{"  └" + "─".repeat(boxInnerW) + "┘"}</Text>
+              {trailPad}
+            </Text>
+          ),
+        });
+      }
+
       const failedCount = toolSteps.filter((s) => s.isError).length;
       const editCount = toolSteps.filter((s) => s.name === "edit_file" || s.name === "write_file").length;
       const pillParts = [`${toolSteps.length} ${toolSteps.length === 1 ? "tool" : "tools"}`];
@@ -610,7 +663,7 @@ export function buildThreadFeedLines({
     } else if (thread.status === "running") {
       const rawSec = ((Date.now() - (thread.startTime || Date.now())) / 1000).toFixed(1);
 
-      if (!runningThinking) {
+      if (activeToolStep || !runningThinking) {
         let activeLabel = "";
         if (activeToolStep) {
           activeLabel = getCoolActionLabel(activeToolStep);
@@ -635,6 +688,58 @@ export function buildThreadFeedLines({
             </Text>
           ),
         });
+      }
+    }
+
+    // Right-aligned margin tool notes alongside this turn on wide terminals (>= 110 cols)
+    const marginTools = toolSteps.filter((s) => s.name !== "task_state");
+    if (leftWidth >= 110 && marginTools.length > 0) {
+      const marginW = Math.min(42, Math.max(24, leftWidth - maxLineWidth - 4));
+      const recent = marginTools.slice(-8);
+      const notes: Array<{ text: string; color: string }> = recent.map((step) => {
+        const described = describeStep(step, process.cwd());
+        const verb = described.kind === "quiet" ? described.item.verb : described.card.verb;
+        const target = described.kind === "quiet" ? described.item.target : described.card.target;
+        const result = described.kind === "quiet"
+          ? described.item.result
+          : described.card.failed
+          ? "failed"
+          : described.card.added !== undefined
+          ? `+${described.card.added} −${described.card.removed ?? 0}`
+          : described.card.status;
+        const failed = described.kind === "quiet" ? described.item.failed : described.card.failed;
+        const mark = step.isRunning ? "●" : failed ? "✕" : "✓";
+        const color = step.isRunning ? theme.accentBright : failed ? theme.error : theme.muted;
+        const body = truncateCells(`${verb} ${target}${result ? ` · ${result}` : ""}`, marginW - 3);
+        return { text: `${mark} ${body}`, color };
+      });
+      if (marginTools.length > 8) {
+        notes.push({
+          text: `+${marginTools.length - 8} more · → inspect`,
+          color: theme.accent,
+        });
+      }
+      const availableRows = lines.length - turnStartIdx;
+      for (let k = 0; k < notes.length; k++) {
+        const rowIdx = turnStartIdx + k;
+        const note = notes[k];
+        if (rowIdx < lines.length && k < availableRows) {
+          const orig = lines[rowIdx];
+          lines[rowIdx] = {
+            ...orig,
+            inspectThreadId: orig.inspectThreadId ?? thread.id,
+            node: (
+              <Box position="relative" width={leftWidth} height={1} overflow="hidden">
+                <Box width={leftWidth} height={1} overflow="hidden">
+                  {orig.node}
+                </Box>
+                <Box position="absolute" right={0} height={1} backgroundColor={theme.bg} paddingLeft={2} overflow="hidden">
+                  <Text color={note.color} wrap="truncate-start">{note.text} </Text>
+                </Box>
+              </Box>
+            ),
+          };
+        }
       }
     }
 

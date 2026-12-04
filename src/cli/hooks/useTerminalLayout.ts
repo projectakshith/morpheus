@@ -33,13 +33,14 @@ export function useTerminalLayout(_isThinking: boolean = false): TerminalLayout 
   const terminalWidth = frameWidth - paddingX * 2;
   const terminalHeight = frameHeight - paddingTop - paddingBottom;
 
-  // Full-width immersive canvas; prose wraps comfortably via maxLineWidth
+  // Single full-width canvas (no right panel); tool gists float as right-aligned margin notes
+  const isSplitLayout = false;
+  const railWidth = 0;
   const contentWidth = terminalWidth;
   const contentOffsetX = 0;
 
-  const isSplitLayout = false;
-  const leftWidth = contentWidth;
-  const rightWidth = contentWidth;
+  const leftWidth = terminalWidth;
+  const rightWidth = 0;
 
   const headerHeight = 1;
   const statusBarHeight = 0;
@@ -47,7 +48,7 @@ export function useTerminalLayout(_isThinking: boolean = false): TerminalLayout 
   const usageFooterHeight = 1;
   const workspaceHeight = Math.max(4, terminalHeight - headerHeight - statusBarHeight - inputBoxHeight - usageFooterHeight);
   const feedHeight = workspaceHeight;
-  const maxLineWidth = Math.min(104, Math.max(20, contentWidth - 6));
+  const maxLineWidth = Math.min(88, Math.max(20, leftWidth - 4));
 
   return {
     frameWidth,

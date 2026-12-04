@@ -157,7 +157,7 @@ describe("Morpheus list styling", () => {
       const formatter = new MarkdownFormatter();
       const line = formatter.formatSingleLine("  - **verification:** run the narrowest useful test then report the result clearly")!;
       const wrapped = wrapLine(line, 35).map(stripAnsi);
-      assert.ok(wrapped[0].startsWith("    ◈ verification:"));
+      assert.ok(wrapped[0].startsWith(`    ${glyphs.bullet} verification:`));
       assert.ok(wrapped.length > 1);
       for (const continuation of wrapped.slice(1)) {
         assert.ok(continuation.startsWith("    │ "));

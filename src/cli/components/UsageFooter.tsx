@@ -104,6 +104,7 @@ export function UsageFooter({
   width,
   height,
   minimal = false,
+  hintsOnly = false,
   status = "idle",
   stepCount = 0,
   maxSteps = 25,
@@ -117,6 +118,7 @@ export function UsageFooter({
   width: number;
   height: number;
   minimal?: boolean;
+  hintsOnly?: boolean;
   status?: "idle" | "running" | "aborted" | "error";
   stepCount?: number;
   maxSteps?: number;
@@ -205,6 +207,17 @@ export function UsageFooter({
       ? quota.text
       : "quota: checking…";
     return <UsageFooterContent sent={sent} received={received} context={contextText} quota={quotaText} quotaSegments={segments} quotaOpacity={1} width={width} height={height} />;
+  }
+
+  if (hintsOnly) {
+    return (
+      <Box width={width} height={height} paddingX={1} flexDirection="row" justifyContent="space-between" alignItems="center" backgroundColor={theme.bg} overflow="hidden">
+        <Text color={theme.muted} wrap="truncate-end">
+          / commands  ·  tab thoughts  ·  → inspect
+        </Text>
+        <Text color={theme.muted}>{model}</Text>
+      </Box>
+    );
   }
 
   const compactQuota = segments.length > 0
