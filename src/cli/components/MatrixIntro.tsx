@@ -435,10 +435,12 @@ export function buildHeroFeedLines(width: number, totalLines: number, quote?: st
       const srcX = 60 + (x - artAnchorX);
       const inPortraitBand = Math.abs(y - midY) <= 10;
       const pixel = inPortraitBand ? getMorpheusPixel(srcX, srcY) : null;
-      const dx = (srcX - 64) / 46;
+      const dx = (srcX - 66) / 36;
       const dy = (srcY - 25) / 10;
       const ellipseDist = Math.sqrt(dx * dx + dy * dy);
-      const portraitFade = inPortraitBand ? smoothstep((1.0 - ellipseDist) / 0.55) : 0;
+      const screenRightFade = smoothstep((W - 4 - x) / 16);
+      const rawFade = inPortraitBand ? smoothstep((1.0 - ellipseDist) / 0.6) * screenRightFade : 0;
+      const portraitFade = Math.pow(rawFade, 1.5);
       const fade = pixel && pixel.char !== " " ? portraitFade : 0;
 
       if (pixel && pixel.char !== " " && fade >= 0.06) {
