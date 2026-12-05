@@ -448,13 +448,16 @@ export function buildHeroFeedLines(
 
     for (let x = 0; x < W; x++) {
       const srcX = 60 + (x - artAnchorX);
-      const inPortraitBand = Math.abs(y - midY) <= 10;
+      const inPortraitBand = Math.abs(y - midY) <= 13;
       const pixel = inPortraitBand ? getMorpheusPixel(srcX, srcY) : null;
-      const leftFade = smoothstep((srcX - 6) / 34);
-      const rightFade = smoothstep((114 - srcX) / 28);
-      const vertFade = inPortraitBand ? smoothstep((10 - Math.abs(y - midY)) / 3.5) : 0;
-      const screenRightFade = smoothstep((W - 3 - x) / 14);
-      const portraitFade = inPortraitBand ? leftFade * rightFade * vertFade * screenRightFade : 0;
+      // Isolate Morpheus's face & sunglasses (srcX ~46..92), dropping the cyan background wall
+      const dx = (srcX - 68) / 24;
+      const dy = (srcY - 25) / 13;
+      const ellipseDist = Math.sqrt(dx * dx + dy * dy);
+      const screenRightFade = smoothstep((W - 3 - x) / 10);
+      const portraitFade = inPortraitBand
+        ? Math.pow(smoothstep((1.0 - ellipseDist) / 0.45), 1.3) * screenRightFade
+        : 0;
       const fade = pixel && pixel.char !== " " ? portraitFade : 0;
 
       if (pixel && pixel.char !== " " && fade >= 0.06) {
