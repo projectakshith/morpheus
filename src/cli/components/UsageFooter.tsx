@@ -223,7 +223,24 @@ export function UsageFooter({
   const compactQuota = segments.length > 0
     ? segments.map((s) => `${s.label} ${s.value}`).join(" · ")
     : "";
-  const rightText = compactQuota || (provider === "local" ? "quota: local" : "");
+  const hasRecordedTokens = Boolean(usage && (usage.promptTokens > 0 || usage.completionTokens > 0));
+  const canShowTotals = Boolean(usage && (usage.reported !== false || hasRecordedTokens));
+  const estimatePrefix = usage?.reported === false && hasRecordedTokens ? "~" : "";
+  const sent = canShowTotals ? `${estimatePrefix}${formatTokens(usage!.promptTokens)}` : "—";
+  const received = canShowTotals ? `${estimatePrefix}${formatTokens(usage!.completionTokens)}` : "—";
+  const tokenSummary = `↑ ${sent} · ↓ ${received}`;
+  const validQuotaText =
+    quota?.key === key &&
+    quota.text &&
+    !quota.text.includes("unavailable") &&
+    !quota.text.includes("checking") &&
+    !quota.text.includes("not exposed") &&
+    !quota.text.includes("waiting")
+      ? quota.text
+      : "";
+  const rightText =
+    compactQuota ||
+    (provider === "local" ? "quota: local" : validQuotaText || tokenSummary);
   const innerWidth = Math.max(0, width - 2);
   const rightBudget = Math.max(0, innerWidth - cellWidth(leftSummary) - 3);
 
