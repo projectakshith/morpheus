@@ -73,8 +73,12 @@ export function Header({
       <Box flexShrink={0} marginLeft={2}>
         <Text wrap="truncate-start">
           <Text color={theme.muted}>{model}</Text>
-          <Text color={theme.borderSubtle}>  ·  </Text>
-          <Text color={viewMode === "inspector" ? theme.accentBright : theme.muted}>{inspectHint}</Text>
+          {viewMode === "inspector" ? (
+            <>
+              <Text color={theme.borderSubtle}>  ·  </Text>
+              <Text color={theme.accentBright}>{inspectHint}</Text>
+            </>
+          ) : null}
         </Text>
       </Box>
     </Box>

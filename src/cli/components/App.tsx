@@ -253,7 +253,7 @@ export function App({
     () => threads.filter((t) => t.status === "queued"),
     [threads]
   );
-  const queueBarHeight = (viewMode !== "inspector" || activeModal !== "none") && queuedThreads.length > 0 ? 1 : 0;
+  const inputMetaBarHeight = viewMode !== "inspector" || activeModal !== "none" ? 1 : 0;
 
   const visibleQuestions = pendingQuestion?.questions ?? null;
   // The question card lives above the composer, not in place of the conversation.
@@ -263,7 +263,7 @@ export function App({
     : 0;
   const effectiveWorkspaceHeight = Math.max(
     4,
-    workspaceHeight - questionHeight - (viewMode !== "inspector" ? inputExtraRows : 0) - queueBarHeight
+    workspaceHeight - questionHeight - (viewMode !== "inspector" ? inputExtraRows : 0) - inputMetaBarHeight
   );
   const effectiveFeedHeight = effectiveWorkspaceHeight;
 
@@ -770,28 +770,38 @@ export function App({
       ) : null}
       {viewMode !== "inspector" || activeModal !== "none" ? (
         <>
-          {queuedThreads.length > 0 ? (
-            <Box
-              width={contentWidth}
-              height={1}
-              paddingX={1}
-              flexDirection="row"
-              justifyContent="space-between"
-              backgroundColor={theme.bg}
-              overflow="hidden"
-            >
+          <Box
+            width={contentWidth}
+            height={1}
+            paddingX={1}
+            flexDirection="row"
+            justifyContent="space-between"
+            backgroundColor={theme.bg}
+            overflow="hidden"
+          >
+            {queuedThreads.length > 0 ? (
               <Text wrap="truncate-end">
                 <Text color={theme.accentBright}>↳ queued ({queuedThreads.length}): </Text>
                 <Text color={theme.muted}>
                   {truncateCells(
                     queuedThreads[0].prompt.replace(/\s+/g, " ").trim(),
-                    Math.max(12, contentWidth - 28)
+                    Math.max(12, contentWidth - 36)
                   )}
                 </Text>
               </Text>
-              <Text color={theme.border}>esc cancels</Text>
-            </Box>
-          ) : null}
+            ) : (
+              <Box />
+            )}
+            <Text color={theme.muted}>
+              {queuedThreads.length > 0 ? (
+                <>
+                  <Text color={theme.border}>esc cancels</Text>
+                  <Text color={theme.borderSubtle}>  ·  </Text>
+                </>
+              ) : null}
+              {totalToolCount > 0 ? `→ ${totalToolCount} tools` : "→ inspect"}
+            </Text>
+          </Box>
           <InputBox
             onSubmit={(value, images) => {
               void executeTask(value, images);
