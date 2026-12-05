@@ -517,32 +517,32 @@ export function buildHeroFeedLines(
           bg: feedBg,
         });
       } else {
-        // Matrix digital rain across the background with interactive cursor wake, fading out around Morpheus's face/glasses and left title
+        // Matrix digital rain across the background: cursor gently brightens & ripples existing vertical streams (no round blob)
         let rainCell: Cell | null = null;
         const inTextZone = textRows[y] !== undefined && x < 42;
         const rainMask = inTextZone ? 0 : smoothstep((0.45 - portraitFade) / 0.35);
         if (tick > 0 && rainMask > 0.05) {
-          const cursorDist = parallax?.active
-            ? Math.hypot((x - cursorX) * 0.55, y - cursorY)
-            : 999;
-          const wake = cursorDist < 12 ? smoothstep(1 - cursorDist / 12) : 0;
           const h = colHash(x);
-          if (h < 0.22 || wake > 0.35) {
+          if (h < 0.22) {
+            const colDist = parallax?.active ? Math.abs(x - cursorX) : 999;
+            const rowDist = parallax?.active ? Math.abs(y - cursorY) : 999;
+            const colProx = colDist < 9 ? smoothstep(1 - colDist / 9) : 0;
+            const streamWake = colProx * (rowDist < 7 ? smoothstep(1 - rowDist / 7) : 0);
             const speed = 0.35 + colHash(x * 3 + 1) * 0.45;
-            const phase = colHash(x * 7 + 5) * 50;
+            const phase = colHash(x * 7 + 5) * 50 + colProx * 2.5;
             const dropY = (tick * speed + phase) % (H + 10);
             const dist = Math.floor(dropY) - y;
-            if ((dist >= 0 && dist < 6) || wake > 0.45) {
+            if (dist >= 0 && dist < 6) {
               const bgVertFade = smoothstep(Math.min(y, H - 1 - y) / 2) * rainMask;
-              const glyph = glyphAt(x * 13 + y * 29, Math.floor(tick / 6) + Math.floor(wake * 3));
-              if (dist === 0 || wake > 0.65) {
-                const strength = Math.min(0.8, (dist === 0 ? 0.55 : 0) + wake * 0.55) * bgVertFade;
+              const glyph = glyphAt(x * 13 + y * 29, Math.floor(tick / 6) + Math.floor(streamWake * 2));
+              if (dist === 0) {
+                const strength = Math.min(0.9, 0.55 + streamWake * 0.35) * bgVertFade;
                 const r = Math.round(bgR + (rainHeadR - bgR) * strength);
                 const g = Math.round(bgG + (rainHeadG - bgG) * strength);
                 const b = Math.round(bgB + (rainHeadB - bgB) * strength);
                 rainCell = { ch: glyph, fg: `\x1b[38;2;${r};${g};${b}m`, bg: feedBg };
               } else {
-                const trail = Math.min(0.75, (dist >= 0 && dist < 6 ? Math.pow(1 - dist / 6, 1.5) * 0.42 : 0) + wake * 0.38) * bgVertFade;
+                const trail = Math.min(0.85, Math.pow(1 - dist / 6, 1.5) * 0.42 + streamWake * 0.32) * bgVertFade;
                 const r = Math.round(bgR + (rainTailR - bgR) * trail);
                 const g = Math.round(bgG + (rainTailG - bgG) * trail);
                 const b = Math.round(bgB + (rainTailB - bgB) * trail);
