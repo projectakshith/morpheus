@@ -223,8 +223,7 @@ export function UsageFooter({
   const compactQuota = segments.length > 0
     ? segments.map((s) => `${s.label} ${s.value}`).join(" · ")
     : "";
-  const hints = "/ commands · tab thoughts · → inspect";
-  const rightText = compactQuota && width >= 100 ? `${compactQuota}  ·  ${hints}` : hints;
+  const rightText = compactQuota || (provider === "local" ? "quota: local" : "");
   const innerWidth = Math.max(0, width - 2);
   const rightBudget = Math.max(0, innerWidth - cellWidth(leftSummary) - 3);
 
@@ -244,7 +243,7 @@ export function UsageFooter({
           ) : null}
         </Text>
       </Box>
-      {rightBudget > 8 ? (
+      {rightText && rightBudget > 8 ? (
         <Box flexShrink={1} overflow="hidden">
           <Text color={theme.muted} wrap="truncate-start">
             {truncateCells(rightText, rightBudget)}
