@@ -474,9 +474,10 @@ export function buildHeroFeedLines(width: number, totalLines: number, quote?: st
           bg: feedBg,
         });
       } else {
-        // Matrix digital rain strictly in the background (never over Morpheus's face)
+        // Matrix digital rain strictly outside the face/sunglasses silhouette (srcX 34..96)
         let rainCell: Cell | null = null;
-        if (tick > 0 && x >= 38) {
+        const outsideFace = srcX < 34 || srcX > 96;
+        if (tick > 0 && outsideFace && x >= 36) {
           const h = colHash(x);
           if (h < 0.24) {
             const speed = 0.35 + colHash(x * 3 + 1) * 0.45;
