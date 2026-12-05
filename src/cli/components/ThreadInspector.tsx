@@ -8,7 +8,7 @@ import { cellWidth, truncateCells } from "../../display/cells";
 import { describeStep } from "../../display/describeStep";
 import { groupEditsByFile, parseDiffLines } from "./DiffModal";
 
-export type InspectorTab = "activity" | "diffs" | "tasks";
+export type InspectorTab = "activity" | "diffs";
 
 export interface ThreadInspectorProps {
   threads: Thread[];
@@ -369,55 +369,6 @@ function buildDiffRows(
   return rows;
 }
 
-function buildTaskRows(threads: Thread[]): InspectorRow[] {
-  if (threads.length === 0) {
-    return [
-      {
-        id: "tasks_empty",
-        isSelectable: false,
-        render: () => <Text color={theme.muted}>  no tasks in this session yet.</Text>,
-      },
-    ];
-  }
-
-  const rows: InspectorRow[] = [];
-  for (let i = threads.length - 1; i >= 0; i--) {
-    const t = threads[i];
-    const tools = t.steps.filter((s) => s.type === "tool");
-    const failed = tools.filter((s) => s.isError).length;
-    const isRunning = t.status === "running";
-    const isErr = t.status === "error" || t.status === "aborted";
-    const dot = isRunning ? glyphs.running : isErr ? glyphs.error : glyphs.success;
-    const dotColor = isRunning ? theme.accentBright : isErr ? theme.error : theme.success;
-    const dur = formatDuration(t.durationMs);
-    const meta = `${tools.length} tools${failed > 0 ? ` · ${failed} err` : ""}${dur ? ` · ${dur}` : ""}`;
-
-    rows.push({
-      id: `task_row_${t.id}`,
-      selectTab: { tab: "activity", threadId: t.id },
-      isSelectable: true,
-      render: (selected, rowWidth) => {
-        const prefix = selected ? "› " : "  ";
-        const tag = `TASK ${t.index}`;
-        const lead = `${prefix}${dot} ${tag}  `;
-        const promptPreview = truncateCells(t.prompt.replace(/\s+/g, " ").trim(), Math.max(10, rowWidth - cellWidth(lead) - cellWidth(meta) - 2));
-        const pad = Math.max(1, rowWidth - cellWidth(lead) - cellWidth(promptPreview) - cellWidth(meta));
-        return (
-          <Text wrap="truncate-end" backgroundColor={selected ? theme.bgUser : undefined}>
-            <Text color={selected ? theme.accentBright : theme.muted}>{prefix}</Text>
-            <Text color={dotColor}>{dot} </Text>
-            <Text color={theme.secondary} bold>{tag}  </Text>
-            <Text color={selected ? theme.accentBright : theme.text}>{promptPreview}</Text>
-            {" ".repeat(pad)}
-            <Text color={theme.muted}>{meta}</Text>
-          </Text>
-        );
-      },
-    });
-  }
-  return rows;
-}
-
 export function ThreadInspector({
   threads,
   fileEdits,
@@ -450,7 +401,6 @@ export function ThreadInspector({
 
   const rows = useMemo<InspectorRow[]>(() => {
     if (activeTab === "diffs") return buildDiffRows(fileEdits, expandedFiles);
-    if (activeTab === "tasks") return buildTaskRows(threads);
     return buildActivityRows(threads, innerWidth, expandedTurns, expandedSteps);
   }, [activeTab, threads, fileEdits, innerWidth, expandedTurns, expandedSteps, expandedFiles]);
 
@@ -494,8 +444,7 @@ export function ThreadInspector({
       return;
     }
     if (key.tab) {
-      const order: InspectorTab[] = ["activity", "diffs", "tasks"];
-      setActiveTab(order[(order.indexOf(activeTab) + 1) % order.length]);
+      setActiveTab(activeTab === "activity" ? "diffs" : "activity");
       setCursorIndex(0);
       onScrollChange(0);
       return;
@@ -508,12 +457,6 @@ export function ThreadInspector({
     }
     if (input === "2") {
       setActiveTab("diffs");
-      setCursorIndex(0);
-      onScrollChange(0);
-      return;
-    }
-    if (input === "3") {
-      setActiveTab("tasks");
       setCursorIndex(0);
       onScrollChange(0);
       return;
@@ -665,14 +608,6 @@ export function ThreadInspector({
           >
             {"  "}2 diffs{editFilesCount > 0 ? ` (${editFilesCount})` : ""}{"  "}
           </Text>
-          <Text color={theme.borderSubtle}> </Text>
-          <Text
-            backgroundColor={activeTab === "tasks" ? theme.bgUser : undefined}
-            color={activeTab === "tasks" ? theme.accentBright : theme.muted}
-            bold={activeTab === "tasks"}
-          >
-            {"  "}3 tasks ({threads.length}){"  "}
-          </Text>
         </Box>
         <Box flexShrink={0}>
           <Text color={theme.muted}>{statusStr}</Text>
@@ -705,7 +640,7 @@ export function ThreadInspector({
       </Box>
 
       <Box height={1} width={width} justifyContent="space-between" overflow="hidden">
-        <Text color={theme.muted}>1-3 tabs  ·  ↑/↓ move  ·  space inline  ·  enter full page  ·  c collapse  ·  ← back</Text>
+        <Text color={theme.muted}>1-2 tabs  ·  ↑/↓ move  ·  space inline  ·  enter full page  ·  c collapse  ·  ← back</Text>
         <Text color={theme.muted}>
           {maxScroll > 0 ? `${clampedScroll + 1}/${maxScroll + 1}` : ""}
         </Text>
