@@ -444,8 +444,8 @@ export function ThreadInspector({
   onClose,
 }: ThreadInspectorProps) {
 
-  const innerWidth = Math.max(20, width - 2);
-  const bodyHeight = Math.max(2, height - 4);
+  const innerWidth = Math.max(20, width);
+  const bodyHeight = Math.max(2, height - 5);
   const editFilesCount = useMemo(() => groupEditsByFile(fileEdits, process.cwd()).length, [fileEdits]);
 
   const rows = useMemo<InspectorRow[]>(() => {
@@ -645,7 +645,10 @@ export function ThreadInspector({
 
   return (
     <Box flexDirection="column" width={width} height={height} overflow="hidden">
-      <Box flexDirection="row" width={width} height={1} paddingX={1} justifyContent="space-between" overflow="hidden">
+      <Box height={1} width={width} overflow="hidden">
+        <Text>{" ".repeat(width)}</Text>
+      </Box>
+      <Box flexDirection="row" width={width} height={1} justifyContent="space-between" overflow="hidden">
         <Box flexDirection="row">
           <Text
             backgroundColor={activeTab === "activity" ? theme.bgUser : undefined}
@@ -672,9 +675,7 @@ export function ThreadInspector({
           </Text>
         </Box>
         <Box flexShrink={0}>
-          <Text color={theme.muted}>{statusStr}  </Text>
-          <Text color={theme.borderSubtle}>·  </Text>
-          <Text color={theme.accentBright}>← chat</Text>
+          <Text color={theme.muted}>{statusStr}</Text>
         </Box>
       </Box>
 
@@ -691,7 +692,7 @@ export function ThreadInspector({
           const globalIdx = clampedScroll + idx;
           const isSelected = globalIdx === clampedCursor;
           return (
-            <Box key={row.id} height={1} width={width} overflow="hidden" paddingX={1}>
+            <Box key={row.id} height={1} width={width} overflow="hidden">
               {row.render(isSelected, innerWidth)}
             </Box>
           );
@@ -703,7 +704,7 @@ export function ThreadInspector({
         ))}
       </Box>
 
-      <Box height={1} width={width} paddingX={1} justifyContent="space-between" overflow="hidden">
+      <Box height={1} width={width} justifyContent="space-between" overflow="hidden">
         <Text color={theme.muted}>↑/↓ move  ·  space inline  ·  enter full page  ·  c collapse turn  ·  [/] jump turn  ·  ← back</Text>
         <Text color={theme.muted}>
           {maxScroll > 0 ? `${clampedScroll + 1}/${maxScroll + 1}` : ""}
