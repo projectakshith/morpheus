@@ -375,8 +375,9 @@ export function buildHeroFeedLines(width: number, totalLines: number, quote?: st
   const midY = Math.floor(H / 2);
   const artAnchorX = W >= 70 ? Math.floor(W * 0.68) : Math.floor(W / 2);
 
+  const showHints = H >= 14 && W >= 60;
   const textRows: Record<number, Array<{ text: string; color: string }>> = {};
-  const topPad = Math.max(0, Math.floor((H - 4) / 2));
+  const topPad = Math.max(0, Math.floor((H - (showHints ? 7 : 4)) / 2));
 
   const accentBase = hexToRgb(theme.accent);
   const attackness = Math.max(0, Math.min(1, (accentBase[0] - accentBase[1]) / 120));
@@ -412,6 +413,21 @@ export function buildHeroFeedLines(width: number, totalLines: number, quote?: st
     const maxQuoteLen = Math.max(15, Math.floor(W * 0.45));
     const dispQuote = rawQuote.length > maxQuoteLen ? rawQuote.slice(0, maxQuoteLen - 3) + "..." : rawQuote;
     textRows[topPad + 3] = [{ text: `"${dispQuote}"`, color: fgHex(quoteColor, true) }];
+  }
+  if (showHints && topPad + 6 < H) {
+    const hintKeyColor = fgHex(scaleHex(theme.muted, 0.9));
+    const hintSepColor = fgHex(scaleHex(theme.muted, 0.55));
+    textRows[topPad + 5] = [
+      { text: "/sessions", color: hintKeyColor },
+      { text: " resume  ·  ", color: hintSepColor },
+      { text: "/model", color: hintKeyColor },
+      { text: " switch", color: hintSepColor },
+    ];
+    textRows[topPad + 6] = [
+      { text: "@file", color: hintKeyColor },
+      { text: " mention     ·  ", color: hintSepColor },
+      { text: "→ inspect", color: hintKeyColor },
+    ];
   }
 
   const [bgR, bgG, bgB] = hexToRgb(theme.bg);
