@@ -435,12 +435,11 @@ export function buildHeroFeedLines(width: number, totalLines: number, quote?: st
       const srcX = 60 + (x - artAnchorX);
       const inPortraitBand = Math.abs(y - midY) <= 10;
       const pixel = inPortraitBand ? getMorpheusPixel(srcX, srcY) : null;
-      const dx = (srcX - 66) / 36;
-      const dy = (srcY - 25) / 10;
-      const ellipseDist = Math.sqrt(dx * dx + dy * dy);
-      const screenRightFade = smoothstep((W - 4 - x) / 16);
-      const rawFade = inPortraitBand ? smoothstep((1.0 - ellipseDist) / 0.6) * screenRightFade : 0;
-      const portraitFade = Math.pow(rawFade, 1.5);
+      const leftFade = smoothstep((srcX - 6) / 34);
+      const rightFade = smoothstep((114 - srcX) / 28);
+      const vertFade = inPortraitBand ? smoothstep((10 - Math.abs(y - midY)) / 3.5) : 0;
+      const screenRightFade = smoothstep((W - 3 - x) / 14);
+      const portraitFade = inPortraitBand ? leftFade * rightFade * vertFade * screenRightFade : 0;
       const fade = pixel && pixel.char !== " " ? portraitFade : 0;
 
       if (pixel && pixel.char !== " " && fade >= 0.06) {
@@ -478,9 +477,10 @@ export function buildHeroFeedLines(width: number, totalLines: number, quote?: st
           bg: feedBg,
         });
       } else {
-        // Matrix digital rain across the background, smoothly fading out around Morpheus's face/glasses
+        // Matrix digital rain across the background, smoothly fading out around Morpheus's face/glasses and left title
         let rainCell: Cell | null = null;
-        const rainMask = smoothstep((0.55 - portraitFade) / 0.35);
+        const inTextZone = textRows[y] !== undefined && x < 42;
+        const rainMask = inTextZone ? 0 : smoothstep((0.45 - portraitFade) / 0.35);
         if (tick > 0 && rainMask > 0.05) {
           const h = colHash(x);
           if (h < 0.22) {
