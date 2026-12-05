@@ -6,6 +6,7 @@
 
 import { spawn } from "node:child_process";
 import os from "node:os";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 process.on("warning", (warning) => {
@@ -23,7 +24,10 @@ const shouldGuardTerminal =
   command !== "serve";
 
 if (shouldGuardTerminal) {
-  const entry = fileURLToPath(import.meta.url);
+  const selfPath = fileURLToPath(import.meta.url);
+  const entry = selfPath.endsWith(".ts")
+    ? path.resolve(path.dirname(selfPath), "morpheus.mjs")
+    : selfPath;
   const child = spawn(process.execPath, [...process.execArgv, entry, ...process.argv.slice(2)], {
     stdio: "inherit",
     env: { ...process.env, MORPHEUS_GUARDED: "1" },
