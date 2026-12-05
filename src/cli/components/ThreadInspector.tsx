@@ -68,7 +68,7 @@ function buildActivityRows(
       {
         id: "act_empty",
         isSelectable: false,
-        render: () => <Text color={theme.muted}>  no activity yet — ask something in chat.</Text>,
+        render: () => <Text color={theme.muted}>  no activity yet — ask something in chat (←) or run /sessions to resume.</Text>,
       },
     ];
   }
@@ -303,7 +303,7 @@ function buildDiffRows(
       {
         id: "diff_empty",
         isSelectable: false,
-        render: () => <Text color={theme.muted}>  no file edits recorded in this session yet.</Text>,
+        render: () => <Text color={theme.muted}>  no file edits recorded in this session yet — press 1 for activity or ← for chat.</Text>,
       },
     ];
   }
@@ -655,7 +655,7 @@ export function ThreadInspector({
             color={activeTab === "activity" ? theme.accentBright : theme.muted}
             bold={activeTab === "activity"}
           >
-            {"  "}activity{"  "}
+            {"  "}1 activity{"  "}
           </Text>
           <Text color={theme.borderSubtle}> </Text>
           <Text
@@ -663,7 +663,7 @@ export function ThreadInspector({
             color={activeTab === "diffs" ? theme.accentBright : theme.muted}
             bold={activeTab === "diffs"}
           >
-            {"  "}diffs{editFilesCount > 0 ? ` (${editFilesCount})` : ""}{"  "}
+            {"  "}2 diffs{editFilesCount > 0 ? ` (${editFilesCount})` : ""}{"  "}
           </Text>
           <Text color={theme.borderSubtle}> </Text>
           <Text
@@ -671,7 +671,7 @@ export function ThreadInspector({
             color={activeTab === "tasks" ? theme.accentBright : theme.muted}
             bold={activeTab === "tasks"}
           >
-            {"  "}tasks ({threads.length}){"  "}
+            {"  "}3 tasks ({threads.length}){"  "}
           </Text>
         </Box>
         <Box flexShrink={0}>
@@ -705,7 +705,7 @@ export function ThreadInspector({
       </Box>
 
       <Box height={1} width={width} justifyContent="space-between" overflow="hidden">
-        <Text color={theme.muted}>↑/↓ move  ·  space inline  ·  enter full page  ·  c collapse turn  ·  [/] jump turn  ·  ← back</Text>
+        <Text color={theme.muted}>1-3 tabs  ·  ↑/↓ move  ·  space inline  ·  enter full page  ·  c collapse  ·  ← back</Text>
         <Text color={theme.muted}>
           {maxScroll > 0 ? `${clampedScroll + 1}/${maxScroll + 1}` : ""}
         </Text>
