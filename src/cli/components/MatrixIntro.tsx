@@ -421,11 +421,8 @@ export function buildHeroFeedLines(width: number, totalLines: number, quote?: st
   const [glintR, glintG, glintB] = hexToRgb(glintColor);
   const sweepPhase = tick > 0 ? tick % 42 : -1;
 
-  const bandHalf = Math.min(10, Math.floor(H / 2));
-
   for (let y = 0; y < H; y++) {
     const srcY = 25 + (y - midY);
-    const inPortraitBand = Math.abs(y - midY) <= bandHalf;
 
     interface Cell {
       ch: string;
@@ -436,13 +433,15 @@ export function buildHeroFeedLines(width: number, totalLines: number, quote?: st
 
     for (let x = 0; x < W; x++) {
       const srcX = 60 + (x - artAnchorX);
-      const pixel = inPortraitBand ? getMorpheusPixel(srcX, srcY) : null;
-      const leftFade = smoothstep((srcX - 4) / 36);
-      const rightFade = smoothstep((115 - srcX) / 28);
-      const vertFade = inPortraitBand ? smoothstep((bandHalf - Math.abs(y - midY)) / 3) : 0;
-      const fade = pixel && pixel.char !== " " ? leftFade * rightFade * vertFade : 0;
+      const pixel = getMorpheusPixel(srcX, srcY);
+      const dx = (srcX - 64) / 48;
+      const dy = (srcY - 25) / 14;
+      const ellipseDist = Math.sqrt(dx * dx + dy * dy);
+      const screenEdgeFade = smoothstep(Math.min(y, H - 1 - y) / 2.5);
+      const portraitFade = smoothstep((1.05 - ellipseDist) / 0.55) * screenEdgeFade;
+      const fade = pixel && pixel.char !== " " ? portraitFade : 0;
 
-      if (pixel && pixel.char !== " " && fade >= 0.08) {
+      if (pixel && pixel.char !== " " && fade >= 0.06) {
         let [r, g, b] = warmPixel(pixel.r, pixel.g, pixel.b);
 
         if (srcX >= 48 && srcX <= 82 && [":", "-", "+", ".", "*", "\\", "/", "=", "`"].includes(pixel.char)) {
@@ -477,10 +476,10 @@ export function buildHeroFeedLines(width: number, totalLines: number, quote?: st
           bg: feedBg,
         });
       } else {
-        // Matrix digital rain across the entire background (above, below, left, right), never on Morpheus's face
+        // Matrix digital rain across the background, smoothly fading out around Morpheus's face/glasses
         let rainCell: Cell | null = null;
-        const inFaceBox = inPortraitBand && srcX >= 34 && srcX <= 96;
-        if (tick > 0 && !inFaceBox) {
+        const rainMask = smoothstep((0.55 - portraitFade) / 0.35);
+        if (tick > 0 && rainMask > 0.05) {
           const h = colHash(x);
           if (h < 0.22) {
             const speed = 0.35 + colHash(x * 3 + 1) * 0.45;
@@ -488,7 +487,7 @@ export function buildHeroFeedLines(width: number, totalLines: number, quote?: st
             const dropY = (tick * speed + phase) % (H + 10);
             const dist = Math.floor(dropY) - y;
             if (dist >= 0 && dist < 6) {
-              const bgVertFade = smoothstep(Math.min(y, H - 1 - y) / 2);
+              const bgVertFade = smoothstep(Math.min(y, H - 1 - y) / 2) * rainMask;
               const glyph = glyphAt(x * 13 + y * 29, Math.floor(tick / 6));
               if (dist === 0) {
                 const strength = 0.55 * bgVertFade;
