@@ -384,14 +384,11 @@ export function buildHeroFeedLines(
   const rawQuote = quote || MATRIX_QUOTES[0];
   const nx = parallax?.nx ?? 0;
   const ny = parallax?.ny ?? 0;
-  const artShiftX = Math.round(nx * 4);
-  const artShiftY = Math.round(ny * 2);
-  const bgShiftX = Math.round(-nx * 3);
-  const bgShiftY = -ny * 1.5;
-
   const lines: FeedLine[] = [];
-  const midY = Math.floor(H / 2) + artShiftY;
-  const artAnchorX = (W >= 70 ? Math.floor(W * 0.68) : Math.floor(W / 2)) + artShiftX;
+  const midY = Math.floor(H / 2);
+  const artAnchorX = W >= 70 ? Math.floor(W * 0.68) : Math.floor(W / 2);
+  const cursorX = ((nx + 1) * 0.5) * W;
+  const cursorY = ((ny + 1) * 0.5) * H;
 
   const textRows: Record<number, Array<{ text: string; color: string }>> = {};
   const topPad = Math.max(0, Math.floor((H - 4) / 2));
@@ -473,9 +470,30 @@ export function buildHeroFeedLines(
           }
         }
 
+        // Aspect-corrected distance from mouse cursor (terminal cells are ~2x taller than wide)
+        const cursorDist = parallax?.active
+          ? Math.hypot((x - cursorX) * 0.55, y - cursorY)
+          : 999;
+
+        // Subtle fluid ambient wave across portrait highlights
+        if (tick > 0) {
+          const wave = (Math.sin(tick * 0.14 + srcX * 0.08 - srcY * 0.12) * 0.5 + 0.5) * 0.1;
+          r = Math.min(255, Math.round(r + (glintR - r) * wave));
+          g = Math.min(255, Math.round(g + (glintG - g) * wave));
+          b = Math.min(255, Math.round(b + (glintB - b) * wave));
+        }
+
+        // Smooth cursor light aura flowing across the portrait without shifting geometry
+        if (cursorDist < 15) {
+          const glow = smoothstep(1 - cursorDist / 15) * 0.42;
+          r = Math.min(255, Math.round(r + (glintR - r) * glow));
+          g = Math.min(255, Math.round(g + (glintG - g) * glow));
+          b = Math.min(255, Math.round(b + (glintB - b) * glow));
+        }
+
         // Emerald reflection across Morpheus's sunglasses: tracks cursor when hovering, sweeps gently when idle
         const glintTarget = parallax?.active
-          ? 65 + nx * 16 + (srcY - 25) * 1.4
+          ? 65 + nx * 18 + (srcY - 25) * 1.4
           : sweepPhase >= 0 && sweepPhase < 18
           ? 44 + sweepPhase * 2.4 + (srcY - 25) * 1.4
           : -999;
@@ -499,29 +517,32 @@ export function buildHeroFeedLines(
           bg: feedBg,
         });
       } else {
-        // Matrix digital rain across the background with counter-parallax shift, fading out around Morpheus's face/glasses and left title
+        // Matrix digital rain across the background with interactive cursor wake, fading out around Morpheus's face/glasses and left title
         let rainCell: Cell | null = null;
         const inTextZone = textRows[y] !== undefined && x < 42;
         const rainMask = inTextZone ? 0 : smoothstep((0.45 - portraitFade) / 0.35);
         if (tick > 0 && rainMask > 0.05) {
-          const rx = x + bgShiftX;
-          const h = colHash(rx);
-          if (h < 0.22) {
-            const speed = 0.35 + colHash(rx * 3 + 1) * 0.45;
-            const phase = colHash(rx * 7 + 5) * 50;
+          const cursorDist = parallax?.active
+            ? Math.hypot((x - cursorX) * 0.55, y - cursorY)
+            : 999;
+          const wake = cursorDist < 12 ? smoothstep(1 - cursorDist / 12) : 0;
+          const h = colHash(x);
+          if (h < 0.22 || wake > 0.35) {
+            const speed = 0.35 + colHash(x * 3 + 1) * 0.45;
+            const phase = colHash(x * 7 + 5) * 50;
             const dropY = (tick * speed + phase) % (H + 10);
-            const dist = Math.floor(dropY) - (y + Math.round(bgShiftY));
-            if (dist >= 0 && dist < 6) {
+            const dist = Math.floor(dropY) - y;
+            if ((dist >= 0 && dist < 6) || wake > 0.45) {
               const bgVertFade = smoothstep(Math.min(y, H - 1 - y) / 2) * rainMask;
-              const glyph = glyphAt(rx * 13 + (y + Math.round(bgShiftY)) * 29, Math.floor(tick / 6));
-              if (dist === 0) {
-                const strength = 0.55 * bgVertFade;
+              const glyph = glyphAt(x * 13 + y * 29, Math.floor(tick / 6) + Math.floor(wake * 3));
+              if (dist === 0 || wake > 0.65) {
+                const strength = Math.min(0.8, (dist === 0 ? 0.55 : 0) + wake * 0.55) * bgVertFade;
                 const r = Math.round(bgR + (rainHeadR - bgR) * strength);
                 const g = Math.round(bgG + (rainHeadG - bgG) * strength);
                 const b = Math.round(bgB + (rainHeadB - bgB) * strength);
                 rainCell = { ch: glyph, fg: `\x1b[38;2;${r};${g};${b}m`, bg: feedBg };
               } else {
-                const trail = Math.pow(1 - dist / 6, 1.5) * 0.42 * bgVertFade;
+                const trail = Math.min(0.75, (dist >= 0 && dist < 6 ? Math.pow(1 - dist / 6, 1.5) * 0.42 : 0) + wake * 0.38) * bgVertFade;
                 const r = Math.round(bgR + (rainTailR - bgR) * trail);
                 const g = Math.round(bgG + (rainTailG - bgG) * trail);
                 const b = Math.round(bgB + (rainTailB - bgB) * trail);

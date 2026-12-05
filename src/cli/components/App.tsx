@@ -217,12 +217,12 @@ export function App({
           return prev;
         }
         return {
-          nx: prev.nx + dx * 0.28,
-          ny: prev.ny + dy * 0.28,
+          nx: prev.nx + dx * 0.22,
+          ny: prev.ny + dy * 0.22,
           active: target.active,
         };
       });
-    }, 90);
+    }, 65);
     return () => clearInterval(timer);
   }, [isIntroActive, threads.length, activeModal, viewMode]);
 
