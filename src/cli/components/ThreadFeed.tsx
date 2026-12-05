@@ -236,16 +236,7 @@ export function buildThreadFeedLines({
   const lines: FeedLine[] = [];
 
   if (threads.length === 0) {
-    const heroHeight = Math.min(20, feedHeight);
-    const topBlank = Math.max(0, Math.floor((feedHeight - heroHeight) / 2));
-    for (let i = 0; i < topBlank; i++) {
-      lines.push({
-        id: `hero_top_pad_${i}`,
-        threadId: "hero",
-        node: <Text>{" ".repeat(leftWidth)}</Text>,
-      });
-    }
-    lines.push(...buildHeroFeedLines(leftWidth, heroHeight, matrixQuote, heroTick));
+    lines.push(...buildHeroFeedLines(leftWidth, feedHeight, matrixQuote, heroTick));
   } else {
     lines.push({
       id: "feed_top_pad",

@@ -421,8 +421,11 @@ export function buildHeroFeedLines(width: number, totalLines: number, quote?: st
   const [glintR, glintG, glintB] = hexToRgb(glintColor);
   const sweepPhase = tick > 0 ? tick % 42 : -1;
 
+  const bandHalf = Math.min(10, Math.floor(H / 2));
+
   for (let y = 0; y < H; y++) {
     const srcY = 25 + (y - midY);
+    const inPortraitBand = Math.abs(y - midY) <= bandHalf;
 
     interface Cell {
       ch: string;
@@ -433,10 +436,10 @@ export function buildHeroFeedLines(width: number, totalLines: number, quote?: st
 
     for (let x = 0; x < W; x++) {
       const srcX = 60 + (x - artAnchorX);
-      const pixel = getMorpheusPixel(srcX, srcY);
+      const pixel = inPortraitBand ? getMorpheusPixel(srcX, srcY) : null;
       const leftFade = smoothstep((srcX - 4) / 36);
       const rightFade = smoothstep((115 - srcX) / 28);
-      const vertFade = smoothstep(Math.min(y, H - 1 - y) / 3);
+      const vertFade = inPortraitBand ? smoothstep((bandHalf - Math.abs(y - midY)) / 3) : 0;
       const fade = pixel && pixel.char !== " " ? leftFade * rightFade * vertFade : 0;
 
       if (pixel && pixel.char !== " " && fade >= 0.08) {
@@ -474,18 +477,18 @@ export function buildHeroFeedLines(width: number, totalLines: number, quote?: st
           bg: feedBg,
         });
       } else {
-        // Matrix digital rain strictly outside the face/sunglasses silhouette (srcX 34..96)
+        // Matrix digital rain across the entire background (above, below, left, right), never on Morpheus's face
         let rainCell: Cell | null = null;
-        const outsideFace = srcX < 34 || srcX > 96;
-        if (tick > 0 && outsideFace && x >= 36) {
+        const inFaceBox = inPortraitBand && srcX >= 34 && srcX <= 96;
+        if (tick > 0 && !inFaceBox) {
           const h = colHash(x);
-          if (h < 0.24) {
+          if (h < 0.22) {
             const speed = 0.35 + colHash(x * 3 + 1) * 0.45;
             const phase = colHash(x * 7 + 5) * 50;
             const dropY = (tick * speed + phase) % (H + 10);
             const dist = Math.floor(dropY) - y;
             if (dist >= 0 && dist < 6) {
-              const bgVertFade = smoothstep(Math.min(y, H - 1 - y) / 2.5);
+              const bgVertFade = smoothstep(Math.min(y, H - 1 - y) / 2);
               const glyph = glyphAt(x * 13 + y * 29, Math.floor(tick / 6));
               if (dist === 0) {
                 const strength = 0.55 * bgVertFade;
