@@ -631,12 +631,35 @@ export function buildThreadFeedLines({
 
       const failedCount = toolSteps.filter((s) => s.isError).length;
       const editCount = toolSteps.filter((s) => s.name === "edit_file" || s.name === "write_file").length;
+      let totalAdded = 0;
+      let totalRemoved = 0;
+      if (editCount > 0) {
+        for (const step of toolSteps) {
+          const described = describeStep(step, process.cwd());
+          if (described.kind === "card" && described.card.added !== undefined) {
+            totalAdded += described.card.added;
+            totalRemoved += described.card.removed ?? 0;
+          }
+        }
+      }
       const pillParts = [`${toolSteps.length} ${toolSteps.length === 1 ? "tool" : "tools"}`];
       if (editCount > 0) pillParts.push(`${editCount} ${editCount === 1 ? "edit" : "edits"}`);
       if (failedCount > 0) pillParts.push(`${failedCount} failed`);
       const leftPill = `  ↳ ${pillParts.join(" · ")}`;
+      const hasDiffCounts = totalAdded > 0 || totalRemoved > 0;
+      const diffPrefix = hasDiffCounts ? "  " : "";
+      const addPart = hasDiffCounts ? `+${totalAdded}` : "";
+      const remPart = hasDiffCounts ? ` −${totalRemoved}` : "";
       const rightPill = "→ inspect ";
-      const padPill = Math.max(1, leftWidth - visibleLength(leftPill) - visibleLength(rightPill));
+      const padPill = Math.max(
+        1,
+        leftWidth -
+          visibleLength(leftPill) -
+          visibleLength(diffPrefix) -
+          visibleLength(addPart) -
+          visibleLength(remPart) -
+          visibleLength(rightPill)
+      );
       lines.push({
         id: `${thread.id}_thread_pill`,
         threadId: thread.id,
@@ -644,6 +667,13 @@ export function buildThreadFeedLines({
         node: (
           <Text wrap="truncate-end">
             <Text color={theme.muted}>{leftPill}</Text>
+            {hasDiffCounts ? (
+              <>
+                <Text>{diffPrefix}</Text>
+                <Text color={theme.diffAdd}>{addPart}</Text>
+                <Text color={theme.diffRemove}>{remPart}</Text>
+              </>
+            ) : null}
             {" ".repeat(padPill)}
             <Text color={theme.accent}>{rightPill}</Text>
           </Text>

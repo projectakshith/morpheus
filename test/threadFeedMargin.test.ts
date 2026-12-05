@@ -104,3 +104,53 @@ test("buildThreadFeedLines does not render live thinking scanner for completed/r
   assert.doesNotMatch(rendered, /thinking \(/);
   assert.match(rendered, /thought \(2\.0s\)/);
 });
+
+test("buildThreadFeedLines renders turn-level diff summary for completed turns with edits", () => {
+  const threads: Thread[] = [
+    {
+      id: "t-edit",
+      index: 0,
+      prompt: "update footer",
+      response: "Updated.",
+      isExpanded: true,
+      status: "completed",
+      stepCount: 1,
+      startTime: 1000,
+      durationMs: 1200,
+      steps: [
+        {
+          id: "s-edit",
+          type: "tool",
+          name: "edit_file",
+          args: {
+            filePath: "src/cli/components/UsageFooter.tsx",
+          },
+          isRunning: false,
+          output: "@@ -1,1 +1,3 @@\n-a\n+b\n+c\n+d\n",
+          outputSummary: "edited",
+        },
+      ],
+    },
+  ];
+
+  const lines = buildThreadFeedLines({
+    threads,
+    leftWidth: 100,
+    feedHeight: 20,
+    maxLineWidth: 88,
+  });
+
+  const rendered = renderToString(
+    React.createElement(
+      Box,
+      { flexDirection: "column", width: 100 },
+      lines.map((line) =>
+        React.createElement(Box, { key: line.id, height: 1, overflow: "hidden" }, line.node)
+      )
+    ),
+    { columns: 100 }
+  );
+
+  assert.match(rendered, /1 tool · 1 edit/);
+  assert.match(rendered, /\+3 −1/);
+});
