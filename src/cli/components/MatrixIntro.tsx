@@ -375,9 +375,8 @@ export function buildHeroFeedLines(width: number, totalLines: number, quote?: st
   const midY = Math.floor(H / 2);
   const artAnchorX = W >= 70 ? Math.floor(W * 0.68) : Math.floor(W / 2);
 
-  const showHints = H >= 14 && W >= 60;
   const textRows: Record<number, Array<{ text: string; color: string }>> = {};
-  const topPad = Math.max(0, Math.floor((H - (showHints ? 7 : 4)) / 2));
+  const topPad = Math.max(0, Math.floor((H - 4) / 2));
 
   const accentBase = hexToRgb(theme.accent);
   const attackness = Math.max(0, Math.min(1, (accentBase[0] - accentBase[1]) / 120));
@@ -414,21 +413,6 @@ export function buildHeroFeedLines(width: number, totalLines: number, quote?: st
     const dispQuote = rawQuote.length > maxQuoteLen ? rawQuote.slice(0, maxQuoteLen - 3) + "..." : rawQuote;
     textRows[topPad + 3] = [{ text: `"${dispQuote}"`, color: fgHex(quoteColor, true) }];
   }
-  if (showHints && topPad + 6 < H) {
-    const hintKeyColor = fgHex(scaleHex(theme.muted, 0.9));
-    const hintSepColor = fgHex(scaleHex(theme.muted, 0.55));
-    textRows[topPad + 5] = [
-      { text: "/sessions", color: hintKeyColor },
-      { text: " resume  ·  ", color: hintSepColor },
-      { text: "/model", color: hintKeyColor },
-      { text: " switch", color: hintSepColor },
-    ];
-    textRows[topPad + 6] = [
-      { text: "@file", color: hintKeyColor },
-      { text: " mention     ·  ", color: hintSepColor },
-      { text: "→ inspect", color: hintKeyColor },
-    ];
-  }
 
   const [bgR, bgG, bgB] = hexToRgb(theme.bg);
   const [rainHeadR, rainHeadG, rainHeadB] = hexToRgb(accentColor);
@@ -450,9 +434,13 @@ export function buildHeroFeedLines(width: number, totalLines: number, quote?: st
     for (let x = 0; x < W; x++) {
       const srcX = 60 + (x - artAnchorX);
       const pixel = getMorpheusPixel(srcX, srcY);
-      if (pixel && pixel.char !== " ") {
+      const leftFade = smoothstep((srcX - 4) / 36);
+      const rightFade = smoothstep((115 - srcX) / 28);
+      const vertFade = smoothstep(Math.min(y, H - 1 - y) / 3);
+      const fade = pixel && pixel.char !== " " ? leftFade * rightFade * vertFade : 0;
+
+      if (pixel && pixel.char !== " " && fade >= 0.08) {
         let [r, g, b] = warmPixel(pixel.r, pixel.g, pixel.b);
-        let ch = pixel.char;
 
         if (srcX >= 48 && srcX <= 82 && [":", "-", "+", ".", "*", "\\", "/", "=", "`"].includes(pixel.char)) {
           const lum = 0.299 * r + 0.587 * g + 0.114 * b;
@@ -464,46 +452,15 @@ export function buildHeroFeedLines(width: number, totalLines: number, quote?: st
           }
         }
 
-        // Smooth continuous film-strip fade: dissolve left/right and top/bottom edges into theme.bg with no hard seam
-        const leftFade = smoothstep((srcX - 4) / 36);
-        const rightFade = smoothstep((115 - srcX) / 28);
-        const vertFade = smoothstep(Math.min(y, H - 1 - y) / 3);
-        const fade = leftFade * rightFade * vertFade;
-
-        if (tick > 0 && fade > 0.04) {
-          // Subtle Matrix rain droplets drifting down the portrait
-          const h = colHash(x);
-          if (h < 0.35) {
-            const dropY = (tick * (0.28 + h * 0.45) + h * 40) % (H + 14);
-            const dist = dropY - y;
-            if (dist >= 0 && dist < 5.5) {
-              if (dist < 1.1) {
-                const strength = (1 - dist / 1.1) * 0.55;
-                r = Math.round(r + (rainHeadR - r) * strength);
-                g = Math.round(g + (rainHeadG - g) * strength);
-                b = Math.round(b + (rainHeadB - b) * strength);
-                if (leftFade * rightFade < 0.45) {
-                  ch = glyphAt(x + y * 7, Math.floor(tick / 2));
-                }
-              } else {
-                const strength = (1 - dist / 5.5) * 0.25;
-                r = Math.round(r + (rainTailR - r) * strength);
-                g = Math.round(g + (rainTailG - g) * strength);
-                b = Math.round(b + (rainTailB - b) * strength);
-              }
-            }
-          }
-
-          // Periodic emerald reflection sweep across Morpheus's sunglasses
-          if (sweepPhase >= 0 && sweepPhase < 18 && srcX >= 46 && srcX <= 84 && srcY >= 21 && srcY <= 29) {
-            const glintCenter = 44 + sweepPhase * 2.4 + (srcY - 25) * 1.4;
-            const glintDist = Math.abs(srcX - glintCenter);
-            if (glintDist < 3.5) {
-              const glint = (1 - glintDist / 3.5) * 0.55;
-              r = Math.round(r + (glintR - r) * glint);
-              g = Math.round(g + (glintG - g) * glint);
-              b = Math.round(b + (glintB - b) * glint);
-            }
+        // Periodic emerald reflection sweep across Morpheus's sunglasses
+        if (sweepPhase >= 0 && sweepPhase < 18 && srcX >= 46 && srcX <= 84 && srcY >= 21 && srcY <= 29) {
+          const glintCenter = 44 + sweepPhase * 2.4 + (srcY - 25) * 1.4;
+          const glintDist = Math.abs(srcX - glintCenter);
+          if (glintDist < 3.5) {
+            const glint = (1 - glintDist / 3.5) * 0.55;
+            r = Math.round(r + (glintR - r) * glint);
+            g = Math.round(g + (glintG - g) * glint);
+            b = Math.round(b + (glintB - b) * glint);
           }
         }
 
@@ -512,16 +469,46 @@ export function buildHeroFeedLines(width: number, totalLines: number, quote?: st
         b = Math.round(bgB + (b - bgB) * fade);
 
         rowCells.push({
-          ch,
+          ch: pixel.char,
           fg: `\x1b[38;2;${r};${g};${b}m`,
           bg: feedBg,
         });
       } else {
-        rowCells.push({
-          ch: " ",
-          fg: emptyFg,
-          bg: feedBg,
-        });
+        // Matrix digital rain strictly in the background (never over Morpheus's face)
+        let rainCell: Cell | null = null;
+        if (tick > 0 && x >= 38) {
+          const h = colHash(x);
+          if (h < 0.24) {
+            const speed = 0.35 + colHash(x * 3 + 1) * 0.45;
+            const phase = colHash(x * 7 + 5) * 50;
+            const dropY = (tick * speed + phase) % (H + 10);
+            const dist = Math.floor(dropY) - y;
+            if (dist >= 0 && dist < 6) {
+              const bgVertFade = smoothstep(Math.min(y, H - 1 - y) / 2.5);
+              const glyph = glyphAt(x * 13 + y * 29, Math.floor(tick / 6));
+              if (dist === 0) {
+                const strength = 0.55 * bgVertFade;
+                const r = Math.round(bgR + (rainHeadR - bgR) * strength);
+                const g = Math.round(bgG + (rainHeadG - bgG) * strength);
+                const b = Math.round(bgB + (rainHeadB - bgB) * strength);
+                rainCell = { ch: glyph, fg: `\x1b[38;2;${r};${g};${b}m`, bg: feedBg };
+              } else {
+                const trail = Math.pow(1 - dist / 6, 1.5) * 0.42 * bgVertFade;
+                const r = Math.round(bgR + (rainTailR - bgR) * trail);
+                const g = Math.round(bgG + (rainTailG - bgG) * trail);
+                const b = Math.round(bgB + (rainTailB - bgB) * trail);
+                rainCell = { ch: glyph, fg: `\x1b[38;2;${r};${g};${b}m`, bg: feedBg };
+              }
+            }
+          }
+        }
+        rowCells.push(
+          rainCell ?? {
+            ch: " ",
+            fg: emptyFg,
+            bg: feedBg,
+          }
+        );
       }
     }
 
