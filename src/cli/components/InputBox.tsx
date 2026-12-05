@@ -6,7 +6,7 @@ import { theme } from "../theme";
 import { computeAutocomplete, applySuggestion } from "../../autocomplete/engine";
 import { AutocompletePopup, POPUP_TOTAL_HEIGHT } from "./AutocompletePopup";
 import { glyphs } from "../glyphs";
-import { cellWidth } from "../../display/cells";
+import { layoutInputRows } from "../utils/inputLayout";
 
 export { POPUP_TOTAL_HEIGHT };
 
@@ -21,6 +21,7 @@ export interface InputBoxProps {
   cwd?: string;
   onTab?: () => void;
   onInspect?: () => void;
+  onExtraRowsChange?: (extraRows: number) => void;
   isThinking?: boolean;
   thinkingText?: string;
 }
@@ -40,6 +41,7 @@ export function InputBox({
   cwd,
   onTab,
   onInspect,
+  onExtraRowsChange,
   isThinking = false,
   thinkingText,
 }: InputBoxProps) {
@@ -128,6 +130,15 @@ export function InputBox({
         onTab();
         return;
       }
+    }
+
+    if ((key.return && key.shift) || (key.ctrl && input === "j")) {
+      setValue((prev) => prev.slice(0, cursorPos) + "\n" + prev.slice(cursorPos));
+      setImages((prev) => prev.map((image) => image.offset >= cursorPos ? { ...image, offset: image.offset + 1 } : image));
+      setCursorPos((prev) => prev + 1);
+      setSelectedIndex(0);
+      setIsPopupDismissed(false);
+      return;
     }
 
     if (key.return) {
@@ -297,6 +308,18 @@ export function InputBox({
   const innerWidth = Math.max(10, width - 4);
   const availWidth = Math.max(10, innerWidth - promptPrefix.length);
 
+  const inputLayout = useMemo(() => {
+    if (value.length === 0 && images.length === 0) return null;
+    return layoutInputRows(value, cursorPos, availWidth);
+  }, [value, cursorPos, availWidth, images.length]);
+
+  const visibleRowCount = isDisabled ? 1 : (inputLayout?.visibleRowCount ?? 1);
+  const boxHeight = visibleRowCount + 2;
+
+  useEffect(() => {
+    onExtraRowsChange?.(visibleRowCount - 1);
+  }, [visibleRowCount, onExtraRowsChange]);
+
   const boxBorderColor = isDisabled
     ? theme.borderSubtle
     : value.length > 0 || images.length > 0
@@ -328,7 +351,7 @@ export function InputBox({
 
   let contentNode: React.ReactNode;
 
-  if (value.length === 0 && images.length === 0) {
+  if (!inputLayout) {
     const placeholder = customPlaceholder ?? "ask a question or describe a task...";
     const cleanPlaceholder = placeholder.trimStart();
     contentNode = (
@@ -343,50 +366,45 @@ export function InputBox({
       </Text>
     );
   } else {
-    const nodes: React.ReactNode[] = [<Text key="prefix" color={theme.accentBright} bold>{promptPrefix}</Text>];
-    const chipLabel = (index: number) => ` ▣ image ${index + 1} `;
-    const units: Array<{ text: string; width: number; imageIndex?: number; char?: string }> = [];
-    let visualCursor = 0;
-    let imageIndex = 0;
-    let pos = 0;
-    for (const char of value) {
-      if (pos === cursorPos) visualCursor = units.reduce((sum, unit) => sum + unit.width, 0);
-      if (value[pos] === IMAGE_MARKER) {
-        const text = chipLabel(imageIndex);
-        units.push({ text, width: text.length, imageIndex });
-        imageIndex++;
-      } else {
-        // Keep pasted multiline prompts intact for submission, but render line
-        // breaks visibly in this deliberately single-row input viewport.
-        const text = char === "\n" ? "↵" : char === "\t" ? "⇥" : char;
-        units.push({ text, width: cellWidth(text), char: text });
-      }
-      pos += char.length;
-    }
-    if (cursorPos >= value.length) visualCursor = units.reduce((sum, unit) => sum + unit.width, 0);
-    const start = Math.max(0, visualCursor - availWidth + 1);
-    const end = start + availWidth;
-    let column = 0;
-    units.forEach((unit, index) => {
-      const unitStart = column;
-      const unitEnd = column + unit.width;
-      column = unitEnd;
-      if (unitEnd <= start || unitStart >= end) return;
-      if (unit.imageIndex !== undefined) {
-        if (unitStart >= start && unitEnd <= end) nodes.push(<Text key={`image-${index}`} backgroundColor="#123b25" color="#a7f3b4" bold>{unit.text}</Text>);
-        return;
-      }
-      const cursorHere = unitStart === visualCursor;
-      nodes.push(<Text key={`text-${index}`} backgroundColor={cursorHere ? theme.text : undefined} color={cursorHere ? theme.bg : theme.text}>{unit.char}</Text>);
-    });
-    if (visualCursor >= column - start && visualCursor === column) nodes.push(<Text key="cursor-end" backgroundColor={theme.text} color={theme.bg}> </Text>);
-    contentNode = <Text wrap="truncate-end">{nodes}</Text>;
+    const visibleRows = inputLayout.rows.slice(
+      inputLayout.scrollRow,
+      inputLayout.scrollRow + inputLayout.visibleRowCount
+    );
+    contentNode = (
+      <Box flexDirection="column">
+        {visibleRows.map((row, rowIdx) => {
+          const absRow = inputLayout.scrollRow + rowIdx;
+          const prefix = absRow === 0 ? promptPrefix : "  ";
+          return (
+            <Text key={`input-row-${absRow}`} wrap="truncate-end">
+              <Text color={theme.accentBright} bold>{prefix}</Text>
+              {row.units.map((unit, uIdx) =>
+                unit.imageIndex !== undefined ? (
+                  <Text key={`img-${uIdx}`} backgroundColor="#123b25" color="#a7f3b4" bold>{unit.text}</Text>
+                ) : (
+                  <Text
+                    key={`ch-${uIdx}`}
+                    backgroundColor={unit.isCursor ? theme.text : undefined}
+                    color={unit.isCursor ? theme.bg : theme.text}
+                  >
+                    {unit.text}
+                  </Text>
+                )
+              )}
+              {row.hasCursorEnd ? (
+                <Text backgroundColor={theme.text} color={theme.bg}> </Text>
+              ) : null}
+            </Text>
+          );
+        })}
+      </Box>
+    );
   }
 
   return (
-    <Box position="relative" flexDirection="column" width={width} height={pasteNotice ? 4 : 3}>
+    <Box position="relative" flexDirection="column" width={width} height={boxHeight + (pasteNotice ? 1 : 0)}>
       {isCommandOrMention && (
-        <Box position="absolute" bottom={pasteNotice ? 4 : 3} width={width}>
+        <Box position="absolute" bottom={boxHeight + (pasteNotice ? 1 : 0)} width={width}>
           <AutocompletePopup
             suggestions={suggestions}
             selectedIndex={autoResult.selectedIndex}
@@ -396,7 +414,7 @@ export function InputBox({
       )}
 
       <Box
-        height={3}
+        height={boxHeight}
         width={width}
         borderStyle="single"
         backgroundColor={theme.bg}

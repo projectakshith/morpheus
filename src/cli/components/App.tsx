@@ -36,6 +36,7 @@ import { useTerminalLayout } from "../hooks/useTerminalLayout";
 import { useMouseEvents } from "../hooks/useMouseEvents";
 import { useAgentRunner } from "../hooks/useAgentRunner";
 import { useStreamReveal, REDUCED_MOTION } from "../hooks/useStreamReveal";
+import { truncateCells } from "../../display/cells";
 import type { PermissionMode, SubagentRole } from "../../core/types";
 import { loadPermissionMode, loadSubagentModels, savePermissionMode, saveSubagentModels, loadPreferredReasoningEffort, savePreferredReasoningEffort } from "../../core/userSettings";
 
@@ -82,6 +83,7 @@ export function App({
   const [introProgress, setIntroProgress] = useState(0);
   const [introTick, setIntroTick] = useState(0);
   const [heroTick, setHeroTick] = useState(0);
+  const [inputExtraRows, setInputExtraRows] = useState(0);
   const greetName = useMemo(() => greetingName(), []);
   const [matrixQuote] = useState(() => MATRIX_QUOTES[Math.floor(Math.random() * MATRIX_QUOTES.length)]);
   const persistSubagentModels = (models: typeof subagentModels) => {
@@ -247,13 +249,22 @@ export function App({
     maxLineWidth,
   } = useTerminalLayout();
 
+  const queuedThreads = useMemo(
+    () => threads.filter((t) => t.status === "queued"),
+    [threads]
+  );
+  const queueBarHeight = (viewMode !== "inspector" || activeModal !== "none") && queuedThreads.length > 0 ? 1 : 0;
+
   const visibleQuestions = pendingQuestion?.questions ?? null;
   // The question card lives above the composer, not in place of the conversation.
   // Keep the card bounded so the activity feed remains visible on short terminals.
   const questionHeight = visibleQuestions
     ? Math.min(Math.max(5, terminalHeight - 12), 9)
     : 0;
-  const effectiveWorkspaceHeight = Math.max(4, workspaceHeight - questionHeight);
+  const effectiveWorkspaceHeight = Math.max(
+    4,
+    workspaceHeight - questionHeight - (viewMode !== "inspector" ? inputExtraRows : 0) - queueBarHeight
+  );
   const effectiveFeedHeight = effectiveWorkspaceHeight;
 
   useEffect(() => {
@@ -759,6 +770,28 @@ export function App({
       ) : null}
       {viewMode !== "inspector" || activeModal !== "none" ? (
         <>
+          {queuedThreads.length > 0 ? (
+            <Box
+              width={contentWidth}
+              height={1}
+              paddingX={1}
+              flexDirection="row"
+              justifyContent="space-between"
+              backgroundColor={theme.bg}
+              overflow="hidden"
+            >
+              <Text wrap="truncate-end">
+                <Text color={theme.accentBright}>↳ queued ({queuedThreads.length}): </Text>
+                <Text color={theme.muted}>
+                  {truncateCells(
+                    queuedThreads[0].prompt.replace(/\s+/g, " ").trim(),
+                    Math.max(12, contentWidth - 28)
+                  )}
+                </Text>
+              </Text>
+              <Text color={theme.border}>esc cancels</Text>
+            </Box>
+          ) : null}
           <InputBox
             onSubmit={(value, images) => {
               void executeTask(value, images);
@@ -798,6 +831,7 @@ export function App({
             availableModels={availableModelIds}
             cwd={process.cwd()}
             onTab={handleTab}
+            onExtraRowsChange={setInputExtraRows}
             onInspect={() => {
               setInspectorThreadId(null);
               if (inspectorExpandedTurns.size === 0 && threads.length > 0) {
