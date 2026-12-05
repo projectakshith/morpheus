@@ -48,7 +48,6 @@ export function InputBox({
   const [historyIndex, setHistoryIndex] = useState(-1);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [isPopupDismissed, setIsPopupDismissed] = useState(false);
-  const [popupAnimationProgress, setPopupAnimationProgress] = useState(0);
   const [images, setImages] = useState<Array<{ mimeType: string; data: string; offset: number }>>([]);
   const [pasteNotice, setPasteNotice] = useState("");
 
@@ -79,22 +78,6 @@ export function InputBox({
       !isPopupDismissed &&
       !isDisabled
   );
-
-  useEffect(() => {
-    if (!isCommandOrMention) {
-      setPopupAnimationProgress(0);
-      return;
-    }
-
-    const startedAt = Date.now();
-    const durationMs = 168;
-    const timer = setInterval(() => {
-      const progress = Math.min(1, (Date.now() - startedAt) / durationMs);
-      setPopupAnimationProgress(progress);
-      if (progress >= 1) clearInterval(timer);
-    }, 24);
-    return () => clearInterval(timer);
-  }, [isCommandOrMention]);
 
   useInput((input, key) => {
     if (isDisabled) return;
@@ -311,8 +294,6 @@ export function InputBox({
   });
 
   const promptPrefix = "→ ";
-  const popupEase = 1 - Math.pow(1 - popupAnimationProgress, 3);
-  const popupOffset = Math.round((1 - popupEase) * POPUP_TOTAL_HEIGHT);
   const innerWidth = Math.max(10, width - 4);
   const availWidth = Math.max(10, innerWidth - promptPrefix.length);
 
@@ -405,7 +386,7 @@ export function InputBox({
   return (
     <Box position="relative" flexDirection="column" width={width} height={pasteNotice ? 4 : 3}>
       {isCommandOrMention && (
-        <Box position="absolute" bottom={(pasteNotice ? 4 : 3) - popupOffset} width={width}>
+        <Box position="absolute" bottom={pasteNotice ? 4 : 3} width={width}>
           <AutocompletePopup
             suggestions={suggestions}
             selectedIndex={autoResult.selectedIndex}
