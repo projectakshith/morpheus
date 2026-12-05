@@ -5,7 +5,7 @@ import Spinner from "ink-spinner";
 import type { FeedLine, Thread, ThreadStep } from "../types";
 import { MarkdownFormatter } from "../format";
 import { wrapLine, visibleLength } from "../utils/text";
-import { buildHeroFeedLines } from "./MatrixIntro";
+import { buildHeroFeedLines, type HeroParallax } from "./MatrixIntro";
 import { CyberPulse, OscillatingTiltedBar, TiltedLoadingBar } from "./CyberPulse";
 import { theme } from "../theme";
 import { glyphs, MORPHEUS_MARK } from "../glyphs";
@@ -22,6 +22,7 @@ export interface BuildFeedOptions {
   collapsedThinkingIds?: Set<string>;
   matrixQuote?: string;
   heroTick?: number;
+  heroParallax?: HeroParallax;
   elapsedSeconds?: number;
   model?: string;
   streamReveal?: {
@@ -230,13 +231,14 @@ export function buildThreadFeedLines({
   collapsedThinkingIds,
   matrixQuote,
   heroTick,
+  heroParallax,
   model,
   streamReveal,
 }: BuildFeedOptions): FeedLine[] {
   const lines: FeedLine[] = [];
 
   if (threads.length === 0) {
-    lines.push(...buildHeroFeedLines(leftWidth, feedHeight, matrixQuote, heroTick));
+    lines.push(...buildHeroFeedLines(leftWidth, feedHeight, matrixQuote, heroTick, heroParallax));
   } else {
     lines.push({
       id: "feed_top_pad",

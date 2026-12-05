@@ -30,7 +30,7 @@ import { cancelThemeTransition, getActiveThemeName, theme, transitionTheme } fro
 import { useThemeTick } from "../hooks/useThemeTick";
 import { useSecuritySession } from "../modes/security/useSecuritySession";
 import type { Thread, ThreadStep, AppProps, FeedLine, RightLine } from "../types";
-import { MATRIX_QUOTES, buildFullScreenIntro } from "./MatrixIntro";
+import { MATRIX_QUOTES, buildFullScreenIntro, type HeroParallax } from "./MatrixIntro";
 import { buildThreadFeedLines } from "./ThreadFeed";
 import { useTerminalLayout } from "../hooks/useTerminalLayout";
 import { useMouseEvents } from "../hooks/useMouseEvents";
@@ -83,6 +83,8 @@ export function App({
   const [introProgress, setIntroProgress] = useState(0);
   const [introTick, setIntroTick] = useState(0);
   const [heroTick, setHeroTick] = useState(0);
+  const [heroParallax, setHeroParallax] = useState<HeroParallax>({ nx: 0, ny: 0, active: false });
+  const targetMouseRef = useRef<{ nx: number; ny: number; active: boolean }>({ nx: 0, ny: 0, active: false });
   const [inputExtraRows, setInputExtraRows] = useState(0);
   const greetName = useMemo(() => greetingName(), []);
   const [matrixQuote] = useState(() => MATRIX_QUOTES[Math.floor(Math.random() * MATRIX_QUOTES.length)]);
@@ -207,7 +209,20 @@ export function App({
     if (REDUCED_MOTION || isIntroActive || threads.length > 0 || activeModal !== "none" || viewMode !== "chat") return;
     const timer = setInterval(() => {
       setHeroTick((t) => (t + 1) % 100_000);
-    }, 130);
+      const target = targetMouseRef.current;
+      setHeroParallax((prev) => {
+        const dx = target.nx - prev.nx;
+        const dy = target.ny - prev.ny;
+        if (Math.abs(dx) < 0.01 && Math.abs(dy) < 0.01 && prev.active === target.active) {
+          return prev;
+        }
+        return {
+          nx: prev.nx + dx * 0.28,
+          ny: prev.ny + dy * 0.28,
+          active: target.active,
+        };
+      });
+    }, 90);
     return () => clearInterval(timer);
   }, [isIntroActive, threads.length, activeModal, viewMode]);
 
@@ -323,10 +338,18 @@ export function App({
     onOpenFileDiff: openDiffModal,
     onOpenToolOutput: openToolOutput,
     onScrollToolOutput: (delta) => setToolOutputScroll((prev) => Math.max(0, prev + delta)),
+    onMouseMove: (col, row) => {
+      const nx = Math.max(-1, Math.min(1, (col / Math.max(1, leftWidth)) * 2 - 1));
+      const ny = Math.max(-1, Math.min(1, ((row - 2) / Math.max(1, effectiveFeedHeight)) * 2 - 1));
+      targetMouseRef.current = { nx, ny, active: true };
+    },
     themeVersion,
   });
 
   useInput((input, key) => {
+    if (input.includes("<") && (input.includes(";") || input.includes("M") || input.includes("m"))) {
+      return;
+    }
     if (pendingPermission) {
       if (key.ctrl && input.toLowerCase() === "y") {
         resolvePermission("allow");
@@ -422,13 +445,14 @@ export function App({
       expandedThinkingIds,
       matrixQuote,
       heroTick,
+      heroParallax,
       elapsedSeconds,
       model: currentModel,
       streamReveal: revealThread
         ? { threadId: revealThread.id, text: reveal.text, glow: reveal.glow }
         : undefined,
     });
-  }, [threads, leftWidth, maxLineWidth, feedHeight, expandedThinkingIds, matrixQuote, heroTick, elapsedSeconds, revealThread, reveal.text, reveal.glow, themeVersion]);
+  }, [threads, leftWidth, maxLineWidth, feedHeight, expandedThinkingIds, matrixQuote, heroTick, heroParallax, elapsedSeconds, revealThread, reveal.text, reveal.glow, themeVersion]);
 
   const maxScroll = Math.max(0, allFeedLines.length - effectiveFeedHeight);
   maxScrollRef.current = maxScroll;

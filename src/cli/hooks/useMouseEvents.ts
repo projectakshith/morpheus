@@ -34,6 +34,7 @@ export interface MouseEventsOptions {
   onScrollToolOutput?: (delta: number) => void;
   onOpenDiagram?: (source: string) => void;
   onInspectThread?: (threadId: string) => void;
+  onMouseMove?: (col: number, row: number) => void;
   themeVersion?: number;
 }
 
@@ -65,6 +66,7 @@ export function useMouseEvents({
   onScrollToolOutput,
   onOpenDiagram,
   onInspectThread,
+  onMouseMove,
   themeVersion,
 }: MouseEventsOptions): void {
   const onOpenToolOutputRef = useRef(onOpenToolOutput);
@@ -78,12 +80,15 @@ export function useMouseEvents({
   const onInspectThreadRef = useRef(onInspectThread);
   onInspectThreadRef.current = onInspectThread;
 
+  const onMouseMoveRef = useRef(onMouseMove);
+  onMouseMoveRef.current = onMouseMove;
+
   useEffect(() => {
     try {
       process.stdout.write(`\x1b]11;${theme.bg}\x07`);
-      // Button-event tracking is required by several terminals to report
-      // touchpad wheel gestures to a TUI; 1000 only covers basic clicks.
-      process.stdout.write("\x1b[?1002h\x1b[?1006h");
+      // Any-event tracking (1003) enables hover parallax in addition to wheel/click;
+      // fall back to button-event tracking (1002) while the fullscreen intro plays.
+      process.stdout.write(isIntroActive ? "\x1b[?1002h\x1b[?1006h" : "\x1b[?1003h\x1b[?1006h");
     } catch {}
 
     const onData = (chunk: Buffer | string) => {
@@ -116,6 +121,11 @@ export function useMouseEvents({
 
         if (activeModal && activeModal !== "none") {
           return;
+        }
+
+        if (button === 35) {
+          onMouseMoveRef.current?.(col, row);
+          continue;
         }
 
         if (isSplitLayout && col > leftWidth) {
@@ -236,7 +246,7 @@ export function useMouseEvents({
     const cleanup = () => {
       try {
         process.stdout.write("\x1b]111\x07");
-        process.stdout.write("\x1b[?1000l\x1b[?1002l\x1b[?1006l");
+        process.stdout.write("\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l");
       } catch {}
       process.stdin.off("data", onData);
       process.off("exit", cleanup);

@@ -366,14 +366,32 @@ export function buildFullScreenIntro(
   return lines;
 }
 
-export function buildHeroFeedLines(width: number, totalLines: number, quote?: string, tick = 0): FeedLine[] {
+export interface HeroParallax {
+  nx: number;
+  ny: number;
+  active?: boolean;
+}
+
+export function buildHeroFeedLines(
+  width: number,
+  totalLines: number,
+  quote?: string,
+  tick = 0,
+  parallax?: HeroParallax
+): FeedLine[] {
   const W = Math.max(20, width);
   const H = Math.max(4, totalLines);
   const rawQuote = quote || MATRIX_QUOTES[0];
+  const nx = parallax?.nx ?? 0;
+  const ny = parallax?.ny ?? 0;
+  const artShiftX = Math.round(nx * 4);
+  const artShiftY = Math.round(ny * 2);
+  const bgShiftX = Math.round(-nx * 3);
+  const bgShiftY = -ny * 1.5;
 
   const lines: FeedLine[] = [];
-  const midY = Math.floor(H / 2);
-  const artAnchorX = W >= 70 ? Math.floor(W * 0.68) : Math.floor(W / 2);
+  const midY = Math.floor(H / 2) + artShiftY;
+  const artAnchorX = (W >= 70 ? Math.floor(W * 0.68) : Math.floor(W / 2)) + artShiftX;
 
   const textRows: Record<number, Array<{ text: string; color: string }>> = {};
   const topPad = Math.max(0, Math.floor((H - 4) / 2));
@@ -455,10 +473,14 @@ export function buildHeroFeedLines(width: number, totalLines: number, quote?: st
           }
         }
 
-        // Periodic emerald reflection sweep across Morpheus's sunglasses
-        if (sweepPhase >= 0 && sweepPhase < 18 && srcX >= 46 && srcX <= 84 && srcY >= 21 && srcY <= 29) {
-          const glintCenter = 44 + sweepPhase * 2.4 + (srcY - 25) * 1.4;
-          const glintDist = Math.abs(srcX - glintCenter);
+        // Emerald reflection across Morpheus's sunglasses: tracks cursor when hovering, sweeps gently when idle
+        const glintTarget = parallax?.active
+          ? 65 + nx * 16 + (srcY - 25) * 1.4
+          : sweepPhase >= 0 && sweepPhase < 18
+          ? 44 + sweepPhase * 2.4 + (srcY - 25) * 1.4
+          : -999;
+        if (glintTarget > -100 && srcX >= 46 && srcX <= 84 && srcY >= 21 && srcY <= 29) {
+          const glintDist = Math.abs(srcX - glintTarget);
           if (glintDist < 3.5) {
             const glint = (1 - glintDist / 3.5) * 0.55;
             r = Math.round(r + (glintR - r) * glint);
@@ -477,20 +499,21 @@ export function buildHeroFeedLines(width: number, totalLines: number, quote?: st
           bg: feedBg,
         });
       } else {
-        // Matrix digital rain across the background, smoothly fading out around Morpheus's face/glasses and left title
+        // Matrix digital rain across the background with counter-parallax shift, fading out around Morpheus's face/glasses and left title
         let rainCell: Cell | null = null;
         const inTextZone = textRows[y] !== undefined && x < 42;
         const rainMask = inTextZone ? 0 : smoothstep((0.45 - portraitFade) / 0.35);
         if (tick > 0 && rainMask > 0.05) {
-          const h = colHash(x);
+          const rx = x + bgShiftX;
+          const h = colHash(rx);
           if (h < 0.22) {
-            const speed = 0.35 + colHash(x * 3 + 1) * 0.45;
-            const phase = colHash(x * 7 + 5) * 50;
+            const speed = 0.35 + colHash(rx * 3 + 1) * 0.45;
+            const phase = colHash(rx * 7 + 5) * 50;
             const dropY = (tick * speed + phase) % (H + 10);
-            const dist = Math.floor(dropY) - y;
+            const dist = Math.floor(dropY) - (y + Math.round(bgShiftY));
             if (dist >= 0 && dist < 6) {
               const bgVertFade = smoothstep(Math.min(y, H - 1 - y) / 2) * rainMask;
-              const glyph = glyphAt(x * 13 + y * 29, Math.floor(tick / 6));
+              const glyph = glyphAt(rx * 13 + (y + Math.round(bgShiftY)) * 29, Math.floor(tick / 6));
               if (dist === 0) {
                 const strength = 0.55 * bgVertFade;
                 const r = Math.round(bgR + (rainHeadR - bgR) * strength);
