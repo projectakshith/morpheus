@@ -54,11 +54,7 @@ export function Header({
               {closedLidReady ? <Text color={theme.success}> {glyphs.success}</Text> : null}
             </Text>
           ) : null}
-          {mode === "security" ? (
-            <Text color={theme.accent} bold>
-              {`  ·  ${glyphs.warning} attack${target ? ` ${target}` : ""}`}
-            </Text>
-          ) : contextLabel ? (
+          {mode !== "security" && contextLabel ? (
             <Text>
               <Text color={theme.borderSubtle}>  ·  </Text>
               <Text color={theme.muted}>{glyphs.gitBranch} {contextLabel}</Text>
@@ -69,6 +65,14 @@ export function Header({
           ) : null}
         </Text>
       </Box>
+
+      {mode === "security" ? (
+        <Box flexShrink={1} marginX={2} overflow="hidden">
+          <Text color={theme.accent} bold wrap="truncate-end">
+            {`${glyphs.warning} attack${target ? ` · ${target}` : ""}`}
+          </Text>
+        </Box>
+      ) : null}
 
       <Box flexShrink={0} marginLeft={2}>
         <Text wrap="truncate-start">
