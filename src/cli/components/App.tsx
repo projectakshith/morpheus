@@ -81,6 +81,7 @@ export function App({
   const [isIntroActive, setIsIntroActive] = useState(!initialTask && !resumeSessionId);
   const [introProgress, setIntroProgress] = useState(0);
   const [introTick, setIntroTick] = useState(0);
+  const [heroTick, setHeroTick] = useState(0);
   const greetName = useMemo(() => greetingName(), []);
   const [matrixQuote] = useState(() => MATRIX_QUOTES[Math.floor(Math.random() * MATRIX_QUOTES.length)]);
   const persistSubagentModels = (models: typeof subagentModels) => {
@@ -199,6 +200,14 @@ export function App({
     openModal,
     closeModal,
   });
+
+  useEffect(() => {
+    if (REDUCED_MOTION || isIntroActive || threads.length > 0 || activeModal !== "none" || viewMode !== "chat") return;
+    const timer = setInterval(() => {
+      setHeroTick((t) => (t + 1) % 100_000);
+    }, 130);
+    return () => clearInterval(timer);
+  }, [isIntroActive, threads.length, activeModal, viewMode]);
 
   const [toolOutputScroll, setToolOutputScroll] = useState(0);
   const [diagramSource, setDiagramSource] = useState("");
@@ -401,13 +410,14 @@ export function App({
       maxLineWidth,
       expandedThinkingIds,
       matrixQuote,
+      heroTick,
       elapsedSeconds,
       model: currentModel,
       streamReveal: revealThread
         ? { threadId: revealThread.id, text: reveal.text, glow: reveal.glow }
         : undefined,
     });
-  }, [threads, leftWidth, maxLineWidth, feedHeight, expandedThinkingIds, matrixQuote, elapsedSeconds, revealThread, reveal.text, reveal.glow, themeVersion]);
+  }, [threads, leftWidth, maxLineWidth, feedHeight, expandedThinkingIds, matrixQuote, heroTick, elapsedSeconds, revealThread, reveal.text, reveal.glow, themeVersion]);
 
   const maxScroll = Math.max(0, allFeedLines.length - effectiveFeedHeight);
   maxScrollRef.current = maxScroll;

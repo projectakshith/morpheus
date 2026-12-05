@@ -21,7 +21,8 @@ import { deactivateSecuritySession, getSecuritySession, setSecuritySession, type
 import { validateAnswers, type QuestionSpec } from "../core/questions";
 import { acquireClosedLid, setupClosedLid, uninstallClosedLid, closedLidStatus, type PowerLease } from "../autopilot/closedLid";
 import { executeAutopilot, DEFAULT_AUTOPILOT_POLICY } from "../autopilot/runner";
-import { appendSessionJournalEntry, toSessionJournalEntry } from "../core/sessionJournal";
+import { appendSessionJournalEntry, loadWorkJournal, saveWorkJournal, toSessionJournalEntry } from "../core/sessionJournal";
+import { mergeWorkJournals, normalizeWorkJournal, workJournalAccepted } from "../core/history";
 
 const REPLAY_BUFFER_SIZE = 20_000;
 
@@ -126,9 +127,28 @@ export class SessionHost {
       updatedAt: data?.updatedAt ?? now,
       status: "idle",
       queued: 0,
-      threads: (data?.threads ?? []).map((t) =>
-        t.status === "running" || t.status === "queued" ? { ...t, status: "aborted", isStreaming: false } : t
-      ),
+      threads: (data?.threads ?? []).map((t) => {
+        const hasRunningStep = t.steps.some((s) => s.isRunning);
+        const needsStatusReset = t.status === "running" || t.status === "queued";
+        if (!needsStatusReset && !hasRunningStep && !t.isStreaming) return t;
+        const endAt = t.durationMs ? t.startTime + t.durationMs : data?.updatedAt ?? now;
+        return {
+          ...t,
+          ...(needsStatusReset ? { status: "aborted" as const } : {}),
+          isStreaming: false,
+          steps: hasRunningStep
+            ? t.steps.map((s) =>
+                s.isRunning
+                  ? {
+                      ...s,
+                      isRunning: false,
+                      durationMs: s.durationMs ?? (s.startTime ? Math.max(0, endAt - s.startTime) : undefined),
+                    }
+                  : s
+              )
+            : t.steps,
+        };
+      }),
       fileEdits: data?.fileEdits ?? [],
       findings: data?.findings ?? [],
       usage: data?.tokenUsage,
@@ -137,6 +157,12 @@ export class SessionHost {
     };
     this.history = restoreSessionHistory(data?.history ?? [], data?.threads ?? []);
     this.taskState = canonicalizeTaskState(data?.taskState ?? { constraints: [], nextSteps: [], evidenceIds: [], updatedAt: now });
+    void loadWorkJournal(this.state.id).then(durable => {
+      if (!durable || this.disposed) return;
+      const merged = mergeWorkJournals(this.taskState.workJournal, durable);
+      this.taskState = { ...this.taskState, workJournal: merged, updatedAt: Math.max(this.taskState.updatedAt, merged.updatedAt) };
+      void this.persist();
+    }).catch(() => {});
     this.historyCheckpoint = data?.historyCheckpoint;
     this.requestHistoryFallback = data?.requestHistoryFallback;
     this.securityMode = data?.securityMode ?? inferLegacySecurityMode(data?.threads);
@@ -442,10 +468,14 @@ export class SessionHost {
 
   private persist(): Promise<void> {
     if (this.disposed) return Promise.resolve();
-    this.persistQueue = this.persistQueue.catch(() => {}).then(() => {
+    this.persistQueue = this.persistQueue.catch(() => {}).then(async () => {
       if (this.disposed) return;
       const s = this.state;
-      return this.deps.persist({
+      if (this.taskState.workJournal) {
+        const durable = await saveWorkJournal(s.id, this.taskState.workJournal);
+        this.taskState = { ...this.taskState, workJournal: mergeWorkJournals(this.taskState.workJournal, durable) };
+      }
+      await this.deps.persist({
         id: s.id,
         promptCacheKey: this.promptCacheKey,
         title: s.title,

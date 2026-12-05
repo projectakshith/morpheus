@@ -1,0 +1,106 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import React from "react";
+import { Box, renderToString } from "ink";
+import { buildThreadFeedLines } from "../src/cli/components/ThreadFeed";
+import type { Thread } from "../src/cli/types";
+
+test("buildThreadFeedLines renders wide-terminal margin tool notes without NaN truncation width", () => {
+  const threads: Thread[] = [
+    {
+      id: "t1",
+      index: 0,
+      prompt: "inspect the workspace and check status",
+      response: "",
+      isExpanded: true,
+      status: "running",
+      stepCount: 2,
+      startTime: 1000,
+      steps: [
+        {
+          id: "s1",
+          type: "tool",
+          name: "read_file",
+          args: { path: "src/cli/components/ThreadFeed.tsx" },
+          isRunning: false,
+          outputSummary: "ok",
+        },
+        {
+          id: "s2",
+          type: "tool",
+          name: "bash",
+          args: { command: "git status" },
+          isRunning: true,
+        },
+      ],
+    },
+  ];
+
+  const lines = buildThreadFeedLines({
+    threads,
+    leftWidth: 120,
+    feedHeight: 20,
+    maxLineWidth: 88,
+  });
+
+  assert.ok(lines.length > 0);
+  const rendered = renderToString(
+    React.createElement(
+      Box,
+      { flexDirection: "column", width: 120 },
+      lines.map((line) =>
+        React.createElement(Box, { key: line.id, height: 1, overflow: "hidden" }, line.node)
+      )
+    ),
+    { columns: 120 }
+  );
+
+  assert.match(rendered, /ThreadFeed\.tsx|git status/);
+});
+
+test("buildThreadFeedLines does not render live thinking scanner for completed/resumed threads with stale isRunning steps", () => {
+  const threads: Thread[] = [
+    {
+      id: "t-old",
+      index: 0,
+      prompt: "old resumed prompt",
+      response: "done",
+      isExpanded: true,
+      status: "completed",
+      stepCount: 1,
+      startTime: Date.now() - 600_000,
+      durationMs: 5000,
+      steps: [
+        {
+          id: "s-think",
+          type: "thinking",
+          content: "stale thought",
+          isRunning: true,
+          startTime: Date.now() - 600_000,
+          durationMs: 2000,
+        },
+      ],
+    },
+  ];
+
+  const lines = buildThreadFeedLines({
+    threads,
+    leftWidth: 100,
+    feedHeight: 20,
+    maxLineWidth: 88,
+  });
+
+  const rendered = renderToString(
+    React.createElement(
+      Box,
+      { flexDirection: "column", width: 100 },
+      lines.map((line) =>
+        React.createElement(Box, { key: line.id, height: 1, overflow: "hidden" }, line.node)
+      )
+    ),
+    { columns: 100 }
+  );
+
+  assert.doesNotMatch(rendered, /thinking \(/);
+  assert.match(rendered, /thought \(2\.0s\)/);
+});

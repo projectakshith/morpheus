@@ -9,7 +9,7 @@ import { buildHeroFeedLines } from "./MatrixIntro";
 import { CyberPulse, OscillatingTiltedBar, TiltedLoadingBar } from "./CyberPulse";
 import { theme } from "../theme";
 import { glyphs, MORPHEUS_MARK } from "../glyphs";
-import { truncateCells } from "../../display/cells";
+import { cellWidth, truncateCells } from "../../display/cells";
 import { describeStep } from "../../display/describeStep";
 import { applyTrail } from "../effects/streamReveal";
 
@@ -21,6 +21,7 @@ export interface BuildFeedOptions {
   expandedThinkingIds?: Set<string>;
   collapsedThinkingIds?: Set<string>;
   matrixQuote?: string;
+  heroTick?: number;
   elapsedSeconds?: number;
   model?: string;
   streamReveal?: {
@@ -228,6 +229,7 @@ export function buildThreadFeedLines({
   expandedThinkingIds,
   collapsedThinkingIds,
   matrixQuote,
+  heroTick,
   model,
   streamReveal,
 }: BuildFeedOptions): FeedLine[] {
@@ -243,7 +245,7 @@ export function buildThreadFeedLines({
         node: <Text>{" ".repeat(leftWidth)}</Text>,
       });
     }
-    lines.push(...buildHeroFeedLines(leftWidth, heroHeight, matrixQuote));
+    lines.push(...buildHeroFeedLines(leftWidth, heroHeight, matrixQuote, heroTick));
   } else {
     lines.push({
       id: "feed_top_pad",
@@ -283,7 +285,8 @@ export function buildThreadFeedLines({
     const timelineSteps = thread.steps.filter((s) => s.type === "thinking" || s.type === "note");
     const thinkingSteps = timelineSteps.filter((s) => s.type === "thinking");
     const toolSteps = thread.steps.filter((s) => s.type === "tool");
-    const activeToolStep = toolSteps.find((s) => s.isRunning);
+    const isThreadRunning = thread.status === "running";
+    const activeToolStep = isThreadRunning ? toolSteps.find((s) => s.isRunning) : undefined;
     const hasFollowingContent =
       timelineSteps.length > 0 ||
       Boolean(activeToolStep) ||
@@ -306,8 +309,8 @@ export function buildThreadFeedLines({
 
     // Collapse completed thoughts into ONE quiet summary row unless explicitly expanded via Tab/click.
     // Running thoughts stay as a single clean live row (expandable via Tab).
-    const completedThinking = thinkingSteps.filter((s) => !s.isRunning);
-    const runningThinking = thinkingSteps.find((s) => s.isRunning);
+    const completedThinking = thinkingSteps.filter((s) => !isThreadRunning || !s.isRunning);
+    const runningThinking = isThreadRunning ? thinkingSteps.find((s) => s.isRunning) : undefined;
     const anyCompletedExpanded = completedThinking.some((s) =>
       expandedThinkingIds ? expandedThinkingIds.has(s.id) : collapsedThinkingIds ? !collapsedThinkingIds.has(s.id) : false
     );
@@ -725,6 +728,8 @@ export function buildThreadFeedLines({
         const note = notes[k];
         if (rowIdx < lines.length && k < availableRows) {
           const orig = lines[rowIdx];
+          const noteText = `${truncateCells(note.text, marginW - 1)} `;
+          const noteWidth = Math.min(marginW + 2, cellWidth(noteText) + 2);
           lines[rowIdx] = {
             ...orig,
             inspectThreadId: orig.inspectThreadId ?? thread.id,
@@ -733,8 +738,8 @@ export function buildThreadFeedLines({
                 <Box width={leftWidth} height={1} overflow="hidden">
                   {orig.node}
                 </Box>
-                <Box position="absolute" right={0} height={1} backgroundColor={theme.bg} paddingLeft={2} overflow="hidden">
-                  <Text color={note.color} wrap="truncate-start">{note.text} </Text>
+                <Box position="absolute" right={0} width={noteWidth} height={1} backgroundColor={theme.bg} paddingLeft={2} overflow="hidden">
+                  <Text color={note.color} wrap="truncate-start">{noteText}</Text>
                 </Box>
               </Box>
             ),
