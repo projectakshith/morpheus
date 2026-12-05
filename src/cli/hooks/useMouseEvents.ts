@@ -35,6 +35,7 @@ export interface MouseEventsOptions {
   onOpenDiagram?: (source: string) => void;
   onInspectThread?: (threadId: string) => void;
   onMouseMove?: (col: number, row: number) => void;
+  enableHover?: boolean;
   themeVersion?: number;
 }
 
@@ -67,6 +68,7 @@ export function useMouseEvents({
   onOpenDiagram,
   onInspectThread,
   onMouseMove,
+  enableHover = false,
   themeVersion,
 }: MouseEventsOptions): void {
   const onOpenToolOutputRef = useRef(onOpenToolOutput);
@@ -86,9 +88,9 @@ export function useMouseEvents({
   useEffect(() => {
     try {
       process.stdout.write(`\x1b]11;${theme.bg}\x07`);
-      // Any-event tracking (1003) enables hover parallax in addition to wheel/click;
-      // fall back to button-event tracking (1002) while the fullscreen intro plays.
-      process.stdout.write(isIntroActive ? "\x1b[?1002h\x1b[?1006h" : "\x1b[?1003h\x1b[?1006h");
+      // Only enable any-event hover tracking (1003) when explicitly requested (idle hero screen);
+      // use button-event tracking (1002) during active sessions to avoid stdin churn.
+      process.stdout.write(enableHover && !isIntroActive ? "\x1b[?1003h\x1b[?1006h" : "\x1b[?1003l\x1b[?1002h\x1b[?1006h");
     } catch {}
 
     const onData = (chunk: Buffer | string) => {
@@ -250,9 +252,18 @@ export function useMouseEvents({
       } catch {}
       process.stdin.off("data", onData);
       process.off("exit", cleanup);
+      process.off("SIGTERM", onSignal);
+      process.off("SIGHUP", onSignal);
+    };
+
+    const onSignal = () => {
+      cleanup();
+      process.exit(0);
     };
 
     process.on("exit", cleanup);
+    process.on("SIGTERM", onSignal);
+    process.on("SIGHUP", onSignal);
     return cleanup;
-  }, [leftWidth, isSplitLayout, isIntroActive, activeModal, themeVersion, offsetX, offsetY]);
+  }, [leftWidth, isSplitLayout, isIntroActive, activeModal, enableHover, themeVersion, offsetX, offsetY]);
 }

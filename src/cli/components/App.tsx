@@ -338,6 +338,7 @@ export function App({
     onOpenFileDiff: openDiffModal,
     onOpenToolOutput: openToolOutput,
     onScrollToolOutput: (delta) => setToolOutputScroll((prev) => Math.max(0, prev + delta)),
+    enableHover: !REDUCED_MOTION && !isIntroActive && threads.length === 0 && activeModal === "none" && viewMode === "chat",
     onMouseMove: (col, row) => {
       const nx = Math.max(-1, Math.min(1, (col / Math.max(1, leftWidth)) * 2 - 1));
       const ny = Math.max(-1, Math.min(1, ((row - 2) / Math.max(1, effectiveFeedHeight)) * 2 - 1));
