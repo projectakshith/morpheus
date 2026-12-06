@@ -38,6 +38,28 @@ test("Tools: write_file and read_file", async (t) => {
     assert.match(res.output, /File revision sha256:/);
   });
 
+  await t.test("read_file revision hashes the raw file bytes", async () => {
+    const bytes = Buffer.from([0x61, 0xff, 0x62]);
+    await fs.writeFile(targetFile, bytes);
+    const res = await readFile({ filePath: targetFile });
+    assert.equal(res.metadata?.revision, createHash("sha256").update(bytes).digest("hex"));
+  });
+
+  await t.test("overwrite rejects empty and prefix revisions", async () => {
+    await fs.writeFile(targetFile, "current\n");
+    await assert.rejects(writeFile({ filePath: targetFile, content: "bad\n", expectedHash: "" }), /full 64-character SHA-256/);
+    await assert.rejects(writeFile({ filePath: targetFile, content: "bad\n", expectedHash: "a" }), /full 64-character SHA-256/);
+    assert.equal(await fs.readFile(targetFile, "utf8"), "current\n");
+  });
+
+  await t.test("overwrite rejects a stale read and preserves the user's save", async () => {
+    await fs.writeFile(targetFile, "agent saw this\n");
+    const revision = (await readFile({ filePath: targetFile })).metadata?.revision as string;
+    await fs.writeFile(targetFile, "user saved this\n");
+    await assert.rejects(writeFile({ filePath: targetFile, content: "agent overwrite\n", expectedHash: revision }), /Stale write rejected/);
+    assert.equal(await fs.readFile(targetFile, "utf8"), "user saved this\n");
+  });
+
   await t.test("read_file defaults to a focused page and supports explicit paging", async () => {
     const manyLines = Array.from({ length: 400 }, (_, i) => `line ${i + 1}`).join("\n");
     await fs.writeFile(targetFile, manyLines, "utf-8");
@@ -87,6 +109,15 @@ test("atomic file commits reject a concurrent stale snapshot", async () => {
   const rejected = outcomes.find((result) => result.status === "rejected");
   assert.match(String(rejected?.status === "rejected" ? rejected.reason : ""), /changed since it was read/);
   assert.ok(["first\n", "second\n"].includes(await fs.readFile(target, "utf8")));
+  await fs.rm(tmpDir, { recursive: true, force: true });
+});
+
+test("atomic file commits reject a path created after an absence snapshot", async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "morpheus-atomic-absent-"));
+  const target = path.join(tmpDir, "appeared.txt");
+  await fs.writeFile(target, "user-created\n");
+  await assert.rejects(commitFileSnapshot(target, "agent-created\n", null), /changed since it was read/);
+  assert.equal(await fs.readFile(target, "utf8"), "user-created\n");
   await fs.rm(tmpDir, { recursive: true, force: true });
 });
 
@@ -145,7 +176,7 @@ test("Tools: edit_file uses exact literal matching", async (t) => {
           filePath: targetFile,
           oldString: "const greeting = 'hello world';",
           newString: "const greeting = 'hi';",
-          expectedHash: "deadbeef0000",
+          expectedHash: "deadbeef00000000000000000000000000000000000000000000000000000000",
         });
       },
       /Stale edit rejected/

@@ -68,8 +68,9 @@ export async function readFile(
     return { output: result.content };
   }
 
-  const raw = await fs.readFile(fullPath, "utf-8");
-  const revision = createHash("sha256").update(raw).digest("hex");
+  const rawBytes = await fs.readFile(fullPath);
+  const raw = rawBytes.toString("utf-8");
+  const revision = createHash("sha256").update(rawBytes).digest("hex");
   const lines = raw.split("\n");
 
   const offset = Math.max(1, params.offset ?? 1);
