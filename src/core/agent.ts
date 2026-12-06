@@ -336,6 +336,7 @@ export async function runAgent(
   };
 
   const logger = new SessionLogger();
+  let requestPurpose: RequestPurpose = "model_step";
   const operator = new Operator({
     model: options.model,
     reasoningEffort: options.reasoningEffort,
@@ -343,7 +344,7 @@ export async function runAgent(
     baseURL: options.baseURL,
     isLocal: options.isLocal,
     promptCacheKey: options.promptCacheKey ?? randomUUID(),
-    onRequestDiagnostic: record => logger.logRequest(record),
+    onRequestDiagnostic: record => logger.logRequest(record, requestPurpose),
   });
   await operator.resolveModelContext(options.abortSignal);
   const noteRefusal = (
@@ -649,6 +650,7 @@ export async function runAgent(
     try {
       while (true) {
         try {
+          requestPurpose = retriedWithoutOldHistory ? "context_recovery" : "model_step";
           const stream = operator.chatStream({
             system: currentSystemPrompt,
             messages: requestMessages,
@@ -1269,6 +1271,7 @@ export async function runAgent(
 
     try {
       if (!finalPrepared.fits) throw new Error("Required context exceeds the model capacity even after projection; original session results are preserved.");
+      requestPurpose = "synthesis";
       const finalStream = operator.chatStream({
         system: currentSystemPrompt,
         messages: compactedMessages,
