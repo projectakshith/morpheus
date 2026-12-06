@@ -54,6 +54,9 @@ interface AccumulatedToolCall {
   arguments: string;
 }
 
+const MAX_TOOL_CALLS_PER_RESPONSE = 128;
+const MAX_TOOL_ARGUMENT_BYTES = 1024 * 1024;
+
 function resolveContextSize(configured: number | undefined, fallback: number): number {
   const fromEnv = process.env.MORPHEUS_NUM_CTX
     ? Number(process.env.MORPHEUS_NUM_CTX)
@@ -173,7 +176,10 @@ export function flushAccumulatedToolCalls(
   toolCallsByIndex: Map<number, AccumulatedToolCall>
 ): StreamEvent[] {
   const events: StreamEvent[] = [];
-  for (const [_, tc] of toolCallsByIndex.entries()) {
+  const seenIds = new Set<string>();
+  for (const tc of toolCallsByIndex.values()) {
+    if (tc.id && seenIds.has(tc.id)) throw new Error("[Operator] Duplicate tool call ID in provider response");
+    if (tc.id) seenIds.add(tc.id);
     events.push({
       type: "tool_call",
       toolCall: {
@@ -440,7 +446,7 @@ export class Operator {
     let usageSeen = false;
 
     try {
-      while (true) {
+      stream: while (true) {
         const { done, value } = await reader.read();
         buffer += decoder.decode(value ?? new Uint8Array(), { stream: !done });
         if (done) {
@@ -456,18 +462,9 @@ export class Operator {
 
           const dataStr = trimmed.slice(5).trim();
           if (dataStr === "[DONE]") {
-            if (!usageSeen) yield { type: "usage", usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0, reported: false } };
-            if (lastFinishReason === "length") {
-              toolCallsByIndex.clear();
-            } else {
-              for (const event of flushAccumulatedToolCalls(toolCallsByIndex)) {
-                yield event;
-              }
-            }
-            if (!lastFinishReason) yield { type: "finish", finishReason: "stop" };
-            return;
+            if (!lastFinishReason && toolCallsByIndex.size === 0) lastFinishReason = "stop";
+            break stream;
           }
-
           let parsed: any;
           try {
             parsed = JSON.parse(dataStr);
@@ -522,12 +519,21 @@ export class Operator {
               for (const tc of delta.tool_calls) {
                 const idx = tc.index ?? 0;
                 if (!toolCallsByIndex.has(idx)) {
+                  if (toolCallsByIndex.size >= MAX_TOOL_CALLS_PER_RESPONSE) {
+                    throw new Error(`[Operator] Stream exceeded the ${MAX_TOOL_CALLS_PER_RESPONSE} tool-call limit`);
+                  }
                   toolCallsByIndex.set(idx, { id: "", name: "", arguments: "" });
                 }
                 const current = toolCallsByIndex.get(idx)!;
                 if (tc.id) current.id = tc.id;
                 if (tc.function?.name) current.name += tc.function.name;
-                if (tc.function?.arguments) current.arguments += tc.function.arguments;
+                if (tc.function?.arguments) {
+                  current.arguments += tc.function.arguments;
+                  if (Buffer.byteLength(current.arguments, "utf8") > MAX_TOOL_ARGUMENT_BYTES) {
+                    toolCallsByIndex.delete(idx);
+                    throw new Error(`[Operator] Tool-call arguments exceeded ${MAX_TOOL_ARGUMENT_BYTES} bytes`);
+                  }
+                }
               }
             }
           }
@@ -536,29 +542,19 @@ export class Operator {
             lastFinishReason = choice.finish_reason;
           }
 
-          if (choice.finish_reason === "tool_calls" || choice.finish_reason === "function_call") {
-            for (const event of flushAccumulatedToolCalls(toolCallsByIndex)) {
-              yield event;
-            }
-          }
-          if (choice.finish_reason) {
-            yield { type: "finish", finishReason: choice.finish_reason };
-          }
         }
 
         if (done) break;
       }
 
-      if (toolCallsByIndex.size > 0) {
-        if (lastFinishReason === "length") {
-          toolCallsByIndex.clear();
-        } else {
-          for (const event of flushAccumulatedToolCalls(toolCallsByIndex)) {
-            yield event;
-          }
-        }
-      }
+      // A choice finish reason is provider completion metadata. EOF alone is not.
+      // Wait until the body ended cleanly so a later transport error cannot commit calls.
       if (!usageSeen) yield { type: "usage", usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0, reported: false } };
+      if (!lastFinishReason) throw new Error("[Operator] Stream ended before a terminal finish reason or [DONE] marker");
+      if (lastFinishReason === "tool_calls" || lastFinishReason === "function_call") {
+        yield* flushAccumulatedToolCalls(toolCallsByIndex);
+      }
+      yield { type: "finish", finishReason: lastFinishReason };
     } finally {
       reader.releaseLock();
     }
