@@ -4,6 +4,7 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { createHash } from "node:crypto";
 import type { ChatMessage } from "../src/core/types";
 
 /* The session logger writes under $HOME, so point it at a temp dir before loading the agent. */
@@ -193,7 +194,10 @@ test("Agent counts the latest provider usage snapshot once per request", async (
     { usage: { prompt_tokens: 300, completion_tokens: 5, total_tokens: 305 } },
   ];
   let calls = 0;
-  globalThis.fetch = (async () => sse(calls++ === 0 ? first : second)) as typeof fetch;
+  globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
+    if (init?.method === "GET") return new Response(null, { status: 404 });
+    return sse(calls++ === 0 ? first : second);
+  }) as typeof fetch;
 
   const result = await runAgent("inspect the workspace", [], {
     cwd: workspace,
@@ -377,6 +381,7 @@ test("Agent treats failed verification output as progress and retries it after e
       filePath: "verify-me.ts",
       oldString: "export const answer = 1;",
       newString: "export const answer = 2;",
+      expectedHash: createHash("sha256").update("export const answer = 1;\n").digest("hex"),
     }),
     toolCall("verify-again", "bash", { command: "node --test missing.test.js" }),
     text("The targeted verification completed after the edit."),
@@ -609,7 +614,7 @@ test("Agent accepts empty file content and empty replacement text", async () => 
   scriptModel([
     multipleToolCalls([
       { id: "empty-file", name: "write_file", args: { filePath: "empty-file.txt", content: "" } },
-      { id: "delete-text", name: "edit_file", args: { filePath: "delete-text.txt", oldString: "remove me", newString: "" } },
+      { id: "delete-text", name: "edit_file", args: { filePath: "delete-text.txt", oldString: "remove me", newString: "", expectedHash: createHash("sha256").update("remove me").digest("hex") } },
     ]),
     text("Cleared both files."),
   ]);
@@ -653,7 +658,7 @@ test("Agent does not start a later read batch across a write barrier", async () 
   scriptModel([
     multipleToolCalls([
       { id: "before", name: "read_file", args: { filePath: "ordered.txt" } },
-      { id: "mutation", name: "write_file", args: { filePath: "ordered.txt", content: "after" } },
+      { id: "mutation", name: "write_file", args: { filePath: "ordered.txt", content: "after", expectedHash: createHash("sha256").update("before").digest("hex") } },
       { id: "after", name: "read_file", args: { filePath: "ordered.txt" } },
       { id: "other", name: "read_file", args: { filePath: "big.ts" } },
     ]),
@@ -670,7 +675,7 @@ test("Agent bounds large edit output and retains capture metadata", async () => 
   const newString = Array.from({ length: 1500 }, (_, i) => `after ${i}`).join("\n");
   fs.writeFileSync(path.join(workspace, "large-edit.txt"), oldString);
   scriptModel([
-    toolCall("large-edit", "edit_file", { filePath: "large-edit.txt", oldString, newString }),
+    toolCall("large-edit", "edit_file", { filePath: "large-edit.txt", oldString, newString, expectedHash: createHash("sha256").update(oldString).digest("hex") }),
     text("Applied the edit."),
   ]);
   let metadata: Record<string, unknown> | undefined;

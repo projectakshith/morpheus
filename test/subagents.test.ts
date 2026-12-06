@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { createHash } from "node:crypto";
 import { createTools } from "../src/tools/index";
 import { createSubagentRunnerOptions, resolveSubagentOptions } from "../src/core/subagents";
 
@@ -28,7 +29,11 @@ test("scoped implementation workers can edit only allowlisted files without fuzz
   assert.match(typeof symlinkWrite === "string" ? symlinkWrite : symlinkWrite.output, /symbolic link/);
   assert.equal(await fs.readFile(outside, "utf8"), "leave me alone\n");
 
-  const allowed = await tools.write_file.execute({ filePath: "allowed.ts", content: "export const value = 2;\n" }, cwd);
+  const allowed = await tools.write_file.execute({
+    filePath: "allowed.ts",
+    content: "export const value = 2;\n",
+    expectedHash: createHash("sha256").update("export const value = 1;\n").digest("hex"),
+  }, cwd);
   assert.match(typeof allowed === "string" ? allowed : allowed.output, /Successfully wrote/);
   assert.equal(await fs.readFile(path.join(cwd, "allowed.ts"), "utf8"), "export const value = 2;\n");
   await fs.rm(cwd, { recursive: true, force: true });
