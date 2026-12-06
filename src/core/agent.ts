@@ -15,6 +15,7 @@ import { loadSecurityState, formatSecurityStateBlock } from "./securityState";
 import { identifyMessages, prepareHistoryContext, formatTaskState, type TaskState } from "./history";
 import { createHistoryTools } from "./historyTools";
 import { SessionLogger } from "./logger";
+import { resolveModelContext } from "../provider/modelContext";
 import { isToolError, formatError } from "../utils/errors";
 import { tryExtractTextToolCalls } from "../utils/toolExtraction";
 import { isConversationalStall } from "./stallGuard";
@@ -333,8 +334,10 @@ export async function runAgent(
   };
 
   const logger = new SessionLogger();
+  const numCtx = await resolveModelContext(options.baseURL, options.model, options.abortSignal);
   const operator = new Operator({
     model: options.model,
+    numCtx,
     reasoningEffort: options.reasoningEffort,
     apiKey: options.apiKey,
     baseURL: options.baseURL,
