@@ -57,6 +57,7 @@ test("shouldExtendStepBudget manages step runway extension safely against token 
   /* Model is nearing step horizon and token usage is safe -> should extend */
   assert.equal(
     shouldExtendStepBudget({
+      stepMadeProgress: true,
       stepCount: 24,
       maxSteps: 25,
       hardMaxSteps: DEFAULT_HARD_MAX_STEPS,
@@ -66,9 +67,19 @@ test("shouldExtendStepBudget manages step runway extension safely against token 
     true
   );
 
+  assert.equal(shouldExtendStepBudget({
+    stepMadeProgress: false,
+    stepCount: 24,
+    maxSteps: 25,
+    hardMaxSteps: DEFAULT_HARD_MAX_STEPS,
+    totalTokens: 25_000,
+    tokenSafetyCeiling,
+  }), false);
+
   /* User explicitly locked step count -> should not extend */
   assert.equal(
     shouldExtendStepBudget({
+      stepMadeProgress: true,
       userSpecifiedMaxSteps: 10,
       stepCount: 9,
       maxSteps: 10,
@@ -82,6 +93,7 @@ test("shouldExtendStepBudget manages step runway extension safely against token 
   /* Max steps reached hard ceiling -> should not extend */
   assert.equal(
     shouldExtendStepBudget({
+      stepMadeProgress: true,
       stepCount: 49,
       maxSteps: DEFAULT_HARD_MAX_STEPS,
       hardMaxSteps: DEFAULT_HARD_MAX_STEPS,
@@ -94,6 +106,7 @@ test("shouldExtendStepBudget manages step runway extension safely against token 
   /* Token usage reached context safety ceiling -> should not extend */
   assert.equal(
     shouldExtendStepBudget({
+      stepMadeProgress: true,
       stepCount: 24,
       maxSteps: 25,
       hardMaxSteps: DEFAULT_HARD_MAX_STEPS,

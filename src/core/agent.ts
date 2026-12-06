@@ -589,7 +589,6 @@ export async function runAgent(
   let maxSteps = calculateInitialStepBudget({ prompt, userSpecifiedMaxSteps });
   const hardMaxSteps = userSpecifiedMaxSteps ?? DEFAULT_HARD_MAX_STEPS;
   const tokenSafetyCeiling = operator.getContextSafetyLimit();
-  let hasModifiedFiles = false;
   let callGuard = new ToolCallGuard(cwd);
   let consecutiveNoProgressSteps = 0;
   const usefulResultFingerprints = new Set<string>();
@@ -1162,15 +1161,6 @@ export async function runAgent(
       await logger.logToolResult(stepCount, toolName, outputStr, isError);
       if (options.abortSignal?.aborted) wasAborted = true;
 
-      if (toolExecuted && !isError && (toolName === "edit_file" || toolName === "write_file") &&
-        typeof parsedArgs.filePath === "string") {
-        const targetPath = path.resolve(cwd, parsedArgs.filePath);
-        const relativePath = path.relative(cwd, targetPath);
-        const isInsideWorkspace =
-          relativePath !== ".." && !relativePath.startsWith(`..${path.sep}`) && !path.isAbsolute(relativePath);
-        if (isInsideWorkspace && toolChanged) hasModifiedFiles = true;
-      }
-
       if (isError) {
         const stableOutput = outputStr.replace(/tool_\d+_[a-z0-9]+\.log/g, "tool_<id>.log");
         const signature = `${toolName}:${stableOutput}`;
@@ -1184,7 +1174,6 @@ export async function runAgent(
       } else {
         consecutiveErrors = 0;
       }
-      if (deferredPermission) stepMadeProgress = true;
 
       workingMessages.push({
         role: "tool",
@@ -1225,7 +1214,7 @@ export async function runAgent(
     if (
       shouldExtendStepBudget({
         userSpecifiedMaxSteps,
-        hasModifiedFiles,
+        stepMadeProgress,
         stepCount,
         maxSteps,
         hardMaxSteps,
