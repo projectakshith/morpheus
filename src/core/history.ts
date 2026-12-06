@@ -41,6 +41,8 @@ export interface HistoryCheckpoint {
 export interface RequestHistoryFallback {
   messages: ChatMessage[];
   throughId: string;
+  /** Request route that rejected the full archive. Older unkeyed snapshots are ignored. */
+  routeKey?: string;
 }
 
 export function identifyMessages(messages: ChatMessage[]): ChatMessage[] {

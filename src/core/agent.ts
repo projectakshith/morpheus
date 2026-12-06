@@ -543,7 +543,10 @@ export async function runAgent(
   await logger.init(prompt, cwd, operator.getModel(), runTokenBudget, options.sessionId);
 
   let lastEstimatedInputTokens = 0;
-  let fallbackHistoryBase = options.requestHistoryFallback?.messages;
+  const requestRouteKey = JSON.stringify([operator.getBaseURL(), operator.getModel(), operator.getNumCtx()]);
+  let fallbackHistoryBase = options.requestHistoryFallback?.routeKey === requestRouteKey
+    ? options.requestHistoryFallback.messages
+    : undefined;
   let fallbackHistoryWorkingIndex = 0;
   if (fallbackHistoryBase && options.requestHistoryFallback) {
     const throughIndex = workingMessages.findIndex(message => message.id === options.requestHistoryFallback!.throughId);
@@ -726,7 +729,7 @@ export async function runAgent(
           fallbackHistoryBase = reduced;
           fallbackHistoryWorkingIndex = workingMessages.length;
           const throughId = workingMessages.at(-1)?.id;
-          if (throughId) options.onRequestHistoryFallback?.({ messages: reduced, throughId });
+          if (throughId) options.onRequestHistoryFallback?.({ messages: reduced, throughId, routeKey: requestRouteKey });
           options.onNarration?.("The provider rejected the full conversation history. Retrying once with the latest exchange; saved history is unchanged.");
           assistantContent = "";
           toolCalls.length = 0;
