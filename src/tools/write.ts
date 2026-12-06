@@ -31,6 +31,9 @@ export async function writeFile(
   const beforeHash = previousContent === undefined
     ? null
     : createHash("sha256").update(previousContent).digest("hex");
+  if (beforeHash && !params.expectedHash) {
+    throw new Error("Existing file overwrite requires expectedHash from a recent read_file result. Re-read before writing.");
+  }
   if (params.expectedHash && (!beforeHash || !beforeHash.startsWith(params.expectedHash.trim().toLowerCase()))) {
     throw new Error("Stale write rejected: file does not match expectedHash. Re-read before writing.");
   }
@@ -49,7 +52,7 @@ export function createWriteTool(cwd: string = process.cwd(), allowFallback = fal
   return {
     name: "write_file",
     description:
-      "Create a new file or completely overwrite an existing file. Automatically creates any missing parent directories.",
+      "Create a new file or completely overwrite an existing file. Existing files require expectedHash copied from a recent read_file result. Automatically creates any missing parent directories.",
     parameters: {
       type: "object",
       properties: {
@@ -63,7 +66,7 @@ export function createWriteTool(cwd: string = process.cwd(), allowFallback = fal
         },
         expectedHash: {
           type: "string",
-          description: "Optional sha256 prefix of the existing file snapshot; rejects stale writes.",
+          description: "Required sha256 revision from read_file when overwriting an existing file; rejects stale writes.",
         },
       },
       required: ["filePath", "content"],

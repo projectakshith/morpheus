@@ -25,7 +25,8 @@ test("Tools: write_file and read_file", async (t) => {
     });
     assert.match(res.output, /Successfully wrote/);
     assert.equal(res.metadata?.changed, true);
-    const repeated = await writeFile({ filePath: targetFile, content: "line one\nline two\nline three" });
+    const revision = (await readFile({ filePath: targetFile })).metadata?.revision as string;
+    const repeated = await writeFile({ filePath: targetFile, content: "line one\nline two\nline three", expectedHash: revision });
     assert.equal(repeated.metadata?.changed, false, "same-content overwrites are not workspace progress");
   });
 
@@ -34,6 +35,7 @@ test("Tools: write_file and read_file", async (t) => {
     assert.match(res.output, /1: line one/);
     assert.match(res.output, /2: line two/);
     assert.match(res.output, /3: line three/);
+    assert.match(res.output, /File revision sha256:/);
   });
 
   await t.test("read_file defaults to a focused page and supports explicit paging", async () => {
@@ -99,10 +101,12 @@ test("Tools: edit_file uses exact literal matching", async (t) => {
   );
 
   await t.test("exact string replacement", async () => {
+    const revision = (await readFile({ filePath: targetFile })).metadata?.revision as string;
     const res = await editFile({
       filePath: targetFile,
       oldString: "const greeting = 'hi';",
       newString: "const greeting = 'hello world';",
+      expectedHash: revision,
     });
     assert.match(res.output, /Successfully applied edits/);
 
@@ -112,19 +116,23 @@ test("Tools: edit_file uses exact literal matching", async (t) => {
 
   await t.test("rejects a similar but absent anchor without changing the file", async () => {
     const before = await fs.readFile(targetFile, "utf-8");
+    const revision = (await readFile({ filePath: targetFile })).metadata?.revision as string;
     await assert.rejects(editFile({
       filePath: targetFile,
       oldString: "  return greetng;",
       newString: "  return greeting.toUpperCase();",
+      expectedHash: revision,
     }), /oldString not found/);
     assert.equal(await fs.readFile(targetFile, "utf-8"), before);
   });
 
   await t.test("replacement tokens are inserted literally", async () => {
+    const revision = (await readFile({ filePath: targetFile })).metadata?.revision as string;
     const res = await editFile({
       filePath: targetFile,
       oldString: "const greeting = 'hello world';",
       newString: "const greeting = '$& $$ $` $\u0027';",
+      expectedHash: revision,
     });
     assert.match(res.output, /Successfully applied edits/);
     assert.match(await fs.readFile(targetFile, "utf-8"), /const greeting = '\$& \$\$ \$` \$\u0027';/);

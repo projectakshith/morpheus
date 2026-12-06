@@ -34,7 +34,9 @@ export async function editFile(
   const raw = await fs.readFile(fullPath, "utf-8");
   const beforeHash = createHash("sha256").update(raw).digest("hex");
 
-  if (params.expectedHash) {
+  if (!params.expectedHash) {
+    throw new Error("Editing an existing file requires expectedHash from a recent read_file result. Re-read before editing.");
+  } else {
     const cleanExpected = params.expectedHash.trim().toLowerCase();
     const matches = beforeHash.toLowerCase().startsWith(cleanExpected);
     if (!matches) {
@@ -119,7 +121,7 @@ export function createEditTool(cwd: string = process.cwd(), allowFallback = fals
         },
         expectedHash: {
           type: "string",
-          description: "Optional sha256 prefix of the file prior to editing. Rejects if file changed on disk.",
+          description: "Required sha256 revision from read_file. Rejects if file changed on disk.",
         },
       },
       required: ["filePath", "oldString", "newString"],

@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { createHash } from "node:crypto";
 import { resolvePath, exists } from "../utils/filesystem";
 import { similarity } from "../utils/levenshtein";
 import { truncateOutput } from "./construct";
@@ -68,6 +69,7 @@ export async function readFile(
   }
 
   const raw = await fs.readFile(fullPath, "utf-8");
+  const revision = createHash("sha256").update(raw).digest("hex");
   const lines = raw.split("\n");
 
   const offset = Math.max(1, params.offset ?? 1);
@@ -84,8 +86,8 @@ export async function readFile(
       ? `\n\n[Lines ${offset}-${Math.min(offset + limit - 1, lines.length)} of ${lines.length} shown. Use offset=${offset + limit} to read more]`
       : "";
 
-  const result = await truncateOutput(`${numbered}${pagination}`, { toolName: "read_file", maxBytes: maxOutputBytes });
-  return { output: result.content };
+  const result = await truncateOutput(`${numbered}${pagination}\n\nFile revision sha256: ${revision}`, { toolName: "read_file", maxBytes: maxOutputBytes });
+  return { output: result.content, metadata: { revision } };
 }
 
 export function createReadTool(
@@ -95,7 +97,7 @@ export function createReadTool(
   return {
     name: "read_file",
     description:
-      "Read a targeted file range with 1-indexed line numbers. Defaults to 160 lines (max 800); use outline_code or grep_code to locate likely files and symbols, then read_file with offset/limit for exact implementation details. Page further only when the task needs it. Use list_dir for a scoped directory tree.",
+      "Read a targeted file range with 1-indexed line numbers. The output includes the full file revision SHA-256; pass it as expectedHash to write_file or edit_file. Defaults to 160 lines (max 800); use outline_code or grep_code to locate likely files and symbols, then read_file with offset/limit for exact implementation details. Page further only when the task needs it. Use list_dir for a scoped directory tree.",
     parameters: {
       type: "object",
       properties: {
