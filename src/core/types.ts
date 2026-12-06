@@ -111,6 +111,7 @@ export type AgentStopReason =
   | "token_budget"
   | "context_limit"
   | "step_limit"
+  | "output_limit"
   | "loop_guard"
   | "truncated_tool"
   | "refused";

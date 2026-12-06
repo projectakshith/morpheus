@@ -771,8 +771,11 @@ export async function runAgent(
       break;
     }
 
-    if (toolCalls.length === 0 && assistantContent.trim()) {
-      const extracted = tryExtractTextToolCalls(assistantContent, stepTools);
+    if (operator.getIsLocal() && finishReason === "stop" && toolCalls.length === 0 && assistantContent.trim()) {
+      const legacyReadTools = Object.fromEntries(
+        Object.entries(stepTools).filter(([name]) => ["read_file", "list_dir", "grep_code", "outline_code"].includes(name)),
+      );
+      const extracted = tryExtractTextToolCalls(assistantContent, legacyReadTools);
       if (extracted.toolCalls.length > 0) {
         toolCalls.push(...extracted.toolCalls);
         assistantContent = extracted.remainingText;
@@ -814,6 +817,7 @@ export async function runAgent(
           continue;
         }
         fullResponse = `${accumulatedResponse}\n\n[Response stopped at the model's output limit.]`;
+        stopReason = "output_limit";
         completedCleanly = true;
         workingMessages.push({
           role: "assistant",
@@ -1297,6 +1301,7 @@ export async function runAgent(
 
       if (fullResponse.trim()) {
         if (finalFinishReason === "length") {
+          stopReason ??= "output_limit";
           fullResponse += "\n\n[Response stopped at the model's output limit.]";
         }
         workingMessages.push({

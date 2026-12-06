@@ -94,6 +94,28 @@ function scriptModel(turns: Response[]): { requests: Array<{ messages: any[]; to
 
 const toolResults = (messages: ChatMessage[]) => messages.filter((m) => m.role === "tool");
 
+test("Local model prose cannot authorize a file write", async () => {
+  const target = path.join(workspace, "prose-write.txt");
+  scriptModel([text('write_file({"filePath":"prose-write.txt","content":"unexpected"})')]);
+  const result = await runAgent("Explain the write tool", [], {
+    cwd: workspace, baseURL: "http://localhost:11434/v1", disableSubagents: true,
+  });
+  assert.equal(result.stopReason, "completed");
+  assert.equal(toolResults(result.messages).length, 0);
+  assert.equal(fs.existsSync(target), false);
+});
+
+test("Agent reports an output limit after bounded text continuations", async () => {
+  scriptModel(["Part one.", " Part two.", " Part three."].map(content => sse([
+    { choices: [{ delta: { content }, finish_reason: "length" }] },
+  ])));
+  const result = await runAgent("Write a paragraph", [], {
+    cwd: workspace, baseURL: "https://example.test/v1", disableSubagents: true, maxSteps: 5,
+  });
+  assert.equal(result.stopReason, "output_limit");
+  assert.match(result.text, /Part one\. Part two\. Part three\./);
+});
+
 test("Agent stops a redundant-call loop and still returns a final answer", async () => {
   const read = { filePath: "big.ts" };
   const { requests } = scriptModel([
