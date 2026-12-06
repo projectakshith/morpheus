@@ -38,6 +38,19 @@ test("calculateInitialStepBudget assigns generous runway without keyword guessin
   );
 });
 
+test("calculateInitialStepBudget rejects invalid configured step limits", () => {
+  for (const value of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.throws(
+      () => calculateInitialStepBudget({ userSpecifiedMaxSteps: value }),
+      RangeError
+    );
+    assert.throws(
+      () => calculateInitialStepBudget({ defaultMaxSteps: value }),
+      RangeError
+    );
+  }
+});
+
 test("shouldExtendStepBudget manages step runway extension safely against token safety limits", () => {
   const tokenSafetyCeiling = 100_000;
 

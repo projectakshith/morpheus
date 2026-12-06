@@ -20,9 +20,16 @@ export interface StepBudgetOptions {
  * Never uses regex keyword guessing or artificial 5/12 step cutoffs. */
 export function calculateInitialStepBudget(options: StepBudgetOptions): number {
   if (options.userSpecifiedMaxSteps !== undefined) {
-    return options.userSpecifiedMaxSteps;
+    return validateStepLimit(options.userSpecifiedMaxSteps, "userSpecifiedMaxSteps");
   }
-  return options.defaultMaxSteps ?? DEFAULT_MAX_STEPS;
+  return validateStepLimit(options.defaultMaxSteps ?? DEFAULT_MAX_STEPS, "defaultMaxSteps");
+}
+
+function validateStepLimit(value: number, name: string): number {
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    throw new RangeError(`${name} must be a positive safe integer`);
+  }
+  return value;
 }
 
 export interface StepExtensionParams {
