@@ -91,9 +91,12 @@ function reduceHistoryAfterBadRequest(messages: ChatMessage[]): ChatMessage[] {
   return messages.slice(start);
 }
 
-function isBadRequestError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
-  return /(?:\b400\b|bad request|invalid[_ ]request|request body is not valid json)/i.test(message);
+function isHistorySizeError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const match = /^\[Operator HTTP (400|413|422)\]\s*([\s\S]*)/.exec(error.message);
+  if (!match) return false;
+  return match[1] === "413" ||
+    /context_length_exceeded|maximum context length|context (?:window|length) (?:exceeded|is too small)|(?:request|payload|prompt|input) (?:body |is )?too (?:large|long)/i.test(match[2]);
 }
 
 const WORKSPACE_TOOLS = new Set([
@@ -720,7 +723,7 @@ export async function runAgent(
           }
         } catch (err: unknown) {
           const reduced = reduceHistoryAfterBadRequest(compactedMessages);
-          const canRetry = !retriedWithoutOldHistory && !receivedProviderEvent && isBadRequestError(err) &&
+          const canRetry = !retriedWithoutOldHistory && !receivedProviderEvent && isHistorySizeError(err) &&
             Buffer.byteLength(JSON.stringify(reduced), "utf8") < Buffer.byteLength(JSON.stringify(compactedMessages), "utf8");
           if (!canRetry) throw err;
 
