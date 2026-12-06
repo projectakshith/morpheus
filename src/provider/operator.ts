@@ -5,6 +5,7 @@ import type {
   ToolDefinition,
   TokenUsage,
 } from "../core/types";
+import { resolveModelContext as lookupModelContext } from "./modelContext";
 
 export interface OperatorConfig {
   apiKey?: string;
@@ -197,12 +198,17 @@ export class Operator {
   private defaultHeaders: Record<string, string>;
   private isLocal: boolean;
   private numCtx: number;
+  private contextLimitExplicit: boolean;
   private maxRetries: number;
   private retryBaseDelayMs: number;
   private promptCacheKey?: string;
   private onRequestDiagnostic?: OperatorConfig["onRequestDiagnostic"];
 
   constructor(config: OperatorConfig = {}) {
+    const envContext = process.env.MORPHEUS_NUM_CTX ? Number(process.env.MORPHEUS_NUM_CTX) : undefined;
+    this.contextLimitExplicit =
+      (typeof config.numCtx === "number" && Number.isSafeInteger(config.numCtx) && config.numCtx > 0) ||
+      (typeof envContext === "number" && Number.isSafeInteger(envContext) && envContext > 0);
     this.maxRetries = Math.max(0, config.maxRetries ?? 3);
     this.retryBaseDelayMs = Math.max(0, config.retryBaseDelayMs ?? 1000);
     this.promptCacheKey = config.promptCacheKey;
@@ -295,6 +301,13 @@ export class Operator {
   }
 
   getNumCtx(): number {
+    return this.numCtx;
+  }
+
+  async resolveModelContext(signal?: AbortSignal): Promise<number> {
+    if (this.contextLimitExplicit) return this.numCtx;
+    const context = await lookupModelContext(this.baseURL, this.model, signal);
+    if (context !== undefined) this.numCtx = context;
     return this.numCtx;
   }
 
