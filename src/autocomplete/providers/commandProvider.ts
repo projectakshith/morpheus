@@ -36,6 +36,7 @@ const BUILTIN_COMMANDS: CommandDef[] = [
   { name: "/steer", description: "Provide mid-turn steering guidance to the active agent run", aliases: ["/intervene", "/guide"], hasArgs: true },
   { name: "/cua", description: "Configure and check Cua Driver computer use", hasArgs: true },
   { name: "/autopilot", description: "Run unattended with the lid closed", hasArgs: true },
+  { name: "/research", description: "Research a question using public sources", hasArgs: true },
   { name: "/awake", description: "Keep the Mac awake for 2 hours, a custom duration, or forever", hasArgs: true },
   { name: "/attack", description: "Declare an authorized engagement and switch to attack view", hasArgs: true },
   { name: "/refusal", description: "Activate refusal nullification system prompt (MORPHEUS-SYSTEM-PROMPT)", aliases: ["/refusal"], hasArgs: true },

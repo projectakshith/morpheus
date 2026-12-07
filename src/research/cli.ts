@@ -55,7 +55,7 @@ export async function runResearchCLI(argv: string[], options: ResearchCLIOptions
     return 0;
   }
 
-  const question = positionals.join(" ").trim();
+  const question = (action === "start" ? positionals.slice(1) : positionals).join(" ").trim();
   const adapters = options.adapters ?? await loadAdapters(values);
   const jobId = action === "resume" ? id : (await jobs.create({ goal: question, workspaceId: "public-web" })).id;
   progress(`Research job ${jobId}`);

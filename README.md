@@ -76,6 +76,8 @@ Background jobs default to guarded access. Use `--full-access` to select full ac
 
 ### Standalone research
 
+Inside a Morpheus session, run `/research <question>` to use the session's selected model and see the report in the conversation.
+
 ```bash
 morpheus research "What changed in the latest Node.js LTS release?"
 morpheus research status <job-id>
