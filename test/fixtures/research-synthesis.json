@@ -1,0 +1,14 @@
+{
+  "claims": [
+    {
+      "text": "The captured sample supports this finding.",
+      "citations": [
+        {
+          "sourceId": "src_fixture_example",
+          "quote": "A verbatim sentence from the captured source."
+        }
+      ]
+    }
+  ],
+  "openQuestions": ["The fixture does not establish whether the finding generalizes."]
+}
