@@ -74,6 +74,19 @@ morpheus autopilot stop [id]
 
 Background jobs default to guarded access. Use `--full-access` to select full access for a particular job. Progress, checkpoints, events, and the final result are saved under `~/.morpheus/autopilot/<id>/`. Use `--max-steps`, `--max-cycles`, `--max-tokens`, and `--hours` to adjust limits. On macOS they activate the same closed-lid helper automatically. Use `--no-keep-awake` to opt out. Inspect saved progress before restarting work after logout, reboot, or force quit.
 
+### Standalone research
+
+```bash
+morpheus research "What changed in the latest Node.js LTS release?"
+morpheus research status <job-id>
+morpheus research resume <job-id>
+morpheus research export <job-id>
+```
+
+Research searches the public web, reads a bounded set of sources, and asks your configured model for a cited report. Quote checks compare each citation against captured text. Semantic support remains unassessed. Use `--model`, `--base-url`, or `--local` to select an endpoint.
+
+Reports are JSON on stdout, and the job ID appears on stderr. Exit status `2` indicates a partial report. Press Ctrl+C to cancel the foreground job. Jobs are saved under `~/.morpheus/research/` and resume reuses completed reads. Sites that require interactive browsing may yield a partial report.
+
 ### awake
 
 `/awake` is an independent, Mac-wide keep-awake control available in every Morpheus session and mode:

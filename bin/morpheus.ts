@@ -21,6 +21,7 @@ const shouldGuardTerminal =
   process.env.MORPHEUS_NO_GUARD !== "1" &&
   Boolean(process.stdout.isTTY && process.stdin.isTTY) &&
   command !== "autopilot" &&
+  command !== "research" &&
   command !== "serve";
 
 if (shouldGuardTerminal) {
@@ -60,6 +61,8 @@ if (shouldGuardTerminal) {
   const main =
     command === "autopilot"
       ? import("../src/autopilot/cli").then((m) => m.runAutopilotCLI(rest))
+      : command === "research"
+      ? import("../src/research/cli").then(async (m) => { process.exitCode = await m.runResearchCLI(rest); })
       : command === "serve"
       ? import("../src/server/cli").then((m) => m.runServe(rest))
       : import("../src/cli/index").then((m) => m.runCLI());
