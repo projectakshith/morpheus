@@ -74,6 +74,8 @@ export function App({
   const [inspectorCursorIndex, setInspectorCursorIndex] = useState(0);
   const [selectedToolOutputId, setSelectedToolOutputId] = useState<string | null>(null);
   const [selectedFeedToolId, setSelectedFeedToolId] = useState<string | null>(null);
+  const [escArmed, setEscArmed] = useState(false);
+  const escTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [selectedDiffFile, setSelectedDiffFile] = useState<string | null>(null);
   const [scrollOffset, setScrollOffset] = useState(0);
   const [promptHistory, setPromptHistory] = useState<string[]>([]);
@@ -422,7 +424,21 @@ export function App({
       }
     }
     if (key.escape && status === "running") {
-      abort();
+      if (escArmed) {
+        if (escTimerRef.current) {
+          clearTimeout(escTimerRef.current);
+          escTimerRef.current = null;
+        }
+        setEscArmed(false);
+        abort();
+      } else {
+        setEscArmed(true);
+        if (escTimerRef.current) clearTimeout(escTimerRef.current);
+        escTimerRef.current = setTimeout(() => {
+          escTimerRef.current = null;
+          setEscArmed(false);
+        }, 1500);
+      }
       return;
     }
 
@@ -471,6 +487,20 @@ export function App({
       }
     }
   };
+
+  useEffect(() => {
+    if (status !== "running" && escArmed) {
+      setEscArmed(false);
+      if (escTimerRef.current) {
+        clearTimeout(escTimerRef.current);
+        escTimerRef.current = null;
+      }
+    }
+  }, [status, escArmed]);
+
+  useEffect(() => () => {
+    if (escTimerRef.current) clearTimeout(escTimerRef.current);
+  }, []);
 
   useEffect(() => {
     if (initialTask && !initialTaskFired.current) {
@@ -865,17 +895,24 @@ export function App({
                 <Text color={theme.muted}>
                   {truncateCells(
                     queuedThreads[0].prompt.replace(/\s+/g, " ").trim(),
-                    Math.max(12, contentWidth - 36)
+                    Math.max(12, contentWidth - 40)
                   )}
                 </Text>
               </Text>
+            ) : escArmed && status === "running" ? (
+              <Text color={theme.warning} bold>press esc again to stop working</Text>
             ) : (
               <Box />
             )}
             <Text color={theme.muted}>
-              {queuedThreads.length > 0 ? (
+              {escArmed && status === "running" && queuedThreads.length > 0 ? (
                 <>
-                  <Text color={theme.border}>esc cancels</Text>
+                  <Text color={theme.warning} bold>press esc again to stop</Text>
+                  <Text color={theme.borderSubtle}>  ·  </Text>
+                </>
+              ) : queuedThreads.length > 0 ? (
+                <>
+                  <Text color={theme.border}>esc ×2 stops</Text>
                   <Text color={theme.borderSubtle}>  ·  </Text>
                 </>
               ) : null}
