@@ -1,4 +1,6 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
+import { readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { dirname, basename, join } from "node:path";
 
 export const DEFAULT_MAX_EVIDENCE_SOURCES = 100;
 export const DEFAULT_MAX_CAPTURE_BYTES = 256_000;
@@ -43,6 +45,14 @@ export interface EvidenceStoreLimits {
   maxRunBytes?: number;
 }
 
+/** Stable on-disk contract. Increment schemaVersion when its shape changes. */
+export interface RunEvidenceSnapshotV1 {
+  readonly schemaVersion: 1;
+  readonly runId: string;
+  readonly limits: Required<EvidenceStoreLimits>;
+  readonly sources: readonly EvidenceSource[];
+}
+
 /** In-memory evidence namespace for a single research run. Captures are immutable. */
 export class RunEvidenceStore {
   readonly runId: string;
@@ -62,6 +72,73 @@ export class RunEvidenceStore {
         throw new RangeError(`${name} must be a positive safe integer`);
       }
     }
+  }
+
+  /** Return a detached, versioned snapshot suitable for durable storage/export. */
+  snapshot(): RunEvidenceSnapshotV1 {
+    return Object.freeze({
+      schemaVersion: 1,
+      runId: this.runId,
+      limits: Object.freeze({ ...this.limits }),
+      sources: Object.freeze(this.listSources().map((source) => Object.freeze({ ...source }))),
+    });
+  }
+
+  /** Atomically replace the snapshot file after writing a complete temporary file. */
+  async save(path: string): Promise<void> {
+    if (typeof path !== "string" || path.length === 0) throw new TypeError("path must be a non-empty string");
+    const destination = join(dirname(path), `.${basename(path)}.${process.pid}.${randomSuffix()}.tmp`);
+    try {
+      await writeFile(destination, `${JSON.stringify(this.snapshot())}\n`, { encoding: "utf8", flag: "wx", mode: 0o600 });
+      await rename(destination, path);
+    } catch (error) {
+      await unlink(destination).catch(() => undefined);
+      throw error;
+    }
+  }
+
+  /** Load and validate a snapshot. Supplied limits can further constrain its contents. */
+  static async load(path: string, limits?: EvidenceStoreLimits): Promise<RunEvidenceStore> {
+    const raw = await readFile(path, "utf8");
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      throw new TypeError("evidence snapshot is not valid JSON");
+    }
+    if (!isRecord(parsed) || parsed.schemaVersion !== 1) {
+      throw new TypeError("unsupported evidence snapshot schema version");
+    }
+    if (!isRecord(parsed.limits) || !Array.isArray(parsed.sources)) {
+      throw new TypeError("invalid evidence snapshot shape");
+    }
+    const persistedLimits = parsed.limits as EvidenceStoreLimits;
+    for (const name of ["maxSources", "maxCaptureBytes", "maxRunBytes"] as const) {
+      if (!Number.isSafeInteger(persistedLimits[name]) || (persistedLimits[name] ?? 0) <= 0) {
+        throw new TypeError(`invalid evidence snapshot limit: ${name}`);
+      }
+    }
+    const store = new RunEvidenceStore(requireBoundedText(parsed.runId, "runId", 256), {
+      maxSources: limits?.maxSources ?? persistedLimits.maxSources,
+      maxCaptureBytes: limits?.maxCaptureBytes ?? persistedLimits.maxCaptureBytes,
+      maxRunBytes: limits?.maxRunBytes ?? persistedLimits.maxRunBytes,
+    });
+    for (const value of parsed.sources) {
+      if (!isRecord(value)) throw new TypeError("invalid evidence source in snapshot");
+      const source = store.addCapture({
+        requestedUrl: requireString(value.requestedUrl, "requestedUrl"),
+        finalUrl: requireString(value.finalUrl, "finalUrl"),
+        retrievedAt: requireString(value.retrievedAt, "retrievedAt"),
+        title: requireString(value.title, "title"),
+        mimeType: requireString(value.mimeType, "mimeType"),
+        extractionMethod: requireString(value.extractionMethod, "extractionMethod"),
+        content: requireString(value.content, "content", true),
+      });
+      if (value.runId !== store.runId || value.id !== source.id || value.contentHash !== source.contentHash || value.contentBytes !== source.contentBytes) {
+        throw new TypeError("evidence source integrity check failed");
+      }
+    }
+    return store;
   }
 
   addCapture(input: EvidenceCaptureInput): EvidenceSource {
@@ -161,4 +238,17 @@ function requireHttpUrl(value: unknown, name: string): string {
 
 function sha256(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("hex");
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function requireString(value: unknown, name: string, allowEmpty = false): string {
+  if (typeof value !== "string" || (!allowEmpty && value.length === 0)) throw new TypeError(`${name} must be a string`);
+  return value;
+}
+
+function randomSuffix(): string {
+  return randomBytes(8).toString("hex");
 }

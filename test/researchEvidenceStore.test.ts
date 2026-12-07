@@ -1,5 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { RunEvidenceStore } from "../src/research/evidenceStore";
 
 const capture = (content = "The documented limit is 42 requests per minute.") => ({
@@ -56,4 +59,47 @@ test("enforces per-run byte and source count bounds", () => {
   const sourceLimited = new RunEvidenceStore("run-1", { maxSources: 1 });
   sourceLimited.addCapture(capture("first"));
   assert.throws(() => sourceLimited.addCapture({ ...capture("second"), finalUrl: "https://research.example/second" }), RangeError);
+});
+
+test("persists a versioned snapshot and restores source IDs and span validation", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "morpheus-evidence-"));
+  try {
+    const path = join(directory, "evidence.json");
+    const original = new RunEvidenceStore("run-persisted", { maxSources: 4, maxCaptureBytes: 512, maxRunBytes: 1024 });
+    const source = original.addCapture(capture());
+    const span = original.getSpan(source.id, 4, 18);
+
+    await original.save(path);
+    const raw = JSON.parse(await readFile(path, "utf8"));
+    assert.equal(raw.schemaVersion, 1);
+    assert.equal(raw.runId, "run-persisted");
+
+    const restored = await RunEvidenceStore.load(path);
+    assert.deepEqual(restored.getSource(source.id), source);
+    assert.equal(restored.validateSpan(span), true);
+    assert.equal(restored.storedBytes, original.storedBytes);
+    assert.equal(restored.snapshot().limits.maxSources, 4);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("rejects unsupported versions and altered persisted evidence", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "morpheus-evidence-"));
+  try {
+    const path = join(directory, "evidence.json");
+    const store = new RunEvidenceStore("run-persisted");
+    store.addCapture(capture());
+    const snapshot = store.snapshot();
+
+    await writeFile(path, JSON.stringify({ ...snapshot, schemaVersion: 99 }));
+    await assert.rejects(RunEvidenceStore.load(path), /unsupported evidence snapshot schema version/);
+
+    const tampered = JSON.parse(JSON.stringify(snapshot));
+    tampered.sources[0].content = "altered evidence";
+    await writeFile(path, JSON.stringify(tampered));
+    await assert.rejects(RunEvidenceStore.load(path), /integrity check failed/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });
