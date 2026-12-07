@@ -12,6 +12,8 @@ test("a research follow-up reuses the previous topic and records its outcome in 
   const command = createResearchCommand(async () => async (args, options) => {
     assert.deepEqual(args.slice(-5), ["--base-url", "http://localhost:8787/v1", "--", "start", question]);
     assert.equal(args[args.indexOf("--depth") + 1], "deep");
+    options?.progress?.("Searching public sources");
+    options?.progress?.("Reading https://sqlite.org/wal.html (1/16)");
     options?.write?.(JSON.stringify({
       jobId: "job_example", report: { stopReason: "source_unavailable", claims: [], sources: [], openQuestions: [] },
       failures: [{ stage: "search", message: "Search providers unavailable" }],
@@ -29,4 +31,7 @@ test("a research follow-up reuses the previous topic and records its outcome in 
   assert.equal(history[0].content, question);
   assert.match(String(history[1].content), /Search providers unavailable/);
   assert.match(threads[0].response, /job_example/);
+  assert.deepEqual(threads[0].steps.map(step => [step.name, step.isRunning]), [
+    ["research_search", false], ["research_read", false],
+  ]);
 });

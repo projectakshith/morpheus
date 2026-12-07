@@ -428,7 +428,7 @@ export async function runAgent(
   const tools = makeLocalTools();
   if (!securityMode && !options.toolAccess) {
     tools.research_public_web = createResearchTool(operator, () =>
-      explorationTokenBudget - promptTokens - completionTokens - reservedWorkerTokens, options.onNarration);
+      explorationTokenBudget - promptTokens - completionTokens - reservedWorkerTokens, options);
   }
   Object.assign(tools, createHistoryTools({
     history: () => { persistTranscript(); return workingMessages; },

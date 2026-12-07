@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { CommandHandler } from "./types";
 import type { Thread } from "../core/thread";
 import type { buildResearchReport } from "../research/report";
+import { researchActivityName } from "../research/activity";
 
 const slash = /^\/research(?:\s|$)/i;
 const deepen = /^(?:do (?:more |extensive )?research|research (?:this|that)(?: more deeply)?|go deeper(?: on (?:this|that))?)[.!]?$/i;
@@ -32,7 +33,10 @@ export function createResearchCommand(loadResearch: () => Promise<typeof import(
       if (!question) return true;
       ctx.setHistory?.(history => [...history, { role: "user", content: question }]);
       const finish = (response: string, status: Thread["status"]) => {
-        ctx.setThreads(threads => threads.map(item => item.id === thread.id ? { ...item, response, status } : item));
+        ctx.setThreads(threads => threads.map(item => item.id === thread.id ? {
+          ...item, response, status,
+          steps: item.steps.map(step => step.isRunning ? { ...step, isRunning: false, durationMs: Date.now() - (step.startTime ?? Date.now()) } : step),
+        } : item));
         if (status !== "running") ctx.setHistory?.(history => [...history, { role: "assistant", content: response.slice(0, 12_000) }]);
       };
       try {
@@ -48,7 +52,17 @@ export function createResearchCommand(loadResearch: () => Promise<typeof import(
           write: value => { output = value; },
           progress: message => {
             updates.push(message);
-            finish(updates.slice(-8).join("\n"), "running");
+            const now = Date.now();
+            const id = randomUUID();
+            ctx.setThreads(threads => threads.map(item => item.id === thread.id ? {
+              ...item,
+              response: updates.slice(-8).join("\n"),
+              stepCount: item.stepCount + 1,
+              steps: [
+                ...item.steps.map(step => step.isRunning ? { ...step, isRunning: false, durationMs: now - (step.startTime ?? now) } : step),
+                { id, type: "tool", name: researchActivityName(message), args: { stage: message }, outputSummary: message, startTime: now, isRunning: true },
+              ],
+            } : item));
           },
         });
         const { jobId, report, failures } = JSON.parse(output) as {

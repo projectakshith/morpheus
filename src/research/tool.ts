@@ -7,8 +7,15 @@ import { ResearchJobStore } from "./jobStore";
 import { createResearchSynthesizer } from "./modelSynthesis";
 import { createPublicWebResearchAdapters } from "./publicWeb";
 import { runResearchJob } from "./runJob";
+import { researchActivityName } from "./activity";
+import { randomUUID } from "node:crypto";
+import type { AgentOptions } from "../core/types";
 
-export function createResearchTool(operator: Operator, maxOutputTokens: () => number, onProgress?: (message: string) => void): ToolDefinition {
+export function createResearchTool(
+  operator: Operator,
+  maxOutputTokens: () => number,
+  activity: Pick<AgentOptions, "onToolCall" | "onToolResult">,
+): ToolDefinition {
   let started = false;
   return {
     name: "research_public_web",
@@ -25,14 +32,22 @@ export function createResearchTool(operator: Operator, maxOutputTokens: () => nu
       if (started) throw new Error("This turn already started a research job");
       if (typeof args.question !== "string" || !args.question.trim()) throw new Error("A research question is required");
       const depth = parseResearchDepth(args.depth);
-      const maxTokens = Math.min(2_048, Math.floor(maxOutputTokens() / (depth === "quick" ? 1 : 2)));
+      const maxTokens = Math.min(2_048, Math.floor(maxOutputTokens() / researchDepths[depth].maxRounds));
       if (maxTokens < 256) throw new Error("Insufficient remaining generation budget for research");
       started = true;
       const jobs = new ResearchJobStore(path.join(os.homedir(), ".morpheus", "research"));
       const job = await jobs.create({ goal: args.question.trim(), workspaceId: "public-web" });
+      let stage: { id: string; name: string; message: string } | undefined;
+      const settle = () => {
+        if (stage) activity.onToolResult?.(stage.name, { output: stage.message }, stage.id);
+      };
       const result = await runResearchJob(jobs, job.id, {
         limits: researchDepths[depth],
-        onProgress,
+        onProgress: message => {
+          settle();
+          stage = { id: randomUUID(), name: researchActivityName(message), message };
+          activity.onToolCall?.(stage.name, { stage: message }, stage.id);
+        },
         signal: AbortSignal.any([AbortSignal.timeout(120_000), ...(signal ? [signal] : [])]),
         adapters: {
           ...createPublicWebResearchAdapters(),
@@ -41,7 +56,7 @@ export function createResearchTool(operator: Operator, maxOutputTokens: () => nu
             maxTokens,
           }),
         },
-      });
+      }).finally(settle);
       const { report } = result;
       return JSON.stringify({
         jobId: job.id, status: result.status, stopReason: report.stopReason,

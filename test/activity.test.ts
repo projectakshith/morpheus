@@ -292,6 +292,13 @@ test("activity: empty state when nothing has run", () => {
   assert.ok(text.some((l) => l.includes("no tool calls yet")));
 });
 
+test("activity: shows the URL of a running research read", () => {
+  const step = { ...tool("research_read", { stage: "Reading https://sqlite.org/wal.html (1/8)" }, ""), isRunning: true };
+  const thread = { ...turn("research", 1, "/research WAL mode", [step]), status: "running" as const };
+  const lines = plain(buildActivityLines({ threads: [thread], edits: [], width: 88, cwd: CWD }));
+  assert.ok(lines.some(line => line.includes("sqlite.org/wal.html")));
+});
+
 test("seraph search renders ranked hits with code preview and timing", () => {
   const output = JSON.stringify({
     query: "start mcp servers",

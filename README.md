@@ -79,7 +79,7 @@ Background jobs default to guarded access. Use `--full-access` to select full ac
 Inside a Morpheus session, run `/research <question>` to use the session's selected model and see the report in the conversation.
 Use `/research quick <question>`, `/research standard <question>`, or `/research deep <question>` to choose depth. The terminal equivalent is `--depth quick|standard|deep`. A normal prompt asking for public research can also invoke the research tool.
 
-Quick uses one search pass and up to three source reads. Standard allows two initial search passes and eight source reads. Deep allows three initial passes and sixteen source reads. Standard and deep can use spare capacity for one follow-up to fill an evidence gap. Research shows search, source read, drafting, and citation check progress.
+Quick allows one research round and up to three source reads. Standard allows up to three rounds and eight source reads. Deep allows up to five rounds and sixteen source reads. The model can request a targeted follow-up after each draft and stop early when it has enough evidence. Search, source reads, drafting, and citation checks appear in Activity. The shared [research instructions](src/research/RESEARCHER.md) define source selection, coverage, and when to continue.
 
 ```bash
 morpheus research "What changed in the latest Node.js LTS release?"
