@@ -73,6 +73,9 @@ export function useMouseEvents({
   enableHover = false,
   themeVersion,
 }: MouseEventsOptions): void {
+  const onOpenFileDiffRef = useRef(onOpenFileDiff);
+  onOpenFileDiffRef.current = onOpenFileDiff;
+
   const onOpenToolOutputRef = useRef(onOpenToolOutput);
   onOpenToolOutputRef.current = onOpenToolOutput;
   const onScrollToolOutputRef = useRef(onScrollToolOutput);
@@ -218,6 +221,14 @@ export function useMouseEvents({
               const clickedLine = visibleLinesRef.current[workspaceRow];
               if (clickedLine?.markdownArtifactPath) {
                 onOpenMarkdownArtifactRef.current?.(clickedLine.markdownArtifactPath);
+                return;
+              }
+              if (clickedLine?.toolModalId) {
+                onOpenToolOutputRef.current?.(clickedLine.toolModalId);
+                return;
+              }
+              if (clickedLine?.editFilePath) {
+                onOpenFileDiffRef.current?.(clickedLine.editFilePath);
                 return;
               }
               if (clickedLine?.diagramSource) {

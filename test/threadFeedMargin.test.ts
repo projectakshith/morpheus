@@ -56,6 +56,7 @@ test("buildThreadFeedLines renders wide-terminal margin tool notes without NaN t
   );
 
   assert.match(rendered, /ThreadFeed\.tsx|git status/);
+  assert.ok(lines.some((l) => l.toolModalId === "s1"));
 });
 
 test("buildThreadFeedLines does not render live thinking scanner for completed/resumed threads with stale isRunning steps", () => {

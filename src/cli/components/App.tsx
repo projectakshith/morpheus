@@ -27,6 +27,7 @@ import { ProgramsModal } from "./ProgramsModal";
 import { QuestionFlow } from "./questions/QuestionFlow";
 import { gatherContext } from "../../core/context";
 import { MORPHEUS_VERSION } from "../../index";
+import { modelApiHeaders } from "../../provider/modelApiAuth";
 import { cancelThemeTransition, getActiveThemeName, theme, transitionTheme } from "../theme";
 import { useThemeTick } from "../hooks/useThemeTick";
 import { useSecuritySession } from "../modes/security/useSecuritySession";
@@ -72,6 +73,7 @@ export function App({
   const [inspectorExpandedFiles, setInspectorExpandedFiles] = useState<Set<string>>(() => new Set());
   const [inspectorCursorIndex, setInspectorCursorIndex] = useState(0);
   const [selectedToolOutputId, setSelectedToolOutputId] = useState<string | null>(null);
+  const [selectedFeedToolId, setSelectedFeedToolId] = useState<string | null>(null);
   const [selectedDiffFile, setSelectedDiffFile] = useState<string | null>(null);
   const [scrollOffset, setScrollOffset] = useState(0);
   const [promptHistory, setPromptHistory] = useState<string[]>([]);
@@ -121,7 +123,7 @@ export function App({
     let mounted = true;
     const endpoint = baseURL || "http://127.0.0.1:8787/v1";
     const rootBase = endpoint.endsWith("/v1") ? endpoint.slice(0, -3) : endpoint;
-    void fetch(`${rootBase}/v1/models`, { signal: AbortSignal.timeout(3000) })
+    void fetch(`${rootBase}/v1/models`, { headers: modelApiHeaders(), signal: AbortSignal.timeout(20_000) })
       .then(async (response) => {
         if (!response.ok) return;
         const payload = await response.json() as { data?: Array<{ id?: unknown }> };
@@ -365,6 +367,11 @@ export function App({
     themeVersion,
   });
 
+  const allFeedToolSteps = useMemo(
+    () => threads.flatMap((t) => t.steps.filter((s) => s.type === "tool" && s.name !== "task_state")),
+    [threads]
+  );
+
   useInput((input, key) => {
     if (input.includes("<") && (input.includes(";") || input.includes("M") || input.includes("m"))) {
       return;
@@ -385,6 +392,34 @@ export function App({
     }
     if (activeModal !== "none" || pendingQuestion) {
       return;
+    }
+    if (viewMode === "chat" && allFeedToolSteps.length > 0) {
+      if (key.ctrl && input.toLowerCase() === "o") {
+        const targetId = selectedFeedToolId ?? allFeedToolSteps[allFeedToolSteps.length - 1].id;
+        openToolOutput(targetId);
+        return;
+      }
+      if ((key.ctrl && input.toLowerCase() === "p") || (key.meta && key.upArrow)) {
+        setSelectedFeedToolId((prev) => {
+          const idx = prev ? allFeedToolSteps.findIndex((s) => s.id === prev) : allFeedToolSteps.length;
+          const nextIdx = Math.max(0, (idx === -1 ? allFeedToolSteps.length : idx) - 1);
+          return allFeedToolSteps[nextIdx].id;
+        });
+        return;
+      }
+      if ((key.ctrl && input.toLowerCase() === "n") || (key.meta && key.downArrow)) {
+        setSelectedFeedToolId((prev) => {
+          if (!prev) return allFeedToolSteps[0].id;
+          const idx = allFeedToolSteps.findIndex((s) => s.id === prev);
+          const nextIdx = Math.min(allFeedToolSteps.length - 1, idx + 1);
+          return allFeedToolSteps[nextIdx].id;
+        });
+        return;
+      }
+      if (key.escape && status !== "running" && selectedFeedToolId) {
+        setSelectedFeedToolId(null);
+        return;
+      }
     }
     if (key.escape && status === "running") {
       abort();
@@ -462,6 +497,7 @@ export function App({
       feedHeight,
       maxLineWidth,
       expandedThinkingIds,
+      selectedToolId: selectedFeedToolId,
       matrixQuote,
       heroTick,
       heroParallax,
@@ -471,7 +507,7 @@ export function App({
         ? { threadId: revealThread.id, text: reveal.text, glow: reveal.glow }
         : undefined,
     });
-  }, [threads, leftWidth, maxLineWidth, feedHeight, expandedThinkingIds, matrixQuote, heroTick, heroParallax, elapsedSeconds, revealThread, reveal.text, reveal.glow, themeVersion]);
+  }, [threads, leftWidth, maxLineWidth, feedHeight, expandedThinkingIds, selectedFeedToolId, matrixQuote, heroTick, heroParallax, elapsedSeconds, revealThread, reveal.text, reveal.glow, themeVersion]);
 
   const maxScroll = Math.max(0, allFeedLines.length - effectiveFeedHeight);
   maxScrollRef.current = maxScroll;

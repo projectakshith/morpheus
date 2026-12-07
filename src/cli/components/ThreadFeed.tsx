@@ -21,6 +21,7 @@ export interface BuildFeedOptions {
   maxLineWidth: number;
   expandedThinkingIds?: Set<string>;
   collapsedThinkingIds?: Set<string>;
+  selectedToolId?: string | null;
   matrixQuote?: string;
   heroTick?: number;
   heroParallax?: HeroParallax;
@@ -230,6 +231,7 @@ export function buildThreadFeedLines({
   maxLineWidth,
   expandedThinkingIds,
   collapsedThinkingIds,
+  selectedToolId,
   matrixQuote,
   heroTick,
   heroParallax,
@@ -478,8 +480,83 @@ export function buildThreadFeedLines({
       }
     }
 
+    const visibleTools = toolSteps.filter((s) => s.name !== "task_state");
+    if (visibleTools.length > 0) {
+      visibleTools.forEach((step) => {
+        const described = describeStep(step, process.cwd());
+        const verb = described.kind === "quiet" ? described.item.verb : described.card.verb;
+        const target = described.kind === "quiet" ? described.item.target : described.card.target;
+        const failed = described.kind === "quiet" ? described.item.failed : described.card.failed;
+        const isEdit = described.kind === "card" && described.card.added !== undefined;
+        const result =
+          described.kind === "quiet"
+            ? described.item.result
+            : described.card.failed
+            ? "failed"
+            : described.card.added !== undefined
+            ? `+${described.card.added} −${described.card.removed ?? 0}`
+            : described.card.status;
+
+        const vLow = verb.toLowerCase();
+        const icon = step.isRunning
+          ? "●"
+          : failed
+          ? "✕"
+          : vLow.includes("read") || vLow.includes("view")
+          ? "◫"
+          : vLow.includes("search") || vLow.includes("grep") || vLow.includes("find") || vLow.includes("list")
+          ? "⌕"
+          : isEdit || vLow.includes("edit") || vLow.includes("write")
+          ? "✎"
+          : "▸";
+        const iconColor = step.isRunning
+          ? theme.accentBright
+          : failed
+          ? theme.error
+          : isEdit
+          ? theme.secondary
+          : theme.muted;
+
+        const isSelected = selectedToolId === step.id;
+        const actionLabel = isSelected
+          ? isEdit
+            ? "[ctrl+o] diff "
+            : "[ctrl+o] preview "
+          : isEdit
+          ? "→ diff "
+          : "→ preview ";
+
+        const lead = `  ${icon} `;
+        const resultPart = result ? ` · ${result}` : "";
+        const maxBody = Math.max(12, leftWidth - visibleLength(lead) - visibleLength(actionLabel) - 2);
+        const bodyText = truncateCells(`${verb} ${target}${resultPart}`, maxBody);
+        const padRow = Math.max(
+          1,
+          leftWidth - visibleLength(lead) - visibleLength(bodyText) - visibleLength(actionLabel)
+        );
+        const rowBg = isSelected ? theme.bgUser : undefined;
+
+        lines.push({
+          id: `${thread.id}_tool_${step.id}`,
+          threadId: thread.id,
+          stepId: step.id,
+          toolModalId: step.id,
+          node: (
+            <Text wrap="truncate-end" backgroundColor={rowBg}>
+              <Text color={iconColor}>{lead}</Text>
+              <Text color={isSelected ? theme.accentBright : failed ? theme.error : theme.muted}>
+                {bodyText}
+              </Text>
+              {" ".repeat(padRow)}
+              <Text color={isSelected ? theme.accentBright : theme.border}>{actionLabel}</Text>
+            </Text>
+          ),
+        });
+      });
+    }
+
     if (thread.response || thread.isStreaming) {
-      if (timelineSteps.length > 0) {
+      if (timelineSteps.length > 0 || visibleTools.length > 0) {
         lines.push({
           id: `${thread.id}_asst_spacer`,
           threadId: thread.id,
@@ -726,60 +803,6 @@ export function buildThreadFeedLines({
             </Text>
           ),
         });
-      }
-    }
-
-    // Right-aligned margin tool notes alongside this turn on wide terminals (>= 110 cols)
-    const marginTools = toolSteps.filter((s) => s.name !== "task_state");
-    if (leftWidth >= 110 && marginTools.length > 0) {
-      const marginW = Math.min(42, Math.max(24, leftWidth - maxLineWidth - 4));
-      const recent = marginTools.slice(-8);
-      const notes: Array<{ text: string; color: string }> = recent.map((step) => {
-        const described = describeStep(step, process.cwd());
-        const verb = described.kind === "quiet" ? described.item.verb : described.card.verb;
-        const target = described.kind === "quiet" ? described.item.target : described.card.target;
-        const result = described.kind === "quiet"
-          ? described.item.result
-          : described.card.failed
-          ? "failed"
-          : described.card.added !== undefined
-          ? `+${described.card.added} −${described.card.removed ?? 0}`
-          : described.card.status;
-        const failed = described.kind === "quiet" ? described.item.failed : described.card.failed;
-        const mark = step.isRunning ? "●" : failed ? "✕" : "✓";
-        const color = step.isRunning ? theme.accentBright : failed ? theme.error : theme.muted;
-        const body = truncateCells(`${verb} ${target}${result ? ` · ${result}` : ""}`, marginW - 3);
-        return { text: `${mark} ${body}`, color };
-      });
-      if (marginTools.length > 8) {
-        notes.push({
-          text: `+${marginTools.length - 8} more · → inspect`,
-          color: theme.accent,
-        });
-      }
-      const availableRows = lines.length - turnStartIdx;
-      for (let k = 0; k < notes.length; k++) {
-        const rowIdx = turnStartIdx + k;
-        const note = notes[k];
-        if (rowIdx < lines.length && k < availableRows) {
-          const orig = lines[rowIdx];
-          const noteText = `${truncateCells(note.text, marginW - 1)} `;
-          const noteWidth = Math.min(marginW + 2, cellWidth(noteText) + 2);
-          lines[rowIdx] = {
-            ...orig,
-            inspectThreadId: orig.inspectThreadId ?? thread.id,
-            node: (
-              <Box position="relative" width={leftWidth} height={1} overflow="hidden">
-                <Box width={leftWidth} height={1} overflow="hidden">
-                  {orig.node}
-                </Box>
-                <Box position="absolute" right={0} width={noteWidth} height={1} backgroundColor={theme.bg} paddingLeft={2} overflow="hidden">
-                  <Text color={note.color} wrap="truncate-start">{noteText}</Text>
-                </Box>
-              </Box>
-            ),
-          };
-        }
       }
     }
 

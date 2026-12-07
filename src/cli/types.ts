@@ -18,6 +18,8 @@ export interface FeedLine {
   id: string;
   threadId: string;
   stepId?: string;
+  toolModalId?: string;
+  editFilePath?: string;
   inspectThreadId?: string;
   diagramSource?: string;
   markdownArtifactPath?: string;
