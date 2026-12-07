@@ -19,6 +19,7 @@ export interface ResearchClaimDraft {
 export interface ResearchSynthesis {
   readonly claims: readonly ResearchClaimDraft[];
   readonly openQuestions?: readonly string[];
+  readonly nextSearch?: string;
 }
 
 /** Provider adapters are injected by the caller; this module performs no I/O beyond them. */
@@ -30,8 +31,7 @@ export interface ResearchAdapters {
 
 export interface ResearchRunnerLimits {
   maxSources?: number;
-  searchPasses?: number;
-  followUp?: boolean;
+  maxRounds?: number;
   maxCaptureBytes?: number;
   maxRunBytes?: number;
 }
@@ -120,7 +120,8 @@ export async function runResearch(options: ResearchRunOptions): Promise<Research
         };
       });
       if (draft.claims.length > 100) questions.push("Claims were capped at 100.");
-      return { claims, questions };
+      const nextSearch = draft.nextSearch === undefined ? undefined : boundedText(draft.nextSearch, "follow-up search", 512);
+      return { claims, questions, nextSearch };
     } catch (error) {
       if (!isCancelled()) {
         failures.push({ stage: "synthesis", message: safeError(error) });
@@ -130,21 +131,28 @@ export async function runResearch(options: ResearchRunOptions): Promise<Research
     }
   }
 
-  const passes = Math.min(3, Math.max(1, limits.searchPasses ?? 1));
-  const initialLimit = limits.followUp ? Math.max(1, limits.maxSources - 2) : limits.maxSources;
-  const queries = [question, `${question} primary sources official documentation`, `${question} limitations alternatives tradeoffs`];
-  for (const [index, query] of queries.slice(0, passes).entries()) {
-    await collect(query, Math.ceil(initialLimit / passes), `Searching public sources (pass ${index + 1}/${passes})`, initialLimit);
-  }
-  let draft = await synthesize();
-  if (limits.followUp && !isCancelled() && (draft?.questions.length || !draft?.claims.length || draft.claims.some(claim =>
-    claim.citations.length === 0 || claim.citations.some(span => !store.validateSpan(span))))) {
+  const rounds = Math.min(5, Math.max(1, limits.maxRounds ?? 1));
+  const searched = new Set<string>();
+  let draft: Awaited<ReturnType<typeof synthesize>>;
+  let query = question;
+  const needsEvidence = () => !draft?.claims.length || Boolean(draft.nextSearch) ||
+    draft.claims.some(claim => !claim.citations.length || claim.citations.some(span => !store.validateSpan(span)));
+  for (let round = 0; round < rounds && !isCancelled() && seen.size < limits.maxSources; round++) {
+    const normalized = query.trim().toLowerCase();
+    if (!normalized || searched.has(normalized)) break;
+    searched.add(normalized);
+    const remaining = limits.maxSources - seen.size;
+    const count = Math.min(remaining, Math.ceil(remaining / (rounds - round)));
     const before = store.sourceCount;
-    const focus = draft?.questions[0] ? ` Missing evidence: ${draft.questions[0]}` : " Prefer primary sources with direct evidence.";
-    await collect(`${question.slice(0, 3_500)}${focus}`, limits.maxSources - seen.size, "Extending research to close evidence gaps", limits.maxSources);
+    await collect(query, count, round === 0 ? "Searching public sources" : `Extending research (round ${round + 1}/${rounds})`, before + count);
     if (store.sourceCount > before) draft = await synthesize() ?? draft;
+    if (!needsEvidence()) break;
+    query = draft?.nextSearch ?? (draft?.questions[0]
+      ? `${question.slice(0, 3_500)} Missing evidence: ${draft.questions[0]}`
+      : `${question.slice(0, 3_500)} ${["primary sources official documentation", "limitations alternatives tradeoffs", "comparative evidence", "source documentation examples"][round % 4]}`);
   }
   const claims = draft?.claims ?? [];
+  if (draft?.nextSearch) openQuestions.push(`Unrun follow-up: ${draft.nextSearch}`);
   openQuestions.push(...(draft?.questions ?? []));
   progress("Checking citations against captured text");
 
@@ -156,7 +164,7 @@ export async function runResearch(options: ResearchRunOptions): Promise<Research
     openQuestions,
     stopReason: isCancelled() ? "cancelled" : failures.length || store.sourceCount === 0 ? "source_unavailable"
       : claims.length === 0 || claims.some(claim => !claim.citations.length || claim.citations.some(span => !store.validateSpan(span)))
-        ? "citation_incomplete" : draft?.questions.length ? "coverage_incomplete" : "finished",
+        ? "citation_incomplete" : needsEvidence() || draft?.questions.length ? "coverage_incomplete" : "finished",
   });
   return Object.freeze({
     status: report.citationsComplete && report.stopReason === "finished" ? "complete" : "partial",

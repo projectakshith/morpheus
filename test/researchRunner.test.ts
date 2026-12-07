@@ -64,15 +64,16 @@ test("follows an evidence gap once and reports research progress", async () => {
   const progress: string[] = [];
   const result = await runResearch({
     runId: "follow-up", question: "What changed and why?",
-    limits: { maxSources: 4, followUp: true },
+    limits: { maxSources: 4, maxRounds: 3 },
     onProgress: message => progress.push(message),
     adapters: adapters({
-      search: async query => [{ url: query.includes("Missing evidence:") ? "https://fixture.test/why" : "https://fixture.test/what" }],
+      search: async query => [{ url: query === "Official release rationale" ? "https://fixture.test/why" : "https://fixture.test/what" }],
       synthesize: async (_question, sources) => {
         drafts++;
         return {
           claims: sources.map(source => ({ text: source.title, citations: [{ sourceId: source.id, quote: source.content }] })),
           openQuestions: sources.length === 1 ? ["Why was the change made?"] : [],
+          nextSearch: sources.length === 1 ? "Official release rationale" : undefined,
         };
       },
     }),
