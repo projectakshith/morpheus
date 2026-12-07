@@ -21,6 +21,7 @@ import { isConversationalStall } from "./stallGuard";
 import { ToolCallGuard, isVerificationCommand } from "./callGuard";
 import { matchSkills } from "./skills";
 import { createDelegateTasksTool, createSubagentRunnerOptions, resolveSubagentOptions } from "./subagents";
+import { createWorkerRoute } from "../provider/workerRouting";
 import { classifyTaskArchetype, getWorkflow, formatWorkflowPrompt } from "./workflows";
 import { saveWorkflowArtifact } from "./artifacts";
 import { parseToolArguments, invalidToolArguments } from "./toolArguments";
@@ -393,7 +394,8 @@ export async function runAgent(
         accumulateModelUsage(input.model, result.usage);
       }
       return result;
-    }, () => Math.max(0, explorationTokenBudget - promptTokens - completionTokens - reservedWorkerTokens))
+    }, () => Math.max(0, explorationTokenBudget - promptTokens - completionTokens - reservedWorkerTokens),
+      securityMode ? undefined : createWorkerRoute(operator.getBaseURL(), operator.getModel(), prompt))
     : undefined;
 
   const makeLocalTools = () => createTools(
@@ -526,7 +528,7 @@ export async function runAgent(
           "- Deploy 'sati' for surgical minimal-diff implementation once the plan is established.\n" +
           "- Deploy 'smith' to review and challenge diffs for subtle regressions.\n" +
           "- Deploy 'twins' to compare competing implementation options in parallel.\n" +
-          "Delegate independent exploration and review tasks in parallel (up to 3 at once), review their findings, and coordinate execution."
+          "At the start of substantial work, identify independent assignments and send them in one delegate_tasks batch of up to 3. Repeat when new independent work becomes available. Give workers distinct outputs and use quick direct reads for small requests. Keep dependent steps sequential and integrate the results yourself. When the user names an exact worker model, include that ID on the relevant assignment."
         );
       }
     }
