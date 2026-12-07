@@ -700,6 +700,25 @@ test("cancelled file approval stays cancelled when a late allow arrives", async 
   assert.equal(fs.existsSync(target), false);
 });
 
+test("aborting the run settles an unanswered approval", { timeout: 5_000 }, async () => {
+  const controller = new AbortController();
+  const target = path.join(sandbox, "unanswered-approval.txt");
+  scriptModel([
+    toolCall("unanswered-file-approval", "write_file", { filePath: target, content: "must not be written" }),
+    text("Stopping."),
+  ]);
+  const result = await runAgent("write a file", [], {
+    cwd: workspace, baseURL: "https://example.test/v1", apiKey: "k",
+    abortSignal: controller.signal,
+    onPermissionRequest: () => {
+      controller.abort();
+      return new Promise(() => {});
+    },
+  });
+  assert.equal(result.stopReason, "aborted");
+  assert.equal(fs.existsSync(target), false);
+});
+
 test("Agent does not start a later read batch across a write barrier", async () => {
   fs.writeFileSync(path.join(workspace, "ordered.txt"), "before");
   scriptModel([

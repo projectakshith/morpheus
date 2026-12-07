@@ -1075,6 +1075,7 @@ export async function runAgent(
             deferredPermission = true;
             outputStr = `[Approval pending: ${reason} The action has not run. Continue independent work without assuming it succeeded.]`;
             const actionController = new AbortController();
+            const approvedCwd = cwd;
             let cancelApproval!: () => void;
             const cancelled = new Promise<"cancelled">((resolve) => { cancelApproval = () => resolve("cancelled"); });
             const cancel = () => {
@@ -1099,12 +1100,14 @@ export async function runAgent(
                 result = { output: `[Permission denied: ${reason} The action was not run.]`, isError: true, status: "error" };
               } else if (actionController.signal.aborted || options.abortSignal?.aborted) {
                 result = { output: "[Action cancelled before execution.]", isError: true, status: "cancelled" };
+              } else if (approvedCwd !== cwd) {
+                result = { output: "[Workspace changed while approval was pending. Request approval again in the current workspace.]", isError: true, status: "cancelled" };
               } else {
-                result = await executeToolSafely(targetTool, parsedArgs, cwd, actionController.signal, toolCall.id, options.sessionId);
+                result = await executeToolSafely(targetTool, parsedArgs, approvedCwd, actionController.signal, toolCall.id, options.sessionId);
               }
               await logger.logToolResult(approvalStep, toolName, result.output, result.isError);
               options.onPermissionResult?.(toolName, { output: result.output, status: result.status, metadata: { ...result.metadata, isError: result.isError } }, toolCall.id);
-              const outcome = approved !== "allow" || actionController.signal.aborted || options.abortSignal?.aborted
+              const outcome = approved !== "allow" || result.status === "cancelled" || actionController.signal.aborted || options.abortSignal?.aborted
                 ? "denied or cancelled"
                 : result.isError ? "approved but action failed" : "approved and executed";
               approvalUpdates.push(
@@ -1114,7 +1117,10 @@ export async function runAgent(
               const output = `Error while handling approved action: ${formatError(error)}`;
               options.onPermissionResult?.(toolName, { output, metadata: { isError: true } }, toolCall.id);
               approvalUpdates.push(`[Approval action failed for ${toolName}: ${output}]`);
-            }).finally(() => pendingApprovalActions.delete(approvalAction));
+            }).finally(() => {
+              options.abortSignal?.removeEventListener("abort", cancel);
+              pendingApprovalActions.delete(approvalAction);
+            });
             pendingApprovalActions.add(approvalAction);
           } else {
           toolExecuted = true;
