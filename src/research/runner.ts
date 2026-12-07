@@ -30,6 +30,8 @@ export interface ResearchAdapters {
 
 export interface ResearchRunnerLimits {
   maxSources?: number;
+  searchPasses?: number;
+  followUp?: boolean;
   maxCaptureBytes?: number;
   maxRunBytes?: number;
 }
@@ -40,6 +42,7 @@ export interface ResearchRunOptions {
   adapters: ResearchAdapters;
   limits?: ResearchRunnerLimits;
   signal?: AbortSignal;
+  onProgress?: (message: string) => void;
 }
 
 export interface ResearchRunResult {
@@ -63,44 +66,51 @@ export async function runResearch(options: ResearchRunOptions): Promise<Research
   const openQuestions: string[] = [];
   const isCancelled = () => options.signal?.aborted === true;
 
-  let results: readonly ResearchSearchResult[] = [];
-  try {
-    const found = isCancelled() ? [] : await options.adapters.search(question, limits.maxSources, options.signal);
-    if (isCancelled()) throw new ResearchCancelled();
-    if (!Array.isArray(found)) throw new TypeError("search adapter must return an array");
-    results = found.slice(0, limits.maxSources);
-    if (found.length > limits.maxSources) openQuestions.push(`Search results were capped at ${limits.maxSources} sources.`);
-  } catch (error) {
-    if (!isCancelled()) failures.push({ stage: "search", message: safeError(error) });
-  }
-
-  for (const result of results) {
-    if (isCancelled()) break;
+  const seen = new Set<string>();
+  const progress = (message: string) => options.onProgress?.(message);
+  async function collect(query: string, count: number, label: string, readLimit: number) {
+    if (isCancelled() || readLimit <= 0) return;
+    progress(label);
+    let results: readonly ResearchSearchResult[];
     try {
-      if (!result || typeof result.url !== "string") throw new TypeError("search result is missing a URL");
-      const capture = await options.adapters.read(result, limits.maxCaptureBytes, options.signal);
-      if (isCancelled()) break;
-      if (!capture || typeof capture.content !== "string") throw new TypeError("reader returned an invalid capture");
-      if (canonicalHttpUrl(capture.requestedUrl) !== canonicalHttpUrl(result.url)) {
-        throw new TypeError("reader capture does not match the requested search result URL");
-      }
-      store.addCapture(capture);
+      results = await options.adapters.search(query, count, options.signal);
+      if (!Array.isArray(results)) throw new TypeError("search adapter must return an array");
+      if (results.length > limits.maxSources) openQuestions.push(`Search results were capped at ${limits.maxSources} sources.`);
     } catch (error) {
-      if (!isCancelled()) {
-        failures.push({ stage: "read", message: safeError(error) });
-        openQuestions.push(`Could not capture ${safeUrl(result)}.`);
+      if (!isCancelled()) failures.push({ stage: "search", message: safeError(error) });
+      return;
+    }
+    for (const result of results) {
+      if (isCancelled() || store.sourceCount >= readLimit || seen.size >= limits.maxSources) break;
+      if (!result || typeof result.url !== "string" || seen.has(result.url)) continue;
+      seen.add(result.url);
+      progress(`Reading ${safeUrl(result)} (${seen.size}/${limits.maxSources})`);
+      try {
+        const capture = await options.adapters.read(result, limits.maxCaptureBytes, options.signal);
+        if (isCancelled()) break;
+        if (!capture || typeof capture.content !== "string") throw new TypeError("reader returned an invalid capture");
+        if (canonicalHttpUrl(capture.requestedUrl) !== canonicalHttpUrl(result.url)) {
+          throw new TypeError("reader capture does not match the requested search result URL");
+        }
+        store.addCapture(capture);
+      } catch (error) {
+        if (!isCancelled()) {
+          failures.push({ stage: "read", message: safeError(error) });
+          openQuestions.push(`Could not capture ${safeUrl(result)}.`);
+        }
       }
     }
   }
 
-  let claims: Array<{ text: string; citations: EvidenceSpan[] }> = [];
-  if (store.sourceCount > 0 && !isCancelled()) {
+  async function synthesize() {
+    if (isCancelled() || store.sourceCount === 0) return undefined;
+    progress(`Drafting from ${store.sourceCount} captured sources`);
     try {
-      const synthesized = await options.adapters.synthesize(question, store.listSources(), options.signal);
-      if (isCancelled()) throw new ResearchCancelled();
-      if (!synthesized || !Array.isArray(synthesized.claims)) throw new TypeError("synthesis adapter returned invalid claims");
-      if (Array.isArray(synthesized.openQuestions)) openQuestions.push(...synthesized.openQuestions.slice(0, 32).map((item) => boundedText(item, "open question", 512)));
-      claims = synthesized.claims.slice(0, 100).map((claim: ResearchClaimDraft) => {
+      const draft = await options.adapters.synthesize(question, store.listSources(), options.signal);
+      if (isCancelled()) return undefined;
+      if (!draft || !Array.isArray(draft.claims)) throw new TypeError("synthesis adapter returned invalid claims");
+      const questions = (draft.openQuestions ?? []).slice(0, 32).map(item => boundedText(item, "open question", 512));
+      const claims = draft.claims.slice(0, 100).map((claim: ResearchClaimDraft) => {
         if (!claim || typeof claim.text !== "string" || !Array.isArray(claim.citations)) {
           throw new TypeError("synthesis adapter returned an invalid claim");
         }
@@ -109,14 +119,34 @@ export async function runResearch(options: ResearchRunOptions): Promise<Research
           citations: claim.citations.slice(0, 16).map((citation: ResearchCitationDraft) => citationSpan(store, citation)),
         };
       });
-      if (synthesized.claims.length > 100) openQuestions.push("Claims were capped at 100.");
+      if (draft.claims.length > 100) questions.push("Claims were capped at 100.");
+      return { claims, questions };
     } catch (error) {
       if (!isCancelled()) {
         failures.push({ stage: "synthesis", message: safeError(error) });
         openQuestions.push("Findings could not be synthesized from the captured sources.");
       }
+      return undefined;
     }
   }
+
+  const passes = Math.min(3, Math.max(1, limits.searchPasses ?? 1));
+  const initialLimit = limits.followUp ? Math.max(1, limits.maxSources - 2) : limits.maxSources;
+  const queries = [question, `${question} primary sources official documentation`, `${question} limitations alternatives tradeoffs`];
+  for (const [index, query] of queries.slice(0, passes).entries()) {
+    await collect(query, Math.ceil(initialLimit / passes), `Searching public sources (pass ${index + 1}/${passes})`, initialLimit);
+  }
+  let draft = await synthesize();
+  if (limits.followUp && !isCancelled() && (draft?.questions.length || !draft?.claims.length || draft.claims.some(claim =>
+    claim.citations.length === 0 || claim.citations.some(span => !store.validateSpan(span))))) {
+    const before = store.sourceCount;
+    const focus = draft?.questions[0] ? ` Missing evidence: ${draft.questions[0]}` : " Prefer primary sources with direct evidence.";
+    await collect(`${question.slice(0, 3_500)}${focus}`, limits.maxSources - seen.size, "Extending research to close evidence gaps", limits.maxSources);
+    if (store.sourceCount > before) draft = await synthesize() ?? draft;
+  }
+  const claims = draft?.claims ?? [];
+  openQuestions.push(...(draft?.questions ?? []));
+  progress("Checking citations against captured text");
 
   if (isCancelled()) openQuestions.push("Research was cancelled before all steps completed.");
   if (failures.length && openQuestions.length === 0) openQuestions.push("Some research steps did not complete.");
@@ -124,10 +154,12 @@ export async function runResearch(options: ResearchRunOptions): Promise<Research
     question,
     claims,
     openQuestions,
-    stopReason: isCancelled() ? "cancelled" : failures.length || store.sourceCount === 0 ? "source_unavailable" : "finished",
+    stopReason: isCancelled() ? "cancelled" : failures.length || store.sourceCount === 0 ? "source_unavailable"
+      : claims.length === 0 || claims.some(claim => !claim.citations.length || claim.citations.some(span => !store.validateSpan(span)))
+        ? "citation_incomplete" : draft?.questions.length ? "coverage_incomplete" : "finished",
   });
   return Object.freeze({
-    status: report.citationsComplete && failures.length === 0 ? "complete" : "partial",
+    status: report.citationsComplete && report.stopReason === "finished" ? "complete" : "partial",
     report,
     failures: Object.freeze(failures.map((failure) => Object.freeze(failure))),
     evidence: store,
@@ -154,8 +186,6 @@ function citationSpan(store: RunEvidenceStore, citation: ResearchCitationDraft):
   }
   return store.getSpan(source.id, start, start + citation.quote.length);
 }
-
-class ResearchCancelled extends Error {}
 
 function boundedText(value: unknown, name: string, maxLength: number): string {
   if (typeof value !== "string" || value.length === 0 || value.length > maxLength) throw new TypeError(`${name} must be a non-empty string of at most ${maxLength} characters`);

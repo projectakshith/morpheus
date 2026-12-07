@@ -6,7 +6,7 @@ import { runResearch, type ResearchRunOptions } from "./runner";
 export async function runResearchJob(
   jobs: ResearchJobStore,
   jobId: string,
-  options: Pick<ResearchRunOptions, "adapters" | "limits" | "signal">,
+  options: Pick<ResearchRunOptions, "adapters" | "limits" | "signal" | "onProgress">,
 ) {
   const lease = await jobs.acquireResume(jobId);
   try {
@@ -45,6 +45,7 @@ export async function runResearchJob(
       question: job.goal,
       limits: options.limits,
       signal: options.signal,
+      onProgress: options.onProgress,
       adapters: {
         search: (query, maxResults, signal) => readOnce(
           "search", "results", [query, maxResults], () => options.adapters.search(query, maxResults, signal),

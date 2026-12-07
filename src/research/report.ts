@@ -9,7 +9,7 @@ export interface ResearchReportInput {
   question: string;
   claims: readonly ResearchClaim[];
   openQuestions: readonly string[];
-  stopReason: "finished" | "budget" | "cancelled" | "source_unavailable";
+  stopReason: "finished" | "budget" | "cancelled" | "source_unavailable" | "citation_incomplete" | "coverage_incomplete";
 }
 
 /** Verify citations against captured text and derive URLs from the store. */

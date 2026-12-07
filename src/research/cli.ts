@@ -4,8 +4,9 @@ import { parseArgs } from "node:util";
 import { ResearchJobStore } from "./jobStore";
 import { runResearchJob } from "./runJob";
 import type { ResearchAdapters } from "./runner";
+import { parseResearchDepth, researchDepths } from "./depth";
 
-const help = `Usage: morpheus research "<question>" [--model <id>] [--base-url <url>] [--local]
+const help = `Usage: morpheus research "<question>" [--depth quick|standard|deep] [--model <id>] [--base-url <url>] [--local]
        morpheus research resume <id> [--model <id>] [--base-url <url>] [--local]
        morpheus research status <id>
        morpheus research export <id>
@@ -25,6 +26,7 @@ export async function runResearchCLI(argv: string[], options: ResearchCLIOptions
     options: {
       help: { type: "boolean", short: "h" },
       model: { type: "string" },
+      depth: { type: "string" },
       "base-url": { type: "string" },
       local: { type: "boolean" },
     },
@@ -56,6 +58,7 @@ export async function runResearchCLI(argv: string[], options: ResearchCLIOptions
   }
 
   const question = (action === "start" ? positionals.slice(1) : positionals).join(" ").trim();
+  const depth = parseResearchDepth(values.depth);
   const adapters = options.adapters ?? await loadAdapters(values);
   const jobId = action === "resume" ? id : (await jobs.create({ goal: question, workspaceId: "public-web" })).id;
   progress(`Research job ${jobId}`);
@@ -66,6 +69,8 @@ export async function runResearchCLI(argv: string[], options: ResearchCLIOptions
   try {
     const result = await runResearchJob(jobs, jobId, {
       adapters,
+      limits: researchDepths[depth],
+      onProgress: progress,
       signal: AbortSignal.any([controller.signal, AbortSignal.timeout(180_000)]),
     });
     write(JSON.stringify({ jobId, status: result.status, report: result.report, failures: result.failures }, null, 2));

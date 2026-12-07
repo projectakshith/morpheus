@@ -9,10 +9,12 @@ export const researchCommand: CommandHandler = {
   aliases: ["/research"],
   matches: text => /^\/research(?:\s|$)/i.test(text),
   async execute(text, ctx) {
-    const question = text.replace(/^\/research\s*/i, "").trim();
+    const input = text.replace(/^\/research\s*/i, "").trim();
+    const preset = /^(quick|standard|deep)\s+(.+)$/s.exec(input);
+    const question = preset?.[2] ?? input;
     const thread: Thread = {
       id: randomUUID(), index: ctx.threadsCount + 1, prompt: text,
-      response: question ? `Researching with ${ctx.currentModel}…` : "Use `/research <question>` to research public sources.",
+      response: question ? `Researching with ${ctx.currentModel}…` : "Use `/research [quick|standard|deep] <question>` to research public sources.",
       status: question ? "running" : "completed", isExpanded: false,
       steps: [], stepCount: 0, startTime: Date.now(),
     };
@@ -25,13 +27,18 @@ export const researchCommand: CommandHandler = {
     try {
       const { runResearchCLI } = await import("../research/cli");
       let output = "";
+      const updates: string[] = [];
       const code = await runResearchCLI([
         "--model", ctx.currentModel,
+        ...(preset ? ["--depth", preset[1]] : []),
         ...(ctx.baseURL ? ["--base-url", ctx.baseURL] : []),
         "--", "start", question,
       ], {
         write: value => { output = value; },
-        progress: message => finish(message, "running"),
+        progress: message => {
+          updates.push(message);
+          finish(updates.slice(-8).join("\n"), "running");
+        },
       });
       const { jobId, report } = JSON.parse(output) as { jobId: string; report: ReturnType<typeof buildResearchReport> };
       const findings = report.claims.flatMap(claim => {

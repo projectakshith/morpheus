@@ -50,13 +50,38 @@ test("bounds collection and verifies exact report citations", async () => {
 
   assert.equal(reads, 2);
   assert.equal(result.evidence.sourceCount, 2);
-  assert.equal(result.report.stopReason, "finished");
+  assert.equal(result.report.stopReason, "citation_incomplete");
   assert.equal(result.report.sources[0].url, "https://fixture.test/source");
   assert.deepEqual(result.report.claims.map((claim) => claim.citations[0].status), [
     "verified_quote", "invalid_quote", "unknown_source",
   ]);
   assert.equal(result.status, "partial");
   assert.match(result.report.openQuestions[0], /capped at 2/);
+});
+
+test("follows an evidence gap once and reports research progress", async () => {
+  let drafts = 0;
+  const progress: string[] = [];
+  const result = await runResearch({
+    runId: "follow-up", question: "What changed and why?",
+    limits: { maxSources: 4, followUp: true },
+    onProgress: message => progress.push(message),
+    adapters: adapters({
+      search: async query => [{ url: query.includes("Missing evidence:") ? "https://fixture.test/why" : "https://fixture.test/what" }],
+      synthesize: async (_question, sources) => {
+        drafts++;
+        return {
+          claims: sources.map(source => ({ text: source.title, citations: [{ sourceId: source.id, quote: source.content }] })),
+          openQuestions: sources.length === 1 ? ["Why was the change made?"] : [],
+        };
+      },
+    }),
+  });
+  assert.equal(drafts, 2);
+  assert.equal(result.evidence.sourceCount, 2);
+  assert.equal(result.status, "complete");
+  assert.ok(progress.some(message => message.startsWith("Extending research")));
+  assert.equal(progress.at(-1), "Checking citations against captured text");
 });
 
 test("returns partial reports with explicit failures when collection fails", async () => {
