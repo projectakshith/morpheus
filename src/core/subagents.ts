@@ -121,6 +121,7 @@ export function createDelegateTasksTool(
 ): ToolDefinition {
   let startedTasks = 0;
   let spentTokens = 0;
+  let reservedTokens = 0;
   let implementationStarted = false;
 
   return {
@@ -173,11 +174,12 @@ export function createDelegateTasksTool(
       }
       if (signal?.aborted) return "Worker tasks cancelled before start.";
 
-      const availableTokens = Math.max(0, Math.min(policy.maxTotalTokens - spentTokens, getParentBudget()));
+      const availableTokens = Math.max(0, Math.min(policy.maxTotalTokens - spentTokens, getParentBudget()) - reservedTokens);
       if (availableTokens < tasks.length) return "Error: delegated token budget is exhausted.";
       startedTasks += tasks.length;
       if (tasks.some((task) => task.role === "implement")) implementationStarted = true;
       const perWorkerBudget = Math.max(1, Math.min(policy.maxTokensPerAgent, Math.floor(availableTokens / tasks.length)));
+      reservedTokens += perWorkerBudget * tasks.length;
       const outputs = new Array<string>(tasks.length);
       let nextIndex = 0;
       const workerCount = Math.min(policy.maxParallel, tasks.length);
@@ -186,6 +188,7 @@ export function createDelegateTasksTool(
           const index = nextIndex++;
           if (index >= tasks.length) return;
           if (signal?.aborted) {
+            reservedTokens -= perWorkerBudget;
             outputs[index] = "cancelled";
             continue;
           }
@@ -220,25 +223,32 @@ export function createDelegateTasksTool(
               maxTotalTokens: perWorkerBudget,
               maxSteps: policy.maxStepsPerAgent,
             });
+            const status = result.aborted || result.stopReason === "aborted" ? "cancelled"
+              : result.error || result.stopReason === "error" ? "failed"
+              : result.stopReason === "completed" ? "completed" : "partial";
+            const tokens = result.usage.totalTokens;
+            spentTokens += result.usage.reported === false || !Number.isSafeInteger(tokens) || tokens < 0
+              ? perWorkerBudget
+              : tokens;
             if (task.program) {
               programTelemetry.recordFinish(runId, {
                 tokensUsed: result.usage.totalTokens,
-                status: result.error ? "failed" : "completed",
+                status: status === "completed" ? "completed" : "failed",
                 outputPreview: result.text,
                 error: result.error,
               });
             }
-            spentTokens += result.usage.reported === false ? perWorkerBudget : result.usage.totalTokens;
             const details = [
               `### ${workerLabel} · ${model}`,
               `Assigned: ${task.task}`,
-              `Status: ${result.error ? "failed" : "completed"}`,
+              `Status: ${status}`,
               result.error ? `error: ${result.error}` : compactResult(result.text) || "(no result)",
               `usage: ${result.usage.totalTokens} tokens${result.usage.reported === false ? " (provider count unavailable)" : ""}`,
               result.stopReason && result.stopReason !== "completed" ? `stopped: ${result.stopReason}` : "",
             ].filter(Boolean);
             outputs[index] = details.join("\n");
           } catch (error) {
+            spentTokens += perWorkerBudget;
             if (task.program) {
               programTelemetry.recordFinish(runId, {
                 status: "failed",
@@ -246,6 +256,8 @@ export function createDelegateTasksTool(
               });
             }
             outputs[index] = `### ${workerLabel} · ${model}\nAssigned: ${task.task}\nStatus: failed\nerror: ${error instanceof Error ? error.message : String(error)}`;
+          } finally {
+            reservedTokens -= perWorkerBudget;
           }
         }
       }));
