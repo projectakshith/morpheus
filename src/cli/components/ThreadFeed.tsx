@@ -408,14 +408,90 @@ export function buildThreadFeedLines({
       });
     }
 
-    // Notes
-    timelineSteps.forEach((tStep, stepIdx) => {
-      if (tStep.type === "note") {
-        pushNoteLines(lines, thread.id, tStep, stepIdx > 0, leftWidth, maxLineWidth);
+    // Sequential timeline: interleave note and tool steps in execution order
+    const sequentialSteps = thread.steps.filter(
+      (s) => s.type === "note" || (s.type === "tool" && s.name !== "task_state")
+    );
+    const visibleTools = toolSteps.filter((s) => s.name !== "task_state");
+
+    sequentialSteps.forEach((step, seqIdx) => {
+      if (step.type === "note") {
+        pushNoteLines(lines, thread.id, step, seqIdx > 0, leftWidth, maxLineWidth);
+        return;
       }
+
+      const described = describeStep(step, process.cwd());
+      const verb = described.kind === "quiet" ? described.item.verb : described.card.verb;
+      const target = described.kind === "quiet" ? described.item.target : described.card.target;
+      const failed = described.kind === "quiet" ? described.item.failed : described.card.failed;
+      const isEdit = described.kind === "card" && described.card.added !== undefined;
+      const result =
+        described.kind === "quiet"
+          ? described.item.result
+          : described.card.failed
+          ? "failed"
+          : described.card.added !== undefined
+          ? `+${described.card.added} −${described.card.removed ?? 0}`
+          : described.card.status;
+
+      const vLow = verb.toLowerCase();
+      const icon = step.isRunning
+        ? "●"
+        : failed
+        ? "✕"
+        : vLow.includes("read") || vLow.includes("view")
+        ? "◫"
+        : vLow.includes("search") || vLow.includes("grep") || vLow.includes("find") || vLow.includes("list")
+        ? "⌕"
+        : isEdit || vLow.includes("edit") || vLow.includes("write")
+        ? "✎"
+        : "▸";
+      const iconColor = step.isRunning
+        ? theme.accentBright
+        : failed
+        ? theme.error
+        : isEdit
+        ? theme.secondary
+        : theme.muted;
+
+      const isSelected = selectedToolId === step.id;
+      const actionLabel = isSelected
+        ? isEdit
+          ? "[ctrl+o] diff "
+          : "[ctrl+o] preview "
+        : isEdit
+        ? "→ diff "
+        : "→ preview ";
+
+      const lead = `  ${icon} `;
+      const resultPart = result ? ` · ${result}` : "";
+      const maxBody = Math.max(12, leftWidth - visibleLength(lead) - visibleLength(actionLabel) - 2);
+      const bodyText = truncateCells(`${verb} ${target}${resultPart}`, maxBody);
+      const padRow = Math.max(
+        1,
+        leftWidth - visibleLength(lead) - visibleLength(bodyText) - visibleLength(actionLabel)
+      );
+      const rowBg = isSelected ? theme.bgUser : undefined;
+
+      lines.push({
+        id: `${thread.id}_tool_${step.id}`,
+        threadId: thread.id,
+        stepId: step.id,
+        toolModalId: step.id,
+        node: (
+          <Text wrap="truncate-end" backgroundColor={rowBg}>
+            <Text color={iconColor}>{lead}</Text>
+            <Text color={isSelected ? theme.accentBright : failed ? theme.error : theme.muted}>
+              {bodyText}
+            </Text>
+            {" ".repeat(padRow)}
+            <Text color={isSelected ? theme.accentBright : theme.border}>{actionLabel}</Text>
+          </Text>
+        ),
+      });
     });
 
-    // Live running thought: single clean row (or expanded if toggled), unless an active tool call is already taking the live slot
+    // Live running thought always sits at the bottom after completed notes/tools
     if (runningThinking && !activeToolStep) {
       const rawMs = runningThinking.startTime ? Date.now() - runningThinking.startTime : (runningThinking.durationMs || 0);
       const sec = (rawMs / 1000).toFixed(1);
@@ -478,81 +554,6 @@ export function buildThreadFeedLines({
           });
         }
       }
-    }
-
-    const visibleTools = toolSteps.filter((s) => s.name !== "task_state");
-    if (visibleTools.length > 0) {
-      visibleTools.forEach((step) => {
-        const described = describeStep(step, process.cwd());
-        const verb = described.kind === "quiet" ? described.item.verb : described.card.verb;
-        const target = described.kind === "quiet" ? described.item.target : described.card.target;
-        const failed = described.kind === "quiet" ? described.item.failed : described.card.failed;
-        const isEdit = described.kind === "card" && described.card.added !== undefined;
-        const result =
-          described.kind === "quiet"
-            ? described.item.result
-            : described.card.failed
-            ? "failed"
-            : described.card.added !== undefined
-            ? `+${described.card.added} −${described.card.removed ?? 0}`
-            : described.card.status;
-
-        const vLow = verb.toLowerCase();
-        const icon = step.isRunning
-          ? "●"
-          : failed
-          ? "✕"
-          : vLow.includes("read") || vLow.includes("view")
-          ? "◫"
-          : vLow.includes("search") || vLow.includes("grep") || vLow.includes("find") || vLow.includes("list")
-          ? "⌕"
-          : isEdit || vLow.includes("edit") || vLow.includes("write")
-          ? "✎"
-          : "▸";
-        const iconColor = step.isRunning
-          ? theme.accentBright
-          : failed
-          ? theme.error
-          : isEdit
-          ? theme.secondary
-          : theme.muted;
-
-        const isSelected = selectedToolId === step.id;
-        const actionLabel = isSelected
-          ? isEdit
-            ? "[ctrl+o] diff "
-            : "[ctrl+o] preview "
-          : isEdit
-          ? "→ diff "
-          : "→ preview ";
-
-        const lead = `  ${icon} `;
-        const resultPart = result ? ` · ${result}` : "";
-        const maxBody = Math.max(12, leftWidth - visibleLength(lead) - visibleLength(actionLabel) - 2);
-        const bodyText = truncateCells(`${verb} ${target}${resultPart}`, maxBody);
-        const padRow = Math.max(
-          1,
-          leftWidth - visibleLength(lead) - visibleLength(bodyText) - visibleLength(actionLabel)
-        );
-        const rowBg = isSelected ? theme.bgUser : undefined;
-
-        lines.push({
-          id: `${thread.id}_tool_${step.id}`,
-          threadId: thread.id,
-          stepId: step.id,
-          toolModalId: step.id,
-          node: (
-            <Text wrap="truncate-end" backgroundColor={rowBg}>
-              <Text color={iconColor}>{lead}</Text>
-              <Text color={isSelected ? theme.accentBright : failed ? theme.error : theme.muted}>
-                {bodyText}
-              </Text>
-              {" ".repeat(padRow)}
-              <Text color={isSelected ? theme.accentBright : theme.border}>{actionLabel}</Text>
-            </Text>
-          ),
-        });
-      });
     }
 
     if (thread.response || thread.isStreaming) {

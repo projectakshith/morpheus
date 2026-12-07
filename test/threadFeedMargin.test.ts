@@ -155,3 +155,61 @@ test("buildThreadFeedLines renders turn-level diff summary for completed turns w
   assert.match(rendered, /1 tool · 1 edit/);
   assert.match(rendered, /\+3 −1/);
 });
+
+test("buildThreadFeedLines renders notes and tools sequentially with live thinking at the bottom", () => {
+  const threads: Thread[] = [
+    {
+      id: "t-seq",
+      index: 0,
+      prompt: "check files",
+      response: "",
+      isExpanded: true,
+      status: "running",
+      stepCount: 4,
+      startTime: Date.now() - 5000,
+      steps: [
+        { id: "n1", type: "note", content: "First note." },
+        {
+          id: "t1",
+          type: "tool",
+          name: "read_file",
+          args: { filePath: "src/a.ts" },
+          isRunning: false,
+          outputSummary: "10 lines",
+        },
+        { id: "n2", type: "note", content: "Second note." },
+        {
+          id: "th1",
+          type: "thinking",
+          content: "planning next step",
+          isRunning: true,
+          startTime: Date.now() - 1000,
+        },
+      ],
+    },
+  ];
+
+  const lines = buildThreadFeedLines({
+    threads,
+    leftWidth: 100,
+    feedHeight: 20,
+    maxLineWidth: 88,
+  });
+
+  const rendered = renderToString(
+    React.createElement(
+      Box,
+      { flexDirection: "column", width: 100 },
+      lines.map((line) =>
+        React.createElement(Box, { key: line.id, height: 1, overflow: "hidden" }, line.node)
+      )
+    ),
+    { columns: 100 }
+  );
+
+  const i1 = rendered.indexOf("First note.");
+  const i2 = rendered.indexOf("a.ts");
+  const i3 = rendered.indexOf("Second note.");
+  const i4 = rendered.indexOf("thinking (");
+  assert.ok(i1 >= 0 && i2 > i1 && i3 > i2 && i4 > i3, `expected sequential order, got ${rendered}`);
+});
