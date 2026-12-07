@@ -19,12 +19,13 @@ import {
 import { loadFavoriteModels, saveFavoriteModels, favoriteModels } from "../../core/modelFavorites";
 import { loadPreferredReasoningEffort, savePreferredReasoningEffort } from "../../core/userSettings";
 import type { TokenUsage } from "../../core/types";
+import { modelApiHeaders } from "../../provider/modelApiAuth";
 
 export interface ModelOption {
   id: string;
   name: string;
   description: string;
-  category: "claude" | "codex" | "antigravity" | "local" | "cloud" | "opencode" | "nvidia" | "orcarouter";
+  category: "claude" | "codex" | "antigravity" | "local" | "cloud" | "opencode" | "nvidia" | "orcarouter" | "electronhub" | "numes" | "zro";
   providerName: string;
   contextLimit: string;
   costTier: string;
@@ -487,19 +488,16 @@ export interface ModelSelectorProps {
   usage?: TokenUsage;
 }
 
-export type CategoryKey = "favorites" | "claude" | "codex" | "antigravity" | "local" | "cloud" | "opencode" | "nvidia" | "orcarouter";
+export type CategoryKey = string;
 
-const CATEGORY_TABS: Array<{ key: CategoryKey; label: string; num: string }> = [
-  { key: "favorites", label: "★ favorites", num: "1" },
-  { key: "claude", label: "claude pro", num: "2" },
-  { key: "codex", label: "codex plus", num: "3" },
-  { key: "antigravity", label: "antigravity", num: "4" },
-  { key: "local", label: "local (free)", num: "5" },
-  { key: "cloud", label: "cloud (free)", num: "6" },
-  { key: "opencode", label: "opencode", num: "7" },
-  { key: "nvidia", label: "nvidia nim", num: "8" },
-  { key: "orcarouter", label: "orcarouter", num: "9" },
-];
+export function filterModels(models: ModelOption[], query: string): ModelOption[] {
+  const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return models;
+  return models.filter((m) => {
+    const haystack = `${m.id} ${m.name} ${m.providerName} ${m.description} ${m.badge}`.toLowerCase();
+    return tokens.every((tok) => haystack.includes(tok));
+  });
+}
 
 export function ModelSelector({
   currentModel,
@@ -521,6 +519,8 @@ export function ModelSelector({
   const favoriteWrite = useRef(false);
   const favoriteList = useMemo(() => favoriteModels(models, favorites), [models, favorites]);
   const [activeCategory, setActiveCategory] = useState<CategoryKey>("favorites");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [isSearching, setIsSearching] = useState(false);
 
   /* Fetch live dynamic models from Neo proxy if available */
   useEffect(() => {
@@ -529,7 +529,8 @@ export function ModelSelector({
       try {
         const rootBase = baseURL.endsWith("/v1") ? baseURL.slice(0, -3) : baseURL;
         const res = await fetch(`${rootBase}/v1/models`, {
-          signal: AbortSignal.timeout(3000),
+          headers: modelApiHeaders(),
+          signal: AbortSignal.timeout(20_000),
         });
         if (res.ok) {
           const json = (await res.json()) as { data?: ModelOption[] };
@@ -546,11 +547,32 @@ export function ModelSelector({
     };
   }, [baseURL]);
 
+  const categoryTabs = useMemo(() => {
+    const labels: Record<string, string> = {
+      antigravity: "antigravity", bazaarlink: "bazaarlink", claude: "claude", codex: "codex",
+      cloud: "cloud", electronhub: "electronhub", fortytwo: "fortytwo", local: "local",
+      nvidia: "nvidia", numes: "numes", opencode: "opencode", openference: "openference",
+      orcarouter: "orcarouter", packet: "packet", sandbase: "sandbase", tokenharbor: "tokenharbor",
+      tokenrouter: "tokenrouter", unorouter: "unorouter", experientiallabs: "experiential labs",
+    };
+    const categories = [...new Set(models.map((model) => model.category))].sort();
+    return [
+      { key: "favorites", label: "★ favorites", num: "" },
+      ...categories.map((key, index) => ({ key, label: labels[key] || key, num: index < 9 ? String(index + 1) : "" })),
+    ];
+  }, [models]);
+  const activeCategoryIndex = Math.max(0, categoryTabs.findIndex((tab) => tab.key === activeCategory));
+  const visibleCategoryStart = Math.min(Math.max(0, activeCategoryIndex - 2), Math.max(0, categoryTabs.length - 5));
+  const visibleCategoryTabs = categoryTabs.slice(visibleCategoryStart, visibleCategoryStart + 5);
+
   const tabModels = useMemo(() => {
+    if (searchQuery.trim().length > 0) {
+      return filterModels(models, searchQuery);
+    }
     if (activeCategory === "favorites") return favoriteList;
     const filtered = models.filter((m) => m.category === activeCategory);
     return filtered.length > 0 ? filtered : models;
-  }, [models, activeCategory, favoriteList]);
+  }, [models, activeCategory, favoriteList, searchQuery]);
 
   const [selectedIndex, setSelectedIndex] = useState(() => {
     const idx = tabModels.findIndex(
@@ -595,28 +617,87 @@ export function ModelSelector({
   };
 
   useInput((input, key) => {
-    if (key.escape || input === "q" || input === "Q") {
+    if (isSearching) {
+      if (key.escape) {
+        if (searchQuery.length > 0) {
+          setSearchQuery("");
+        }
+        setIsSearching(false);
+        return;
+      }
+      if (key.upArrow) {
+        setSelectedIndex((prev) => (prev > 0 ? prev - 1 : Math.max(0, tabModels.length - 1)));
+        return;
+      }
+      if (key.downArrow) {
+        setSelectedIndex((prev) => (prev < tabModels.length - 1 ? prev + 1 : 0));
+        return;
+      }
+      if (key.return) {
+        const selected = tabModels[selectedIndex];
+        if (selected) {
+          onSelect(selected.id, effort);
+        }
+        return;
+      }
+      if (key.backspace || key.delete) {
+        if (searchQuery.length > 0) {
+          setSearchQuery((prev) => prev.slice(0, -1));
+          setSelectedIndex(0);
+        } else {
+          setIsSearching(false);
+        }
+        return;
+      }
+      if (key.ctrl && input.toLowerCase() === "u") {
+        setSearchQuery("");
+        setSelectedIndex(0);
+        return;
+      }
+      if (input.length >= 1 && !key.ctrl && !key.meta && !input.includes("\x1b")) {
+        const clean = input.replace(/[\r\n]/g, "");
+        if (clean) {
+          setSearchQuery((prev) => prev + clean);
+          setSelectedIndex(0);
+        }
+      }
+      return;
+    }
+
+    if (input === "/") {
+      setIsSearching(true);
+      setSelectedIndex(0);
+      return;
+    }
+
+    if (key.escape) {
+      if (searchQuery.length > 0) {
+        setSearchQuery("");
+        return;
+      }
+      onClose();
+      return;
+    }
+    if (input === "q" || input === "Q") {
       onClose();
       return;
     }
 
     if (input === "e" || input === "E") { cycleEffort(); return; }
     if (input === "f" || input === "F") { void toggleFavorite(); return; }
-    const section = CATEGORY_TABS.find(tab => tab.num === input);
+    const section = categoryTabs.find(tab => tab.num === input);
     if (section) { switchTab(section.key); return; }
     if (input === "0" && onInherit) { onInherit(); return; }
 
     /* Cycle tabs with Tab, Right Arrow, Left Arrow */
     if (key.tab || key.rightArrow || input === "l") {
-      const curIdx = CATEGORY_TABS.findIndex((t) => t.key === activeCategory);
-      const nextIdx = (curIdx + 1) % CATEGORY_TABS.length;
-      switchTab(CATEGORY_TABS[nextIdx].key);
+      const nextIdx = (activeCategoryIndex + 1) % categoryTabs.length;
+      switchTab(categoryTabs[nextIdx].key);
       return;
     }
     if (key.leftArrow || input === "h") {
-      const curIdx = CATEGORY_TABS.findIndex((t) => t.key === activeCategory);
-      const prevIdx = (curIdx - 1 + CATEGORY_TABS.length) % CATEGORY_TABS.length;
-      switchTab(CATEGORY_TABS[prevIdx].key);
+      const prevIdx = (activeCategoryIndex - 1 + categoryTabs.length) % categoryTabs.length;
+      switchTab(categoryTabs[prevIdx].key);
       return;
     }
 
@@ -652,6 +733,7 @@ export function ModelSelector({
       width={width}
       height={height}
       hints={[
+        { keys: "/", label: "search" },
         { keys: "1-9 ←→", label: "section" },
         { keys: "f", label: "favorite" },
         { keys: "↑↓", label: "move" },
@@ -664,11 +746,29 @@ export function ModelSelector({
         <>
           <Box height={1} flexShrink={0}>
             <Tabs
-              tabs={CATEGORY_TABS.map((t) => ({ label: t.key === "favorites" ? t.label : t.label.replace(/ \(free\)$/, "") }))}
-              active={CATEGORY_TABS.findIndex((t) => t.key === activeCategory)}
+              tabs={visibleCategoryTabs.map((t) => ({ label: t.label }))}
+              active={activeCategoryIndex - visibleCategoryStart}
             />
           </Box>
-          <Box height={1} flexShrink={0} />
+          <Box height={1} width={w} flexDirection="row" justifyContent="space-between" flexShrink={0} overflow="hidden">
+            {isSearching || searchQuery ? (
+              <>
+                <Text wrap="truncate-end">
+                  <Text color={theme.accentBright} bold>/ </Text>
+                  <Text color={theme.text}>{searchQuery}</Text>
+                  {isSearching ? <Text backgroundColor={theme.text} color={theme.bg}> </Text> : null}
+                  {!searchQuery ? <Text color={theme.muted}> type to search all models…</Text> : null}
+                </Text>
+                <Text color={theme.muted}>
+                  {`${tabModels.length} ${tabModels.length === 1 ? "match" : "matches"} · esc clear`}
+                </Text>
+              </>
+            ) : (
+              <Text color={theme.border} wrap="truncate-end">
+                {`/ search all models (${models.length})`}
+              </Text>
+            )}
+          </Box>
           <Split
             width={w}
             height={Math.max(3, h - 2)}
@@ -697,9 +797,9 @@ export function ModelSelector({
             )}
             right={(rw, rh) => !selectedModel ? (
               <Lines height={rh}>
-                <Text color={theme.text} bold>No favorites yet</Text>
-                <Text color={theme.muted}>Choose a provider with 2–7.</Text>
-                <Text color={theme.muted}>Highlight a model and press f to save it.</Text>
+                <Text color={theme.text} bold>{searchQuery ? "No matching models" : "No favorites yet"}</Text>
+                <Text color={theme.muted}>{searchQuery ? `No models matched "${searchQuery}".` : "Choose a provider with 2–7."}</Text>
+                <Text color={theme.muted}>{searchQuery ? "Press esc to clear search." : "Highlight a model and press f to save it."}</Text>
               </Lines>
             ) : (
               <Lines height={rh}>

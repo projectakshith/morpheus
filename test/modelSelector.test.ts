@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { AVAILABLE_MODELS } from "../src/cli/components/ModelSelector";
+import { AVAILABLE_MODELS, filterModels } from "../src/cli/components/ModelSelector";
 import { Operator } from "../src/provider/operator";
 
 test("ModelSelector categorizes models cleanly", () => {
@@ -39,4 +39,17 @@ test("Operator defaults to Neo proxy on port 8787", () => {
   assert.equal(operator.getModel(), "flash");
   assert.equal(operator.getBaseURL(), "http://127.0.0.1:8787/v1");
   assert.equal(operator.getNumCtx(), 128000);
+});
+
+test("filterModels searches across all providers and supports multi-token queries", () => {
+  const deepseek = filterModels(AVAILABLE_MODELS, "deepseek");
+  assert.ok(deepseek.length >= 2);
+  assert.ok(deepseek.every((m) => `${m.id} ${m.name} ${m.description} ${m.providerName}`.toLowerCase().includes("deepseek")));
+
+  const multi = filterModels(AVAILABLE_MODELS, "claude opus");
+  assert.ok(multi.length >= 1);
+  assert.ok(multi.every((m) => m.id.includes("claude") && m.id.includes("opus")));
+
+  assert.equal(filterModels(AVAILABLE_MODELS, "   ").length, AVAILABLE_MODELS.length);
+  assert.equal(filterModels(AVAILABLE_MODELS, "nonexistent-model-xyz").length, 0);
 });
