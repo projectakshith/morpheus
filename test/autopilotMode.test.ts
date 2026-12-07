@@ -40,7 +40,7 @@ function createHost(overrides: Partial<SessionHostDeps> = {}) {
   return { host, persisted, releases: () => releases, acquisitions: () => acquisitions, losePower: (reason: string) => lost(reason) };
 }
 
-test("in-app /autopilot goal uses live events, full access, continuations, and restores sleep after completion", async () => {
+test("in-app autopilot preserves guarded access across continuations and restores sleep", async () => {
   let calls = 0;
   const options: AgentOptions[] = [];
   const { host, releases, acquisitions, persisted } = createHost({
@@ -57,7 +57,7 @@ test("in-app /autopilot goal uses live events, full access, continuations, and r
   await host.runCommand("/autopilot Implement the settings page");
   await settled(host);
   assert.equal(calls, 2);
-  assert.ok(options.every((option) => option.permissionMode === "fullAccess"));
+  assert.ok(options.every((option) => option.permissionMode === "guarded"));
   assert.equal(acquisitions(), 1);
   assert.equal(releases(), 1);
   assert.equal(host.snapshot().autopilot, false);

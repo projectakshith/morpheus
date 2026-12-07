@@ -42,6 +42,7 @@ export interface CommandContext {
   autopilot?: {
     enabled: boolean;
     closedLidReady: boolean;
+    permissionMode?: "guarded" | "fullAccess";
     setEnabled(enabled: boolean): Promise<void>;
     setup(): Promise<string>;
     uninstall(): Promise<string>;

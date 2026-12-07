@@ -13,7 +13,7 @@ function result(overrides: Partial<AgentRunResult> = {}): AgentRunResult {
 const policy = { ...DEFAULT_AUTOPILOT_POLICY, maxCycles: 3 };
 
 test("autopilot uses job-scoped full access, saves a final checkpoint, and preserves caller settings", async () => {
-  const original: AgentOptions = { model: "test", permissionMode: "guarded" };
+  const original: AgentOptions = { model: "test", permissionMode: "fullAccess" };
   const checkpoints: AutopilotProgress[] = [];
   const final = await executeAutopilot("fix it", original, policy, {
     runAgent: async (prompt, history, options) => {
@@ -26,10 +26,30 @@ test("autopilot uses job-scoped full access, saves a final checkpoint, and prese
     },
     checkpoint: async (progress) => { checkpoints.push(structuredClone(progress)); },
   });
-  assert.equal(original.permissionMode, "guarded");
+  assert.equal(original.permissionMode, "fullAccess");
   assert.equal(final.status, "completed");
   assert.equal(final.chargedTokens, 120);
   assert.deepEqual(checkpoints.at(-1), final);
+});
+
+test("guarded autopilot records an approval blocker and lets the cycle finish independent work", async () => {
+  const final = await executeAutopilot("Prepare the project", {}, policy, {
+    runAgent: async (_prompt, _history, options) => {
+      assert.equal(options.permissionMode, "guarded");
+      const decision = await options.onPermissionRequest!({
+        id: "approve-1", tool: "write_file", args: { filePath: "/outside" },
+        reason: "Outside the workspace", cancel() {},
+      });
+      assert.equal(decision, "deny");
+      return result({ text: "Inspected the project." });
+    },
+    checkpoint: async () => {},
+  });
+  assert.equal(final.status, "needs_attention");
+  assert.equal(final.response, "Inspected the project.");
+  assert.deepEqual(final.blockedPermissions, [
+    { id: "approve-1", tool: "write_file", reason: "Outside the workspace" },
+  ]);
 });
 
 test("step-limit continuation keeps completed tool results and reduces the cumulative budget", async () => {
@@ -37,6 +57,7 @@ test("step-limit continuation keeps completed tool results and reduces the cumul
   let calls = 0;
   const final = await executeAutopilot("fix it", {}, policy, {
     runAgent: async (prompt, messages, options) => {
+      assert.equal(options.permissionMode, "guarded");
       if (++calls === 1) return result({ stopReason: "step_limit", messages: history, findings: [{ topic: "test", takeaway: "check" }] });
       assert.equal(messages, history);
       assert.match(prompt, /Do not repeat actions that already succeeded/);

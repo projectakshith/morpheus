@@ -392,6 +392,7 @@ export class SessionHost {
       },
       autopilot: {
         enabled: Boolean(this.state.autopilot),
+        permissionMode: this.deps.permissionMode?.() ?? "guarded",
         closedLidReady: Boolean(this.state.closedLidReady),
         setEnabled: (enabled) => target.setAutopilot(enabled),
         setup: this.deps.autopilotPower?.setup ?? setupClosedLid,
@@ -671,12 +672,15 @@ export class SessionHost {
           },
         });
         result = {
-          text: progress.response, messages: progress.history,
+          text: progress.status === "needs_attention"
+            ? `${progress.response || "Autopilot made no final summary."}\n\nNeeds attention: ${progress.reason ?? "The task needs operator input."}`
+            : progress.response,
+          messages: progress.history,
           steps: this.state.threads.find((thread) => thread.id === threadId)?.stepCount ?? 0,
           usage: progress.usage ?? { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
           aborted: progress.status === "stopped",
           findings: progress.findings,
-          error: ["completed", "stopped"].includes(progress.status) ? undefined : `Autopilot ${progress.status}: ${progress.reason ?? "See saved progress"}`,
+          error: ["completed", "stopped", "needs_attention"].includes(progress.status) ? undefined : `Autopilot ${progress.status}: ${progress.reason ?? "See saved progress"}`,
           stopReason: progress.status === "completed" ? "completed" : progress.status === "stopped" ? "aborted" : "error",
         };
       } else result = await this.deps.runAgent(prompt, this.history, { ...agentOptions, inputImages: images });
@@ -692,7 +696,7 @@ export class SessionHost {
       }
 
       const partial = this.threadResponse(threadId);
-      outcome = result.error
+      outcome = result.error || result.stopReason === "error"
         ? "error"
         : result.aborted
           ? "aborted"
