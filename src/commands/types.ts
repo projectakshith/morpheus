@@ -11,6 +11,7 @@ export interface CommandContext {
   cwd?: string;
   baseURL: string;
   currentModel: string;
+  recentResearchPrompt?: string;
   setCurrentModel: (model: string) => void;
   currentEffort?: string;
   setCurrentEffort?: (effort: string) => void;

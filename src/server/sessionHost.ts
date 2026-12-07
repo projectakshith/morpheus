@@ -335,6 +335,7 @@ export class SessionHost {
       taskText: text,
       baseURL: this.deps.baseURL,
       currentModel: this.state.model,
+      recentResearchPrompt: this.state.threads.at(-1)?.prompt,
       setCurrentModel: (model) => target.setModel(model),
       currentEffort: this.state.effort ?? this.deps.reasoningEffort?.(),
       setCurrentEffort: (effort) => target.setEffort(effort),
