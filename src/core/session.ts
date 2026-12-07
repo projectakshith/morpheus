@@ -6,6 +6,7 @@ import fs from "node:fs/promises";
 import fsSync from "node:fs";
 import path from "node:path";
 import os from "node:os";
+import { randomUUID } from "node:crypto";
 import type { ChatMessage, Finding, TokenUsage } from "./types";
 import type { Thread, FileEditRecord } from "./thread";
 import type { TitleSource } from "./sessionTitle";
@@ -65,32 +66,24 @@ export async function ensureSessionsDir(): Promise<void> {
   await fs.mkdir(SESSIONS_DIR, { recursive: true });
 }
 
-export async function saveSession(session: SessionData): Promise<void> {
+async function writeSessionFile(filePath: string, contents: string): Promise<void> {
+  const temporary = `${filePath}.tmp_${process.pid}_${randomUUID()}`;
   try {
-    await ensureSessionsDir();
-    const filePath = path.join(SESSIONS_DIR, `${session.id}.json`);
-    const tempPath = `${filePath}.tmp_${Date.now()}`;
-    const serialized = JSON.stringify(session, null, 2);
-
-    /* Atomic write via temp file */
-    await fs.writeFile(tempPath, serialized, "utf-8");
-    await fs.rename(tempPath, filePath);
-
-    /* Update latest session reference */
-    const latestPath = path.join(SESSIONS_DIR, "latest.json");
-    const latestMeta = JSON.stringify(
-      {
-        id: session.id,
-        updatedAt: session.updatedAt,
-        cwd: session.cwd,
-      },
-      null,
-      2
-    );
-    await fs.writeFile(latestPath, latestMeta, "utf-8");
-  } catch {
-    /* Gracefully ignore persistence errors */
+    await fs.writeFile(temporary, contents, { encoding: "utf8", mode: 0o600, flag: "wx" });
+    await fs.rename(temporary, filePath);
+  } finally {
+    await fs.unlink(temporary).catch(() => {});
   }
+}
+
+export async function saveSession(session: SessionData): Promise<void> {
+  await ensureSessionsDir();
+  await writeSessionFile(path.join(SESSIONS_DIR, `${session.id}.json`), JSON.stringify(session, null, 2));
+  await writeSessionFile(path.join(SESSIONS_DIR, "latest.json"), JSON.stringify({
+    id: session.id,
+    updatedAt: session.updatedAt,
+    cwd: session.cwd,
+  }, null, 2));
 }
 
 export async function loadSession(id: string): Promise<SessionData | null> {

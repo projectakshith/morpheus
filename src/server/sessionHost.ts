@@ -154,6 +154,7 @@ export class SessionHost {
       usage: data?.tokenUsage,
       workspace: getGitInfo(data?.taskState?.workspace ?? data?.cwd ?? init.cwd),
       seq: data?.eventSeq ?? 0,
+      durability: { status: "saved", durableRevision: data?.eventSeq ?? 0 },
     };
     this.history = restoreSessionHistory(data?.history ?? [], data?.threads ?? []);
     this.taskState = canonicalizeTaskState(data?.taskState ?? { constraints: [], nextSteps: [], evidenceIds: [], updatedAt: now });
@@ -471,6 +472,7 @@ export class SessionHost {
     if (this.disposed) return Promise.resolve();
     this.persistQueue = this.persistQueue.catch(() => {}).then(async () => {
       if (this.disposed) return;
+      this.setDurability({ status: "saving", durableRevision: this.state.durability?.durableRevision ?? 0 });
       const s = this.state;
       if (this.taskState.workJournal) {
         const durable = await saveWorkJournal(s.id, this.taskState.workJournal);
@@ -498,14 +500,28 @@ export class SessionHost {
         tokenUsage: s.usage,
         eventSeq: s.seq,
       });
-    }).catch(() => {});
+      this.setDurability({ status: this.journalFailure ? "unsaved" : "saved", durableRevision: s.seq, ...(this.journalFailure ? { error: `Lifecycle journal write failed: ${this.journalFailure}` } : {}) });
+    }).catch((error: unknown) => {
+      const message = error instanceof Error ? error.message : String(error);
+      this.setDurability({ status: "unsaved", durableRevision: this.state.durability?.durableRevision ?? 0, error: `Session snapshot write failed: ${message}` });
+    });
     return this.persistQueue;
+  }
+
+  private setDurability(durability: NonNullable<SessionSnapshot["durability"]>): void {
+    const current = this.state.durability;
+    if (current?.status === durability.status && current.durableRevision === durability.durableRevision && current.error === durability.error) return;
+    this.emit({ type: "session.durability", durability });
   }
 
   private async flushJournal(): Promise<void> {
     await this.journalQueue;
     if (this.journalFailure) {
-      console.error(`[Morpheus] Session lifecycle journal could not be fully persisted: ${this.journalFailure}`);
+      this.setDurability({
+        status: "unsaved",
+        durableRevision: this.state.durability?.durableRevision ?? 0,
+        error: `Lifecycle journal write failed: ${this.journalFailure}`,
+      });
       this.journalFailure = null;
     }
   }
