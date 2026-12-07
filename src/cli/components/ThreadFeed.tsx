@@ -303,61 +303,67 @@ export function buildThreadFeedLines({
       });
     }
 
-    // Collapse completed thoughts into ONE quiet summary row unless explicitly expanded via Tab/click.
-    // Running thoughts stay as a single clean live row (expandable via Tab).
-    const completedThinking = thinkingSteps.filter((s) => !isThreadRunning || !s.isRunning);
+    // Completed thoughts, notes, and tools render sequentially in thread.steps order;
+    // the live running thought (if any) always sits at the bottom.
     const runningThinking = isThreadRunning ? thinkingSteps.find((s) => s.isRunning) : undefined;
-    const anyCompletedExpanded = completedThinking.some((s) =>
-      expandedThinkingIds ? expandedThinkingIds.has(s.id) : collapsedThinkingIds ? !collapsedThinkingIds.has(s.id) : false
+    const sequentialSteps = thread.steps.filter(
+      (s) =>
+        (s.type === "thinking" && s !== runningThinking) ||
+        s.type === "note" ||
+        (s.type === "tool" && s.name !== "task_state")
     );
+    const visibleTools = toolSteps.filter((s) => s.name !== "task_state");
 
-    if (completedThinking.length > 0 && !anyCompletedExpanded) {
-      const totalMs = completedThinking.reduce((sum, s) => sum + (s.durationMs || 0), 0);
-      const totalSec = (totalMs / 1000).toFixed(1);
-      const lastCompleted = completedThinking[completedThinking.length - 1];
-      let glimpse = "";
-      if (completedThinking.length === 1 && lastCompleted.content) {
-        const firstLine = lastCompleted.content
-          .trim()
-          .split("\n")[0]
-          ?.replace(/^#+\s*/, "")
-          ?.replace(/[`*_]/g, "")
-          ?.trim();
-        if (firstLine) {
-          glimpse = firstLine.length > 42 ? `${firstLine.slice(0, 41)}…` : firstLine;
-        }
-      }
-      const label = completedThinking.length === 1
-        ? `  ◇ thought (${totalSec}s)`
-        : `  ◇ ${completedThinking.length} thoughts (${totalSec}s)`;
-      const glimpsePart = glimpse ? ` · "${glimpse}"` : "";
-      const hint = "  [tab]";
-      const pad = Math.max(0, leftWidth - visibleLength(label) - visibleLength(glimpsePart) - visibleLength(hint));
-      lines.push({
-        id: `${lastCompleted.id}_think_group`,
-        threadId: thread.id,
-        stepId: lastCompleted.id,
-        node: (
-          <Text wrap="truncate-end">
-            <Text color={theme.muted}>{label}</Text>
-            {glimpsePart ? <Text color={theme.muted} italic>{glimpsePart}</Text> : null}
-            <Text color={theme.border}>{hint}</Text>
-            {" ".repeat(pad)}
-          </Text>
-        ),
-      });
-    } else if (completedThinking.length > 0 && anyCompletedExpanded) {
-      completedThinking.forEach((tStep) => {
-        const rawMs = tStep.durationMs || 0;
+    sequentialSteps.forEach((step, seqIdx) => {
+      if (step.type === "thinking") {
+        const rawMs = step.durationMs || 0;
         const sec = (rawMs / 1000).toFixed(1);
+        const isExpanded = expandedThinkingIds
+          ? expandedThinkingIds.has(step.id)
+          : collapsedThinkingIds
+          ? !collapsedThinkingIds.has(step.id)
+          : false;
+
+        if (!isExpanded) {
+          let glimpse = "";
+          if (step.content) {
+            const firstLine = step.content
+              .trim()
+              .split("\n")[0]
+              ?.replace(/^#+\s*/, "")
+              ?.replace(/[`*_]/g, "")
+              ?.trim();
+            if (firstLine) {
+              glimpse = firstLine.length > 42 ? `${firstLine.slice(0, 41)}…` : firstLine;
+            }
+          }
+          const label = `  ◇ thought (${sec}s)`;
+          const glimpsePart = glimpse ? ` · "${glimpse}"` : "";
+          const hint = "  [tab]";
+          const pad = Math.max(0, leftWidth - visibleLength(label) - visibleLength(glimpsePart) - visibleLength(hint));
+          lines.push({
+            id: `${step.id}_think_summary`,
+            threadId: thread.id,
+            stepId: step.id,
+            node: (
+              <Text wrap="truncate-end">
+                <Text color={theme.muted}>{label}</Text>
+                {glimpsePart ? <Text color={theme.muted} italic>{glimpsePart}</Text> : null}
+                <Text color={theme.border}>{hint}</Text>
+                {" ".repeat(pad)}
+              </Text>
+            ),
+          });
+          return;
+        }
+
         const tag = `  ◆ thought (${sec}s)`;
         const togglePart = "  [tab]";
         const pad = Math.max(0, leftWidth - visibleLength(tag) - visibleLength(togglePart));
-
         lines.push({
-          id: `${tStep.id}_think_hdr`,
+          id: `${step.id}_think_hdr`,
           threadId: thread.id,
-          stepId: tStep.id,
+          stepId: step.id,
           node: (
             <Text wrap="truncate-end">
               <Text color={theme.secondary}>{tag}</Text>
@@ -367,16 +373,16 @@ export function buildThreadFeedLines({
           ),
         });
 
-        if (tStep.content) {
-          const rawThinkLines = tStep.content.trim().split("\n");
+        if (step.content) {
+          const rawThinkLines = step.content.trim().split("\n");
           const cappedLines = rawThinkLines.slice(-10);
           const hiddenCount = rawThinkLines.length - cappedLines.length;
           if (hiddenCount > 0) {
             const hidText = `  │ ... [${hiddenCount} earlier lines]`;
             lines.push({
-              id: `${tStep.id}_think_hidden`,
+              id: `${step.id}_think_hidden`,
               threadId: thread.id,
-              stepId: tStep.id,
+              stepId: step.id,
               node: (
                 <Text wrap="truncate-end">
                   <Text color={theme.borderSubtle}>{hidText}</Text>
@@ -391,9 +397,9 @@ export function buildThreadFeedLines({
               const leftGutter = "  │ ";
               const padLine = Math.max(0, leftWidth - visibleLength(leftGutter) - visibleLength(wLine));
               lines.push({
-                id: `${tStep.id}_think_${lines.length}`,
+                id: `${step.id}_think_${lines.length}`,
                 threadId: thread.id,
-                stepId: tStep.id,
+                stepId: step.id,
                 node: (
                   <Text wrap="truncate-end">
                     <Text color={theme.borderSubtle}>{leftGutter}</Text>
@@ -405,16 +411,9 @@ export function buildThreadFeedLines({
             });
           });
         }
-      });
-    }
+        return;
+      }
 
-    // Sequential timeline: interleave note and tool steps in execution order
-    const sequentialSteps = thread.steps.filter(
-      (s) => s.type === "note" || (s.type === "tool" && s.name !== "task_state")
-    );
-    const visibleTools = toolSteps.filter((s) => s.name !== "task_state");
-
-    sequentialSteps.forEach((step, seqIdx) => {
       if (step.type === "note") {
         pushNoteLines(lines, thread.id, step, seqIdx > 0, leftWidth, maxLineWidth);
         return;

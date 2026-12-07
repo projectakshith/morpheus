@@ -168,6 +168,7 @@ test("buildThreadFeedLines renders notes and tools sequentially with live thinki
       stepCount: 4,
       startTime: Date.now() - 5000,
       steps: [
+        { id: "th0", type: "thinking", content: "first thought", isRunning: false, durationMs: 1000 },
         { id: "n1", type: "note", content: "First note." },
         {
           id: "t1",
@@ -177,6 +178,7 @@ test("buildThreadFeedLines renders notes and tools sequentially with live thinki
           isRunning: false,
           outputSummary: "10 lines",
         },
+        { id: "th2", type: "thinking", content: "second thought", isRunning: false, durationMs: 1500 },
         { id: "n2", type: "note", content: "Second note." },
         {
           id: "th1",
@@ -207,9 +209,11 @@ test("buildThreadFeedLines renders notes and tools sequentially with live thinki
     { columns: 100 }
   );
 
+  const i0 = rendered.indexOf("first thought");
   const i1 = rendered.indexOf("First note.");
   const i2 = rendered.indexOf("a.ts");
+  const i2b = rendered.indexOf("second thought");
   const i3 = rendered.indexOf("Second note.");
   const i4 = rendered.indexOf("thinking (");
-  assert.ok(i1 >= 0 && i2 > i1 && i3 > i2 && i4 > i3, `expected sequential order, got ${rendered}`);
+  assert.ok(i0 >= 0 && i1 > i0 && i2 > i1 && i2b > i2 && i3 > i2b && i4 > i3, `expected sequential order, got ${rendered}`);
 });
