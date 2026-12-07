@@ -22,6 +22,7 @@ import { ToolCallGuard, isVerificationCommand } from "./callGuard";
 import { matchSkills } from "./skills";
 import { createDelegateTasksTool, createSubagentRunnerOptions, resolveSubagentOptions } from "./subagents";
 import { createWorkerRoute } from "../provider/workerRouting";
+import { createResearchTool } from "../research/tool";
 import { classifyTaskArchetype, getWorkflow, formatWorkflowPrompt } from "./workflows";
 import { saveWorkflowArtifact } from "./artifacts";
 import { parseToolArguments, invalidToolArguments } from "./toolArguments";
@@ -425,6 +426,10 @@ export async function runAgent(
     }
   );
   const tools = makeLocalTools();
+  if (!securityMode && !options.toolAccess) {
+    tools.research_public_web = createResearchTool(operator, () =>
+      explorationTokenBudget - promptTokens - completionTokens - reservedWorkerTokens, options.onNarration);
+  }
   Object.assign(tools, createHistoryTools({
     history: () => { persistTranscript(); return workingMessages; },
     state: () => taskState,
@@ -475,6 +480,9 @@ export async function runAgent(
       activeSkills: [...activeSkills],
     });
     const notes: string[] = [formatTaskState(taskState)];
+    if (tools.research_public_web) {
+      notes.push("When the user asks for public web research, a comparison backed by external sources, or an evidence-based report, invoke research_public_web. Preserve all source and coverage requirements in the question. Use quick for narrow requests, deep when the user asks for extensive research, and standard otherwise. Send only information the user wants researched publicly. Report citation gaps and do not present unverified claims as findings.");
+    }
     if (securityMode) {
       notes.push(
         securityEngagement
