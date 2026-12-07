@@ -675,6 +675,31 @@ test("Agent rejects declared argument type mismatches before file mutation", asy
   assert.equal(fs.readFileSync(target, "utf8"), "keep");
 });
 
+test("cancelled file approval stays cancelled when a late allow arrives", async () => {
+  const target = path.join(sandbox, "outside-approved.txt");
+  let resolveDecision!: (decision: "allow" | "deny") => void;
+  let cancelApproval!: () => void;
+  let signalApproval!: () => void;
+  const approvalRequested = new Promise<void>((resolve) => { signalApproval = resolve; });
+  scriptModel([
+    toolCall("late-file-approval", "write_file", { filePath: target, content: "must not be written" }),
+    text("The requested file action was cancelled."),
+  ]);
+  const run = runAgent("write a file", [], {
+    cwd: workspace, baseURL: "https://example.test/v1", apiKey: "k",
+    onPermissionRequest: (request) => {
+      cancelApproval = request.cancel;
+      signalApproval();
+      return new Promise((resolve) => { resolveDecision = resolve; });
+    },
+  });
+  await approvalRequested;
+  cancelApproval();
+  resolveDecision("allow");
+  await run;
+  assert.equal(fs.existsSync(target), false);
+});
+
 test("Agent does not start a later read batch across a write barrier", async () => {
   fs.writeFileSync(path.join(workspace, "ordered.txt"), "before");
   scriptModel([

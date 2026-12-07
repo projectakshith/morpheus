@@ -1075,18 +1075,27 @@ export async function runAgent(
             deferredPermission = true;
             outputStr = `[Approval pending: ${reason} The action has not run. Continue independent work without assuming it succeeded.]`;
             const actionController = new AbortController();
-            const decision = options.onPermissionRequest!({
+            let cancelApproval!: () => void;
+            const cancelled = new Promise<"cancelled">((resolve) => { cancelApproval = () => resolve("cancelled"); });
+            const cancel = () => {
+              if (actionController.signal.aborted) return;
+              actionController.abort();
+              cancelApproval();
+            };
+            const decision = Promise.resolve().then(() => options.onPermissionRequest!({
               id: toolCall.id,
               tool: toolName,
               args: parsedArgs,
               reason,
-              cancel: () => actionController.abort(),
-            });
+              cancel,
+            }));
             const approvalStep = stepCount;
             let approvalAction!: Promise<void>;
-            approvalAction = decision.then(async (approved) => {
+            approvalAction = Promise.race([decision, cancelled]).then(async (approved) => {
               let result: { output: string; isError: boolean; status?: ToolOutcomeStatus; metadata?: Record<string, unknown> };
-              if (approved !== "allow") {
+              if (approved === "cancelled") {
+                result = { output: "[Action cancelled before execution.]", isError: true, status: "cancelled" };
+              } else if (approved !== "allow") {
                 result = { output: `[Permission denied: ${reason} The action was not run.]`, isError: true, status: "error" };
               } else if (actionController.signal.aborted || options.abortSignal?.aborted) {
                 result = { output: "[Action cancelled before execution.]", isError: true, status: "cancelled" };
