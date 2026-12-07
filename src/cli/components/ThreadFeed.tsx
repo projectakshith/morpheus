@@ -315,6 +315,17 @@ export function buildThreadFeedLines({
     const visibleTools = toolSteps.filter((s) => s.name !== "task_state");
 
     sequentialSteps.forEach((step, seqIdx) => {
+      const prevStep = seqIdx > 0 ? sequentialSteps[seqIdx - 1] : undefined;
+      // Add a 1-line spacer when switching between different step types (keeping consecutive tools tight)
+      if (prevStep && prevStep.type !== step.type && step.type !== "note") {
+        lines.push({
+          id: `${step.id}_type_spacer`,
+          threadId: thread.id,
+          stepId: step.id,
+          node: <Text>{" ".repeat(leftWidth)}</Text>,
+        });
+      }
+
       if (step.type === "thinking") {
         const rawMs = step.durationMs || 0;
         const sec = (rawMs / 1000).toFixed(1);
@@ -492,6 +503,14 @@ export function buildThreadFeedLines({
 
     // Live running thought always sits at the bottom after completed notes/tools
     if (runningThinking && !activeToolStep) {
+      if (sequentialSteps.length > 0) {
+        lines.push({
+          id: `${runningThinking.id}_live_spacer`,
+          threadId: thread.id,
+          stepId: runningThinking.id,
+          node: <Text>{" ".repeat(leftWidth)}</Text>,
+        });
+      }
       const rawMs = runningThinking.startTime ? Date.now() - runningThinking.startTime : (runningThinking.durationMs || 0);
       const sec = (rawMs / 1000).toFixed(1);
       const isLiveExpanded = expandedThinkingIds ? expandedThinkingIds.has(runningThinking.id) : false;
