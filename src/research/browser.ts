@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 /**
  * Dependency-injected browser boundary for public research.
  *
@@ -80,6 +82,7 @@ export class ResearchBrowser {
   private closed = false;
   private closePromise?: Promise<void>;
   private serial = 0;
+  private readonly namespace = randomUUID();
   private readonly onExternalAbort: () => void;
 
   private constructor(private readonly backend: ResearchBrowserBackend, signal?: AbortSignal) {
@@ -198,7 +201,7 @@ export class ResearchBrowser {
     this.observations.clear();
     this.tabs.clear();
     this.currentTab = undefined;
-    this.closePromise = this.backend.close();
+    this.closePromise = Promise.resolve().then(() => this.backend.close());
     return this.closePromise;
   }
 
@@ -219,7 +222,7 @@ export class ResearchBrowser {
   }
 
   private nextId(prefix: string): string {
-    return `${prefix}_${++this.serial}`;
+    return `${prefix}_${this.namespace}_${++this.serial}`;
   }
 
   private async call<T>(operation: (signal: AbortSignal) => Promise<T>): Promise<T> {
