@@ -12,6 +12,7 @@ import { glyphs, MORPHEUS_MARK } from "../glyphs";
 import { cellWidth, truncateCells } from "../../display/cells";
 import { describeStep } from "../../display/describeStep";
 import { applyTrail } from "../effects/streamReveal";
+import { markdownArtifactPaths } from "../markdownArtifacts";
 
 export interface BuildFeedOptions {
   threads: Thread[];
@@ -562,6 +563,17 @@ export function buildThreadFeedLines({
           ),
         });
       });
+    }
+
+    if (!thread.isStreaming && thread.status !== "running") {
+      for (const filePath of markdownArtifactPaths(thread.response)) {
+        lines.push({
+          id: `${thread.id}_markdown_${filePath}`,
+          threadId: thread.id,
+          markdownArtifactPath: filePath,
+          node: <Text color={theme.accentBright} underline wrap="truncate-end">{`  → Open ${filePath}`}</Text>,
+        });
+      }
     }
 
     // Discord-style Thread Pill + inline bordered file-edit box (like reference)

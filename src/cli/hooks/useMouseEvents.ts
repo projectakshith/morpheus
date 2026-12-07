@@ -33,6 +33,7 @@ export interface MouseEventsOptions {
   onOpenToolOutput?: (toolId: string) => void;
   onScrollToolOutput?: (delta: number) => void;
   onOpenDiagram?: (source: string) => void;
+  onOpenMarkdownArtifact?: (filePath: string) => void;
   onInspectThread?: (threadId: string) => void;
   onMouseMove?: (col: number, row: number) => void;
   enableHover?: boolean;
@@ -66,6 +67,7 @@ export function useMouseEvents({
   onOpenToolOutput,
   onScrollToolOutput,
   onOpenDiagram,
+  onOpenMarkdownArtifact,
   onInspectThread,
   onMouseMove,
   enableHover = false,
@@ -78,6 +80,8 @@ export function useMouseEvents({
 
   const onOpenDiagramRef = useRef(onOpenDiagram);
   onOpenDiagramRef.current = onOpenDiagram;
+  const onOpenMarkdownArtifactRef = useRef(onOpenMarkdownArtifact);
+  onOpenMarkdownArtifactRef.current = onOpenMarkdownArtifact;
 
   const onInspectThreadRef = useRef(onInspectThread);
   onInspectThreadRef.current = onInspectThread;
@@ -212,6 +216,10 @@ export function useMouseEvents({
             const workspaceRow = row - (headerRows + 1);
             if (workspaceRow >= 0 && workspaceRow < visibleLinesRef.current.length) {
               const clickedLine = visibleLinesRef.current[workspaceRow];
+              if (clickedLine?.markdownArtifactPath) {
+                onOpenMarkdownArtifactRef.current?.(clickedLine.markdownArtifactPath);
+                return;
+              }
               if (clickedLine?.diagramSource) {
                 onOpenDiagramRef.current?.(clickedLine.diagramSource);
                 return;

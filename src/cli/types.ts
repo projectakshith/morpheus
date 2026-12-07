@@ -20,6 +20,7 @@ export interface FeedLine {
   stepId?: string;
   inspectThreadId?: string;
   diagramSource?: string;
+  markdownArtifactPath?: string;
   node: ReactNode;
 }
 

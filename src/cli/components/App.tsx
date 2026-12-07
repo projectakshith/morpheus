@@ -22,6 +22,7 @@ import { PermissionApproval } from "./PermissionApproval";
 import { DiagramModal } from "./DiagramModal";
 import { DiffModal } from "./DiffModal";
 import { ToolOutputModal } from "./ToolOutputModal";
+import { readMarkdownArtifact } from "../markdownArtifacts";
 import { ProgramsModal } from "./ProgramsModal";
 import { QuestionFlow } from "./questions/QuestionFlow";
 import { gatherContext } from "../../core/context";
@@ -172,6 +173,7 @@ export function App({
     fileEdits,
     findings,
     sessionId,
+    sessionCwd,
     sessionTitle,
     loadSessionById,
     resetSession,
@@ -227,6 +229,8 @@ export function App({
   }, [isIntroActive, threads.length, activeModal, viewMode]);
 
   const [toolOutputScroll, setToolOutputScroll] = useState(0);
+  const [markdownPreview, setMarkdownPreview] = useState<ThreadStep | null>(null);
+  const markdownPreviewSerial = useRef(0);
   const [diagramSource, setDiagramSource] = useState("");
   const [diagramScroll, setDiagramScroll] = useState(0);
   const [diagramScrollX, setDiagramScrollX] = useState(0);
@@ -236,13 +240,26 @@ export function App({
     const cleanId = toolId.replace(/^(?:inspect_|activity_|tool_|card_)/, "");
     const found = threads.flatMap((thread) => thread.steps).find((candidate) => candidate.id === toolId || candidate.id === cleanId);
     if (!found) return;
+    setMarkdownPreview(null);
     setSelectedToolOutputId(found.id);
     setToolOutputScroll(0);
     setActiveModal("tool-output");
   }, [threads]);
-  const selectedToolOutput = selectedToolOutputId
+  const openMarkdownArtifact = (filePath: string) => {
+    const id = `markdown_preview_${++markdownPreviewSerial.current}`;
+    const step: ThreadStep = { id, type: "tool", name: "markdown_preview", args: { filePath }, output: "Opening document…", isRunning: true };
+    setSelectedToolOutputId(null);
+    setMarkdownPreview(step);
+    setToolOutputScroll(0);
+    setActiveModal("tool-output");
+    void readMarkdownArtifact(sessionCwd, filePath).then(
+      output => setMarkdownPreview(current => current?.id === id ? { ...step, output, isRunning: false } : current),
+      () => setMarkdownPreview(current => current?.id === id ? { ...step, output: "Could not open this Markdown file inside the workspace.", isRunning: false, isError: true } : current),
+    );
+  };
+  const selectedToolOutput = markdownPreview ?? (selectedToolOutputId
     ? threads.flatMap((thread) => thread.steps).find((candidate) => candidate.id === selectedToolOutputId) ?? null
-    : null;
+    : null);
 
   const {
     frameWidth,
@@ -337,6 +354,7 @@ export function App({
     setExpandedToolIds,
     onOpenFileDiff: openDiffModal,
     onOpenToolOutput: openToolOutput,
+    onOpenMarkdownArtifact: openMarkdownArtifact,
     onScrollToolOutput: (delta) => setToolOutputScroll((prev) => Math.max(0, prev + delta)),
     enableHover: !REDUCED_MOTION && !isIntroActive && threads.length === 0 && activeModal === "none" && viewMode === "chat",
     onMouseMove: (col, row) => {
@@ -706,6 +724,7 @@ export function App({
             onScrollChange={setToolOutputScroll}
             onClose={() => {
               setSelectedToolOutputId(null);
+              setMarkdownPreview(null);
               closeModal();
             }}
           />

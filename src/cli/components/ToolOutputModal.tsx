@@ -107,7 +107,7 @@ export function ToolOutputModal({
   return (
     <Modal
       icon={toolIcon}
-      title={step.name ?? "tool"}
+      title={step.name === "markdown_preview" ? filePath || "Markdown preview" : step.name ?? "tool"}
       context={`[ ${statusLabel} ]`}
       hints={[
         { keys: "↑↓ / wheel", label: "scroll" },
