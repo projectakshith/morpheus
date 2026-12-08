@@ -91,7 +91,10 @@ export class SessionHost {
   private titleSource: TitleSource;
   private log: MorpheusEvent[] = [];
   private listeners = new Set<(event: MorpheusEvent) => void>();
-  private queue: { threadId: string; prompt: string; images?: Array<{ mimeType: string; data: string; offset: number }> }[] = [];
+  private queue: { threadId: string; prompt: string; images?: Array<{ mimeType: string; data: string; offset: number }>; auto?: boolean }[] = [];
+  /** Budget/step continuations already spent on the current objective. */
+  private autoContinuations = 0;
+  private static readonly MAX_AUTO_CONTINUATIONS = 6;
   private abortController: AbortController | null = null;
   private running = false;
   private titleAttempted = false;
@@ -204,9 +207,18 @@ export class SessionHost {
   }
 
   startTurn(prompt: string, images?: Array<{ mimeType: string; data: string; offset: number }>): { threadId: string; queued: boolean } {
+    this.autoContinuations = 0;
+    return this.enqueueTurn(prompt, images, false);
+  }
+
+  private enqueueTurn(
+    prompt: string,
+    images?: Array<{ mimeType: string; data: string; offset: number }>,
+    auto = false,
+  ): { threadId: string; queued: boolean } {
     const threadId = uid("thread");
     if (this.running) {
-      this.queue.push({ threadId, prompt, images });
+      this.queue.push({ threadId, prompt, images, auto });
       this.emit({ type: "turn.queued", threadId, index: this.state.threads.length + 1, prompt: promptWithImageLabels(prompt, images) });
       this.emit({ type: "status", status: "running", queued: this.queue.length });
       return { threadId, queued: true };
@@ -556,6 +568,7 @@ export class SessionHost {
     }
 
     let thinkingId: string | null = null;
+    let result: AgentRunResult | undefined;
     const endThinking = () => {
       if (!thinkingId) return;
       this.emit({ type: "thinking.ended", threadId, stepId: thinkingId });
@@ -675,7 +688,6 @@ export class SessionHost {
         onPermissionResult: (name, res, callId) => finishTool(name, res, callId, true),
         onRefusal: (refusal) => this.emit({ type: "refusal", threadId, refusal }),
       };
-      let result: AgentRunResult;
       if (this.state.autopilot) {
         const progress = await executeAutopilot(prompt, agentOptions, {
           ...DEFAULT_AUTOPILOT_POLICY,
@@ -747,7 +759,34 @@ export class SessionHost {
     if (this.queue.length === 0) await this.disableAutopilot();
     await this.persist();
     await this.flushJournal();
+    if (this.shouldAutoContinue(result?.stopReason)) {
+      this.autoContinuations++;
+      this.enqueueTurn(
+        [
+          "Continue the same objective from exactly where you stopped.",
+          "Do not restate what is already established, do not re-scan what you already mapped, and do not summarize instead of acting.",
+          "Take the next highest-value in-scope action and keep the ledger current.",
+        ].join(" "),
+        undefined,
+        true,
+      );
+      this.emit({
+        type: "turn.queued",
+        threadId: uid("thread"),
+        index: this.state.threads.length + 1,
+        prompt: `[auto-continue ${this.autoContinuations}/${SessionHost.MAX_AUTO_CONTINUATIONS}]`,
+      });
+    }
     this.drainQueue(outcome === "completed" || outcome === "refused" ? "idle" : outcome);
+  }
+
+  /** A budget or step ceiling is a checkpoint, not an answer, while work is unattended. */
+  private shouldAutoContinue(stopReason: string | undefined): boolean {
+    if (!stopReason) return false;
+    if (!["token_budget", "step_limit", "loop_guard"].includes(stopReason)) return false;
+    if (this.autoContinuations >= SessionHost.MAX_AUTO_CONTINUATIONS) return false;
+    // Only inside an armed engagement, or during autopilot with queued work.
+    return this.securityMode.active || Boolean(this.state.autopilot);
   }
 
   resolveQuestions(requestId: string, answers: Record<string, string> | null): boolean {

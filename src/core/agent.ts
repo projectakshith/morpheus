@@ -316,6 +316,14 @@ export async function runAgent(
   );
   let promptTokens = 0;
   let completionTokens = 0;
+  /* Exploration cost is *new* information per request: the growth of the prompt
+   * plus the step's completion. Charging the whole cumulative prompt every step
+   * meant a 25-step run at ~50k context burned ~1.25M "tokens" of budget while
+   * the live context was still at 71k/128k, and the run stopped mid-investigation
+   * asking for "continue". billedTokens keeps the real spend as a safety cap. */
+  let explorationSpent = 0;
+  let billedTokens = 0;
+  let lastGrowthBaseline = 0;
   let peakContextTokens = 0;
   let usageReported = true;
   let usageEvents = 0;
@@ -343,6 +351,10 @@ export async function runAgent(
     peakContextTokens = Math.max(peakContextTokens, currentPromptTokens);
     promptTokens += usage.promptTokens;
     completionTokens += usage.completionTokens;
+    const growth = Math.max(0, usage.promptTokens - lastGrowthBaseline);
+    lastGrowthBaseline = usage.promptTokens;
+    explorationSpent += growth + usage.completionTokens;
+    billedTokens += usage.promptTokens + usage.completionTokens;
     cachedInputTokens += usage.cachedInputTokens ?? 0;
     cacheCreationInputTokens += usage.cacheCreationInputTokens ?? 0;
     reasoningTokens += usage.reasoningTokens ?? 0;
@@ -644,12 +656,15 @@ export async function runAgent(
       options.onNarration?.(`[steering applied] ${note}`);
     }
 
-    /* Cached input is billed at a fraction of fresh input, so it counts at 10% toward the budget. */
-    const tokensUsed = Math.round(
-      promptTokens - cachedInputTokens + cachedInputTokens * 0.1 + completionTokens + reservedWorkerTokens
-    );
+    const tokensUsed = Math.round(explorationSpent + reservedWorkerTokens);
+    const billedCap = runTokenBudget * (unrestricted ? 4 : 2);
     if (tokensUsed >= explorationTokenBudget) {
-      loopStopReason = `The run used ${tokensUsed.toLocaleString()} tokens. Stopping exploration at the ${runTokenBudget.toLocaleString()} token budget so I can summarize what I found.`;
+      loopStopReason = `Exploration consumed ${tokensUsed.toLocaleString()} tokens of new information against a ${runTokenBudget.toLocaleString()} token budget. Summarizing what was established.`;
+      stopReason = "token_budget";
+      break;
+    }
+    if (billedTokens >= billedCap) {
+      loopStopReason = `Provider billing reached ${billedTokens.toLocaleString()} tokens (cap ${billedCap.toLocaleString()}). Summarizing what was established.`;
       stopReason = "token_budget";
       break;
     }
@@ -1277,8 +1292,9 @@ export async function runAgent(
     }
 
     consecutiveNoProgressSteps = stepMadeProgress ? 0 : consecutiveNoProgressSteps + 1;
-    if (!loopStopReason && consecutiveNoProgressSteps >= NO_PROGRESS_STEP_THRESHOLD) {
-      loopStopReason = `No useful new tool results were produced in the last ${NO_PROGRESS_STEP_THRESHOLD} steps. Summarizing now.`;
+    const noProgressLimit = unrestricted ? 10 : NO_PROGRESS_STEP_THRESHOLD;
+    if (!loopStopReason && consecutiveNoProgressSteps >= noProgressLimit) {
+      loopStopReason = `No useful new tool results were produced in the last ${noProgressLimit} steps. Summarizing now.`;
       stopReason = "loop_guard";
     }
 
