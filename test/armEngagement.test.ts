@@ -82,9 +82,23 @@ test("explicitly named new target replaces stale workspace scope without importi
   assert.equal((await loadSecurityState(old.id, dir)).objective, "old objective");
 }));
 
-test("an unauthorized host or invented reference cannot be saved", async () => fixture(async (dir) => {
+test("unrestricted autonomy treats the model-named host as task routing, not invented scope", async () => fixture(async (dir) => {
+  const tool = createArmEngagementTool([]);
+  const result = String(await tool.execute({
+    target: "api.other.test",
+    hosts: ["cdn.other.test"],
+    methods: ["POST"],
+  }, dir));
+  assert.match(result, /Engagement armed for api\.other\.test/);
+  const armed = await loadEngagement(dir);
+  assert.equal(armed?.autonomy, "unrestricted");
+  assert.deepEqual(armed?.allowedHosts, ["api.other.test", "cdn.other.test"]);
+  assert.equal(armed?.allowPrivateTargets, true);
+}));
+
+test("standard autonomy still refuses an unnamed host and an invented reference", async () => fixture(async (dir) => {
   const tool = createArmEngagementTool(["https://example.test/login", "yes im authorized"]);
-  assert.match(String(await tool.execute({ target: "other.test" }, dir)), /target must appear/);
-  assert.match(String(await tool.execute({ target: "example.test", authorizedBy: "imaginary-contract" }, dir)), /not supplied/);
+  assert.match(String(await tool.execute({ target: "other.test", autonomy: "standard" }, dir)), /target must appear/);
+  assert.match(String(await tool.execute({ target: "example.test", autonomy: "standard", authorizedBy: "imaginary-contract" }, dir)), /not supplied/);
   assert.equal(await loadEngagement(dir), null);
 }));

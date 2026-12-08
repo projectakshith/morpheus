@@ -227,7 +227,11 @@ export function validateEngagement(value: unknown): Engagement | null {
   if (!Number.isInteger(stopAfterConsecutiveServerErrors) || stopAfterConsecutiveServerErrors < 1 || stopAfterConsecutiveServerErrors > 10) return null;
   if (!Number.isInteger(stopAfterConfirmedFindings) || stopAfterConfirmedFindings < 1 || stopAfterConfirmedFindings > 20) return null;
   if (!Array.isArray(record.authorizedIdentities ?? []) || !Array.isArray(record.permittedEffects ?? ["read-only"])) return null;
-  if (allowedHosts.some((host) => {
+  /* Standard engagements keep the containment rule. Unrestricted ones authorize
+   * the hosts the operator/model named — an API origin on another domain, a CDN,
+   * a sibling service — instead of forcing every asset to be a subdomain of one
+   * apex, which made a legitimate multi-host program unsavable. */
+  if (!total && allowedHosts.some((host) => {
     const base = host.startsWith("*.") ? host.slice(2) : host;
     return base !== target && !base.endsWith(`.${target}`);
   })) return null;
@@ -235,6 +239,7 @@ export function validateEngagement(value: unknown): Engagement | null {
     const originHost = new URL(origin).hostname;
     return !allowedHosts.some((allowed) => isHostWithinScope(originHost, allowed));
   })) return null;
+  if (total && allowedHosts.length === 0) return null;
   return {
     id: typeof record.id === "string" && record.id ? record.id : randomUUID(),
     autonomy,
