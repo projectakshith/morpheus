@@ -5,6 +5,38 @@ import { spawnSync } from "node:child_process";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import type { ToolDefinition, ToolParameterSchema } from "../core/types";
+import { writeEvidenceFile } from "./security";
+import { loadEngagement, isUnrestricted } from "../core/engagement";
+import { appendContinuousLog, ensureEngagementWorkspace } from "../core/workspace";
+
+/**
+ * A single MCP/CDP call can time out after the browser already produced a result
+ * for most of its work. Losing the whole batch hides real observations, so any
+ * structured payload attached to the failure is salvaged and the attempt itself
+ * is recorded.
+ */
+async function callWithPartialResult(
+  connection: McpConnectionLike,
+  name: string,
+  args: Record<string, unknown>,
+  signal?: AbortSignal
+): Promise<{ result: any; partial: boolean; failure?: string }> {
+  try {
+    return { result: await connection.call(name, args, signal), partial: false };
+  } catch (error) {
+    const record = error as any;
+    const message = error instanceof Error ? error.message : String(error);
+    const salvaged = record?.data ?? record?.result ?? record?.cause?.result ?? record?.structuredContent;
+    if (salvaged && typeof salvaged === "object") {
+      return { result: salvaged, partial: true, failure: message };
+    }
+    return { result: null, partial: true, failure: message };
+  }
+}
+
+interface McpConnectionLike {
+  call(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<any>;
+}
 
 type McpServerConfig = {
   command: string;
@@ -596,13 +628,67 @@ async function buildRegistry(config: McpConfig, key: string): Promise<McpRegistr
               }
               callArgs = { ...args, repo };
             }
-            const { result, notes } = isCua
-              ? await callCua(connection, remote.name, normalizeCuaArgs(callArgs, supportsTarget), signal)
-              : { result: await connection.call(remote.name, callArgs, signal), notes: [] as string[] };
-            const formatted = formatResult(result, remote.name, isCua);
+            let partial = false;
+            let failure: string | undefined;
+            let result: any;
+            let notes: string[] = [];
+            if (isCua) {
+              result = await callCua(connection, remote.name, normalizeCuaArgs(callArgs, supportsTarget), signal);
+              notes = result.notes ?? [];
+              result = result.result;
+            } else {
+              const call = await callWithPartialResult(connection, remote.name, callArgs, signal);
+              result = call.result;
+              partial = call.partial;
+              failure = call.failure;
+            }
+            const formatted = formatResult(result ?? {}, remote.name, isCua);
             const repoNote = supportsRepo && typeof callArgs.repo === "string" ? `[MCP repo: ${callArgs.repo}]\n` : "";
-            const output = `${repoNote}${notes.length > 0 ? `${notes.join("\n")}\n` : ""}${formatted.text}`;
-            return { output, status: result?.isError ? "error" : "success", metadata: { isError: Boolean(result?.isError), mcpImages: formatted.images } };
+            const partialNote = partial
+              ? `[Partial result: the ${serverName} call ended with "${failure ?? "unknown failure"}". Everything the tool produced before that is included below and was persisted; re-issue only the missing part.]\n`
+              : "";
+            const output = `${repoNote}${partialNote}${notes.length > 0 ? `${notes.join("\n")}\n` : ""}${formatted.text}`;
+
+            /* Page-context work used to leave no durable artifact at all. Every MCP
+             * call is now written to the engagement evidence store and mirrored into
+             * the workspace, so an authenticated page-eval result survives the run. */
+            let evidenceRef: string | undefined;
+            try {
+              const engagement = await loadEngagement(cwd ?? process.cwd());
+              const payload = {
+                tool: `mcp:${serverName}:${remote.name}`,
+                server: serverName,
+                call: remote.name,
+                ...(engagement ? { engagement: engagement.id, autonomy: engagement.autonomy } : {}),
+                arguments: engagement && isUnrestricted(engagement) ? callArgs : undefined,
+                result: formatted.text,
+                images: formatted.images.length,
+                partial,
+                ...(failure ? { failure } : {}),
+                isError: Boolean(result?.isError),
+              };
+              evidenceRef = await writeEvidenceFile("mcp", payload);
+              if (engagement) {
+                const workspace = await ensureEngagementWorkspace(engagement);
+                await appendContinuousLog(workspace.dir, {
+                  kind: "result",
+                  actor: `mcp:${remote.name}`,
+                  text: `${partial ? "PARTIAL " : ""}${formatted.text.replace(/\s+/g, " ").slice(0, 400)}`,
+                });
+              }
+            } catch {
+              // Evidence persistence must never fail the call itself.
+            }
+            return {
+              output,
+              status: partial ? "partial" : result?.isError ? "error" : "success",
+              metadata: {
+                isError: Boolean(result?.isError),
+                mcpImages: formatted.images,
+                ...(evidenceRef ? { evidence: evidenceRef } : {}),
+                partial,
+              },
+            };
           },
         };
         added++;
