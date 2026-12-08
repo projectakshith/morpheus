@@ -58,11 +58,55 @@ interface AttackArgs {
   methods: string[];
   effects: string[];
   hosts: string[];
+  scopeFile: string;
   autonomy: "standard" | "unrestricted";
   rps: number;
   days: number;
   allowPrivate: boolean;
   model: string;
+}
+
+/**
+ * Read a downloaded program scope (HackerOne / Bugcrowd / plain list) and pull
+ * the hostnames out of it. Wildcards are preserved. Nothing here decides
+ * authorization — the operator downloaded the program file; this only saves
+ * them from retyping 40 hosts and from silently missing one.
+ */
+export async function readScopeFile(filePath: string): Promise<{ hosts: string[]; entries: number }> {
+  const raw = await fs.readFile(filePath, "utf8");
+  const text = raw.trim();
+  const found = new Set<string>();
+  const consider = (value: string) => {
+    const candidate = value.trim().replace(/^[*.]*/, (prefix) => (prefix.includes("*") ? "*." : ""));
+    const normalized = candidate.replace(/[),;"'<>\]]+$/, "");
+    const wildcard = normalized.startsWith("*.");
+    const bare = wildcard ? normalized.slice(2) : normalized;
+    let host = "";
+    try {
+      host = new URL(bare.includes("://") ? bare : `https://${bare}`).hostname.toLowerCase();
+    } catch {
+      return;
+    }
+    if (!/^[a-z0-9.-]+$/.test(host) || !host.includes(".")) return;
+    found.add(wildcard ? `*.${host}` : host);
+  };
+
+  if (text.startsWith("{") || text.startsWith("[")) {
+    const stack: unknown[] = [JSON.parse(text)];
+    while (stack.length) {
+      const value = stack.pop();
+      if (typeof value === "string") consider(value);
+      else if (Array.isArray(value)) stack.push(...value);
+      else if (value && typeof value === "object") stack.push(...Object.values(value as Record<string, unknown>));
+    }
+  } else {
+    for (const line of text.split(/\r?\n/)) {
+      if (!line.trim() || /^#/.test(line.trim())) continue;
+      const token = line.split(/[\s,;]+/).find((part) => /\./.test(part) && !/^[a-z]+:/i.test(part));
+      if (token) consider(token);
+    }
+  }
+  return { hosts: [...found].sort(), entries: found.size };
 }
 
 function parseArgs(tokens: string[]): AttackArgs {
@@ -73,6 +117,7 @@ function parseArgs(tokens: string[]): AttackArgs {
     methods: [],
     effects: [],
     hosts: [],
+    scopeFile: "",
     autonomy: "unrestricted",
     rps: 10,
     days: 30,
@@ -108,6 +153,8 @@ function parseArgs(tokens: string[]): AttackArgs {
       parsed.effects = (tokens[++index] ?? "").split(",").map((value) => value.trim()).filter(Boolean);
     } else if (token === "--hosts") {
       parsed.hosts = (tokens[++index] ?? "").split(",").map((value) => value.trim()).filter(Boolean);
+    } else if (token === "--scope-file") {
+      parsed.scopeFile = tokens[++index] ?? "";
     } else if (token === "--standard") {
       parsed.autonomy = "standard";
     } else if (token === "--rps") {
@@ -196,7 +243,45 @@ export class AttackCommand implements CommandHandler {
       for (const c of state.cases) {
         lines.push(`- **${c.id} [${c.status}]**: ${c.hypothesis} on \`${c.method} ${c.path || c.asset}\` (observed: ${c.observed || "inconclusive"})`);
       }
-      addThread(ctx, lines.join("\n"));
+      const workspace = await ensureEngagementWorkspace(engagement);
+      const reportPath = path.join(workspace.dir, "report.md");
+      await fs.writeFile(reportPath, `${lines.join("\n")}\n`, { encoding: "utf8", mode: 0o600 });
+      /* One document per finding, written as it is confirmed, in the folder the
+       * operator actually triages from. */
+      const written: string[] = [];
+      for (const finding of state.findings) {
+        const slug = finding.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60) || "finding";
+        const file = path.join(workspace.dir, "vulns", "confirmed", `${finding.id}-${slug}.md`);
+        await fs.mkdir(path.dirname(file), { recursive: true });
+        await fs.writeFile(file, [
+          `# ${finding.title}`,
+          "",
+          `- **Severity:** ${finding.severity ?? "unknown"}`,
+          `- **State:** ${finding.status}`,
+          `- **Finding id:** ${finding.id}`,
+          `- **Engagement:** ${engagement.id} · ${engagement.target}`,
+          `- **Recorded:** ${new Date().toISOString()}`,
+          "",
+          "## Rationale",
+          finding.rationale || "not recorded",
+          "",
+          "## Evidence",
+          ...(finding.evidenceRefs.length ? finding.evidenceRefs.map((ref) => `- ${ref}`) : ["- none recorded"]),
+          "",
+          "## Scope under which this was observed",
+          `- hosts: ${engagement.allowedHosts.join(", ")}`,
+          `- methods: ${engagement.allowedMethods.join(", ")}`,
+          `- effects: ${engagement.permittedEffects.join(", ")}`,
+          "",
+        ].join("\n"), { encoding: "utf8", mode: 0o600 });
+        written.push(file);
+      }
+      addThread(ctx, [
+        ...lines,
+        "",
+        `Report written: ${reportPath}`,
+        ...(written.length ? [`Finding documents (${written.length}):`, ...written.map((file) => `- ${file}`)] : []),
+      ].join("\n"));
       return true;
     }
 
@@ -380,13 +465,23 @@ export class AttackCommand implements CommandHandler {
     }
 
     try {
+      let scopeFileHosts: string[] = [];
+      let scopeFileNote = "";
+      if (args.scopeFile) {
+        const resolved = path.resolve(cwd, args.scopeFile);
+        const parsed = await readScopeFile(resolved);
+        scopeFileHosts = parsed.hosts;
+        scopeFileNote = `\nprogram scope: ${path.basename(resolved)} → ${parsed.entries} host(s)`;
+      }
       const engagement = createEngagement({
         target: args.target,
         authorizedBy: args.auth || "operator-declared via /attack",
         autonomy: args.autonomy,
         ...(args.methods.length ? { allowedMethods: args.methods } : {}),
         ...(args.effects.length ? { permittedEffects: args.effects } : {}),
-        ...(args.hosts.length ? { allowedHosts: [args.target, ...args.hosts] } : {}),
+        ...(args.hosts.length || scopeFileHosts.length
+          ? { allowedHosts: [args.target, ...args.hosts, ...scopeFileHosts] }
+          : {}),
         maxRequestsPerSecond: args.rps,
         allowPrivateTargets: args.allowPrivate,
         days: args.days,
@@ -406,7 +501,7 @@ export class AttackCommand implements CommandHandler {
           ...(getSecuritySession().model ? [`model route: ${getSecuritySession().model}`] : []),
           `expires: ${engagement.expiresAt.slice(0, 10)}`,
           `scope file: ${path.relative(cwd, engagementPath(cwd))}`,
-          `workspace: \`${workspace.dir}\`${workspace.created ? " (created)" : " (reused)"}`,
+          `workspace: \`${workspace.dir}\`${workspace.created ? " (created)" : " (reused)"}${scopeFileNote}`,
           "",
           "The coordinator loads `security-engagement`. Recon runs through `security_recon`; raw responses stay in the evidence folder.",
           "Assessment started; the objective remains active across follow-up turns.",
