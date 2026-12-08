@@ -10,6 +10,7 @@ import { formatError } from "../utils/errors";
 import { waitForEngagementRequest } from "../core/engagementRateLimit";
 import packageMetadata from "../../package.json" with { type: "json" };
 import { redactSensitiveData, redactSensitiveText } from "../utils/redaction";
+import { BROWSER_HEADERS } from "../core/cookieJar";
 
 export type ReconMode = "headers" | "paths" | "subdomains";
 
@@ -262,7 +263,9 @@ function defaultDeps(): ReconDeps {
         method: "GET",
         redirect: "manual",
         signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(10_000)]) : AbortSignal.timeout(10_000),
-        headers: { Accept: "text/html,application/json,*/*", "User-Agent": "Morpheus-Security-Audit/1.0" },
+        // A self-identifying audit UA made CloudFront answer every path with one
+        // blanket 403, which read as "40 interesting routes" and hid the surface.
+        headers: { ...BROWSER_HEADERS, Accept: "text/html,application/json,*/*" },
       });
       const headers: Record<string, string> = {};
       response.headers.forEach((value, key) => {

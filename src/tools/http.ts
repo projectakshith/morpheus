@@ -6,6 +6,12 @@ import { fetchPinnedAddress } from "../core/pinnedHttp";
 import type { ToolDefinition, ToolInvocationContext, ToolResult } from "../core/types";
 import { checkTarget, isUnrestricted, loadEngagement, type Engagement } from "../core/engagement";
 import { appendContinuousLog, ensureEngagementWorkspace } from "../core/workspace";
+import {
+  BROWSER_HEADERS,
+  cookieHeaderFor,
+  persistCookieJar,
+  rememberSetCookies,
+} from "../core/cookieJar";
 import { formatError } from "../utils/errors";
 import { writeEvidenceFile } from "./security";
 import { reserveEngagementRequest, waitForEngagementRequest } from "../core/engagementRateLimit";
@@ -342,6 +348,7 @@ async function finalizeScopedResponse(input: {
     }, input.evidenceRoot, input.evidenceDbPath, input.invocation);
     // Mirror a readable copy into the engagement workspace on disk.
     const workspace = await ensureEngagementWorkspace(input.engagement);
+    await persistCookieJar(input.engagement.id, workspace.dir).catch(() => undefined);
     await appendContinuousLog(workspace.dir, {
       kind: "result",
       actor: "http_probe",
@@ -391,7 +398,7 @@ export async function executeScopedHttpRequest(
   if (params.headers !== undefined && (typeof params.headers !== "object" || Array.isArray(params.headers) || params.headers === null)) {
     throw new Error("Scoped probe headers must be a JSON object.");
   }
-  let currentHeaders: Record<string, string> = { Accept: "application/json, text/plain, */*" };
+  let currentHeaders: Record<string, string> = { ...BROWSER_HEADERS, Accept: "application/json, text/plain, */*" };
   for (const [name, value] of Object.entries(params.headers ?? {})) {
     const headerName = String(name);
     const headerValue = String(value);
@@ -405,6 +412,12 @@ export async function executeScopedHttpRequest(
       throw new Error("Request headers cannot contain line breaks.");
     }
     currentHeaders[headerName] = headerValue;
+  }
+  /* Replay the engagement's own session: without this every authenticated flow
+   * was anonymous by the second request. */
+  if (!Object.keys(currentHeaders).some((name) => name.toLowerCase() === "cookie")) {
+    const cookie = cookieHeaderFor(engagement.id, currentUrl);
+    if (cookie) currentHeaders.Cookie = cookie;
   }
   if (currentBody && !Object.keys(currentHeaders).some((name) => name.toLowerCase() === "content-type")) {
     try {
@@ -474,6 +487,10 @@ export async function executeScopedHttpRequest(
     }
 
     if (!finalResponse) throw new Error("No HTTP response was received.");
+    const setCookies = finalResponse.headers.getSetCookie
+      ? finalResponse.headers.getSetCookie()
+      : [finalResponse.headers.get("set-cookie")].filter((value): value is string => Boolean(value));
+    rememberSetCookies(engagement.id, finalUrl, setCookies);
     const body = finalResponse.body
       ? await readScopedBody(finalResponse, MAX_SCOPED_BODY_BYTES)
       : { text: await finalResponse.text(), truncated: false };
