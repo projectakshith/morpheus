@@ -379,15 +379,30 @@ export async function runRecon(
       }
     }
     const interesting = results.filter((result) => isInterestingStatus(result.status));
+    /* A WAF or blanket 403 answers every path with one identical body. Reporting
+     * "40/40 interesting" hid the fact that nothing was actually distinguished,
+     * so collapse results that share one status+size signature. */
+    const signature = (result: { status: number; bytes: number }) => `${result.status}:${result.bytes}`;
+    const signatures = new Map<string, number>();
+    for (const result of results) signatures.set(signature(result), (signatures.get(signature(result)) ?? 0) + 1);
+    const dominant = [...signatures.entries()].sort((a, b) => b[1] - a[1])[0];
+    const uniform = dominant && results.length > 4 && dominant[1] / results.length >= 0.9;
+    const distinct = uniform
+      ? interesting.filter((result) => signature(result) !== dominant[0])
+      : interesting;
     const evidence = await writeEvidence(deps, host, {
       mode: params.mode,
       target: base,
       engagement: engagement.id,
       results,
+      uniformResponse: uniform ? { signature: dominant[0], count: dominant[1], of: results.length } : undefined,
     }, startedAt, invocation);
     const lines = [
-      `paths · ${base} · ${paths.length} tried · ${interesting.length} interesting`,
-      ...interesting.slice(0, 40).map((result) => `${result.status} ${result.route} ${result.bytes}b${result.location ? ` -> ${result.location}` : ""}`),
+      uniform
+        ? `paths · ${base} · ${paths.length} tried · ${distinct.length} distinguishing (${dominant[1]}/${results.length} share one identical ${dominant[0].replace(":", " ")}-byte response; treat as a uniform edge/WAF response, not ${dominant[1]} findings)`
+        : `paths · ${base} · ${paths.length} tried · ${distinct.length} interesting`,
+      ...distinct.slice(0, 40).map((result) => `${result.status} ${result.route} ${result.bytes}b${result.location ? ` -> ${result.location}` : ""}`),
+      ...(uniform ? [`uniform sample: ${results[0]?.status} ${results[0]?.route} ${results[0]?.bytes}b`] : []),
       `evidence: ${evidence}`,
     ];
     return lines.join("\n");

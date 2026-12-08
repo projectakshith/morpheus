@@ -58,7 +58,7 @@ The header displays **autopilot · lid ready** only after the power helper confi
 
 `/autopilot setup` builds and tests Morpheus's native Swift helper, then asks macOS for administrator approval to install or update it. Morpheus never receives the administrator password. Only this small root-owned helper runs privileged; the agent and its tools continue running as your user. The helper accepts only power-status, lease, and awake-timer requests from the installing user over a local Unix socket, and can only change the `SleepDisabled` power setting or request display sleep on lid closure. It cannot run arbitrary commands or grant the agent sudo access.
 
-Autopilot uses full tool access for the current goal and any queued work, continues after step/context limits, and records essential missing information instead of waiting on a question dialog. It streams tools and results into the existing conversation and checkpoints conversation history between cycles. Normal permission settings are unchanged. Defaults are 100 steps per cycle, 12 continuation cycles, one million weighted tokens per goal, and an eight-hour elapsed-time ceiling; `/settings` step limits apply when explicitly set.
+Autopilot uses the selected access mode for each goal and keeps it across continuation cycles. In guarded mode, it records actions that require approval, continues independent work, and reports the blockers when the run settles. It streams tools and results into the existing conversation and checkpoints conversation history between cycles. Defaults are 100 steps per cycle, 12 continuation cycles, one million weighted tokens per goal, and an eight-hour elapsed-time ceiling. Explicit step limits from `/settings` apply.
 
 When the work finishes, fails, or is stopped, autopilot turns off and restores the previous sleep setting. The power helper uses 45-second renewable leases: if Morpheus crashes or exits, stale leases expire and sleep is restored. If the helper itself crashes or the Mac restarts, launchd restarts it and it restores the saved setting before accepting new requests. Multiple active sessions share protection without stopping one another. The helper stops protection at 15% battery on battery power or critical thermal pressure; keep the Mac ventilated. `/autopilot uninstall` removes the helper through macOS administrator authentication after all active sessions have stopped.
 
@@ -72,7 +72,25 @@ morpheus autopilot status [id]
 morpheus autopilot stop [id]
 ```
 
-Background jobs save private progress, conversation checkpoints, events, and a final result under `~/.morpheus/autopilot/<id>/`. Use `--max-steps`, `--max-cycles`, `--max-tokens`, and `--hours` to adjust limits. On macOS they activate the same closed-lid helper automatically; `--no-keep-awake` opts out. Neither in-app nor background jobs automatically resume after logout, reboot, or force quit; inspect saved progress before restarting work.
+Background jobs default to guarded access. Use `--full-access` to select full access for a particular job. Progress, checkpoints, events, and the final result are saved under `~/.morpheus/autopilot/<id>/`. Use `--max-steps`, `--max-cycles`, `--max-tokens`, and `--hours` to adjust limits. On macOS they activate the same closed-lid helper automatically. Use `--no-keep-awake` to opt out. Inspect saved progress before restarting work after logout, reboot, or force quit.
+
+### Standalone research
+
+Inside a Morpheus session, run `/research <question>` to use the session's selected model and see the report in the conversation.
+Use `/research quick <question>`, `/research standard <question>`, or `/research deep <question>` to choose depth. The terminal equivalent is `--depth quick|standard|deep`. A normal prompt asking for public research can also invoke the research tool.
+
+Quick allows one research round and up to three source reads. Standard allows up to three rounds and eight source reads. Deep allows up to five rounds and sixteen source reads. The model can request a targeted follow-up after each draft and stop early when it has enough evidence. Search, source reads, drafting, and citation checks appear in Activity. The shared [research instructions](src/research/RESEARCHER.md) define source selection, coverage, and when to continue.
+
+```bash
+morpheus research "What changed in the latest Node.js LTS release?"
+morpheus research status <job-id>
+morpheus research resume <job-id>
+morpheus research export <job-id>
+```
+
+Research searches the public web, reads a bounded set of sources, and asks your configured model for a cited report. Quote checks compare each citation against captured text. Semantic support remains unassessed. Use `--model`, `--base-url`, or `--local` to select an endpoint.
+
+Reports are JSON on stdout, and the job ID appears on stderr. Exit status `2` indicates a partial report. Press Ctrl+C to cancel the foreground job. Jobs are saved under `~/.morpheus/research/` and resume reuses completed reads. Sites that require interactive browsing may yield a partial report.
 
 ### awake
 

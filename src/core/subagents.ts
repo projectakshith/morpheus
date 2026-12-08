@@ -8,6 +8,7 @@ export interface SubagentTask {
   task: string;
   context?: string;
   files?: string[];
+  model?: string;
 }
 
 export type SubagentRunner = (input: {
@@ -47,13 +48,16 @@ export function resolveSubagentOptions(options: SubagentOptions = {}): Required<
   };
 }
 
-function parseTasks(value: unknown, maxTasks: number): SubagentTask[] {
+function parseTasks(value: unknown, maxTasks: number, allowModel: boolean): SubagentTask[] {
   if (!Array.isArray(value) || value.length === 0 || value.length > maxTasks) {
     throw new Error(`tasks must contain 1-${maxTasks} worker tasks`);
   }
   return value.map((candidate, index) => {
     if (!candidate || typeof candidate !== "object") throw new Error(`tasks[${index}] must be an object`);
     const task = candidate as Record<string, unknown>;
+    if (allowModel && task.model !== undefined && (typeof task.model !== "string" || !task.model.trim() || task.model.length > 200)) {
+      throw new Error(`tasks[${index}].model must be a catalog model ID`);
+    }
     let programId: ProgramId | undefined;
     if (task.program !== undefined) {
       const resolved = resolveProgram(task.program);
@@ -88,6 +92,7 @@ function parseTasks(value: unknown, maxTasks: number): SubagentTask[] {
       task: task.task.trim(),
       context: typeof task.context === "string" ? task.context : undefined,
       files,
+      model: allowModel && typeof task.model === "string" ? task.model.trim() : undefined,
     };
   });
 }
@@ -118,9 +123,11 @@ export function createDelegateTasksTool(
   parentModel: string,
   runWorker: SubagentRunner,
   getParentBudget: () => number,
+  routeModel?: (task: SubagentTask, signal?: AbortSignal) => Promise<string | undefined>,
 ): ToolDefinition {
   let startedTasks = 0;
   let spentTokens = 0;
+  let reservedTokens = 0;
   let implementationStarted = false;
 
   return {
@@ -143,6 +150,7 @@ export function createDelegateTasksTool(
               role: { type: "string", description: "Worker role (defaults to the program's native role if program is specified)", enum: ["explore", "review", "implement"] },
               task: { type: "string", description: "One self-contained assignment" },
               context: { type: "string", description: "Relevant facts/files/results the coordinator wants this worker to receive" },
+              ...(routeModel ? { model: { type: "string", description: "Exact provider model ID if requested by the user. Omit for role-based routing." } } : {}),
               files: {
                 type: "array",
                 description: "Required for implement; exact workspace-relative files the worker may edit",
@@ -158,10 +166,22 @@ export function createDelegateTasksTool(
     execute: async (args, toolCwd, signal) => {
       let tasks: SubagentTask[];
       try {
-        tasks = parseTasks(args.tasks, Math.min(3, policy.maxTasksPerRun));
+        tasks = parseTasks(args.tasks, Math.min(3, policy.maxTasksPerRun), Boolean(routeModel));
       } catch (error) {
         return `Error: ${error instanceof Error ? error.message : String(error)}`;
       }
+      let models: string[];
+      try {
+        models = await Promise.all(tasks.map(async task =>
+          (task.model ? await routeModel?.(task, signal) : undefined) ||
+          (task.program && policy.models?.[task.program]) || policy.models?.[task.role] ||
+          await routeModel?.({ ...task, model: undefined }, signal) || parentModel,
+        ));
+      } catch (error) {
+        return `Error: ${error instanceof Error ? error.message : String(error)}`;
+      }
+      if (signal?.aborted) return "Worker tasks cancelled before start.";
+
       if (startedTasks + tasks.length > policy.maxTasksPerRun) {
         return `Error: worker task limit reached (${policy.maxTasksPerRun} for this run).`;
       }
@@ -173,11 +193,12 @@ export function createDelegateTasksTool(
       }
       if (signal?.aborted) return "Worker tasks cancelled before start.";
 
-      const availableTokens = Math.max(0, Math.min(policy.maxTotalTokens - spentTokens, getParentBudget()));
+      const availableTokens = Math.max(0, Math.min(policy.maxTotalTokens - spentTokens, getParentBudget()) - reservedTokens);
       if (availableTokens < tasks.length) return "Error: delegated token budget is exhausted.";
       startedTasks += tasks.length;
       if (tasks.some((task) => task.role === "implement")) implementationStarted = true;
       const perWorkerBudget = Math.max(1, Math.min(policy.maxTokensPerAgent, Math.floor(availableTokens / tasks.length)));
+      reservedTokens += perWorkerBudget * tasks.length;
       const outputs = new Array<string>(tasks.length);
       let nextIndex = 0;
       const workerCount = Math.min(policy.maxParallel, tasks.length);
@@ -186,12 +207,13 @@ export function createDelegateTasksTool(
           const index = nextIndex++;
           if (index >= tasks.length) return;
           if (signal?.aborted) {
+            reservedTokens -= perWorkerBudget;
             outputs[index] = "cancelled";
             continue;
           }
           const task = tasks[index];
           const programContract = task.program ? resolveProgram(task.program) : undefined;
-          const model = (task.program && policy.models?.[task.program]) || policy.models?.[task.role] || parentModel;
+          const model = models[index];
           const roleName = task.role === "explore" ? "Scout" : task.role === "review" ? "Reviewer" : "Builder";
           const workerLabel = programContract
             ? `${programContract.callsign} · ${task.role}`
@@ -220,25 +242,32 @@ export function createDelegateTasksTool(
               maxTotalTokens: perWorkerBudget,
               maxSteps: policy.maxStepsPerAgent,
             });
+            const status = result.aborted || result.stopReason === "aborted" ? "cancelled"
+              : result.error || result.stopReason === "error" ? "failed"
+              : result.stopReason === "completed" ? "completed" : "partial";
+            const tokens = result.usage.totalTokens;
+            spentTokens += result.usage.reported === false || !Number.isSafeInteger(tokens) || tokens < 0
+              ? perWorkerBudget
+              : tokens;
             if (task.program) {
               programTelemetry.recordFinish(runId, {
                 tokensUsed: result.usage.totalTokens,
-                status: result.error ? "failed" : "completed",
+                status: status === "completed" ? "completed" : "failed",
                 outputPreview: result.text,
                 error: result.error,
               });
             }
-            spentTokens += result.usage.reported === false ? perWorkerBudget : result.usage.totalTokens;
             const details = [
               `### ${workerLabel} · ${model}`,
               `Assigned: ${task.task}`,
-              `Status: ${result.error ? "failed" : "completed"}`,
+              `Status: ${status}`,
               result.error ? `error: ${result.error}` : compactResult(result.text) || "(no result)",
               `usage: ${result.usage.totalTokens} tokens${result.usage.reported === false ? " (provider count unavailable)" : ""}`,
               result.stopReason && result.stopReason !== "completed" ? `stopped: ${result.stopReason}` : "",
             ].filter(Boolean);
             outputs[index] = details.join("\n");
           } catch (error) {
+            spentTokens += perWorkerBudget;
             if (task.program) {
               programTelemetry.recordFinish(runId, {
                 status: "failed",
@@ -246,6 +275,8 @@ export function createDelegateTasksTool(
               });
             }
             outputs[index] = `### ${workerLabel} · ${model}\nAssigned: ${task.task}\nStatus: failed\nerror: ${error instanceof Error ? error.message : String(error)}`;
+          } finally {
+            reservedTokens -= perWorkerBudget;
           }
         }
       }));

@@ -11,6 +11,7 @@ export interface CommandContext {
   cwd?: string;
   baseURL: string;
   currentModel: string;
+  recentResearchPrompt?: string;
   setCurrentModel: (model: string) => void;
   currentEffort?: string;
   setCurrentEffort?: (effort: string) => void;
@@ -38,9 +39,11 @@ export interface CommandContext {
   refusalMode?: boolean;
   setRefusalMode?: (enabled: boolean) => void;
   startTurn?: (prompt: string) => void;
+  setTaskObjective?: (objective: string, nextSteps?: string[]) => void;
   autopilot?: {
     enabled: boolean;
     closedLidReady: boolean;
+    permissionMode?: "guarded" | "fullAccess";
     setEnabled(enabled: boolean): Promise<void>;
     setup(): Promise<string>;
     uninstall(): Promise<string>;

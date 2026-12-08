@@ -4,7 +4,7 @@ import { promisify } from "node:util";
 import { timingSafeEqual } from "node:crypto";
 import { WebSocketServer, WebSocket } from "ws";
 import { runAgent } from "../core/agent";
-import { listSessions, loadSession, deleteSession, saveSession, sessionTokenTotal } from "../core/session";
+import { listSessions, loadSession, deleteSession, saveSession, sessionTokenTotal, type SessionData } from "../core/session";
 import { MORPHEUS_VERSION } from "../index";
 import { checkProviderAuth } from "../core/providerAuth";
 import { commandRegistry } from "../commands/registry";
@@ -36,6 +36,8 @@ export interface DaemonOptions {
   model: string;
   hostDeps: Omit<SessionHostDeps, "runAgent" | "persist"> & Partial<Pick<SessionHostDeps, "runAgent" | "persist">>;
   notify?: (title: string, body: string) => Promise<void>;
+  /** Override the saved-session loader, primarily for deterministic daemon fixtures. */
+  loadSession?: (id: string) => Promise<SessionData | null>;
 }
 
 export interface Daemon {
@@ -73,6 +75,7 @@ function requireString(params: Record<string, unknown>, key: string): string {
 
 export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
   const sessions = new Map<string, SessionHost>();
+  const loadingSessions = new Map<string, Promise<SessionHost>>();
   const deps: SessionHostDeps = {
     runAgent,
     persist: saveSession,
@@ -108,14 +111,22 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     },
   };
 
-  async function getSession(id: string): Promise<SessionHost> {
+  function getSession(id: string): Promise<SessionHost> {
     const live = sessions.get(id);
-    if (live) return live;
-    const data = await loadSession(id);
-    if (!data) throw new RpcError(ErrorCodes.SessionNotFound, `session not found: ${id}`);
-    const host = new SessionHost(deps, { cwd: opts.cwd, model: opts.model, data });
-    sessions.set(host.id, host);
-    return host;
+    if (live) return Promise.resolve(live);
+    const pending = loadingSessions.get(id);
+    if (pending) return pending;
+
+    const loading = Promise.resolve().then(() => (opts.loadSession ?? loadSession)(id)).then((data) => {
+      if (!data) throw new RpcError(ErrorCodes.SessionNotFound, `session not found: ${id}`);
+      const host = new SessionHost(deps, { cwd: opts.cwd, model: opts.model, data });
+      sessions.set(host.id, host);
+      return host;
+    }).finally(() => {
+      if (loadingSessions.get(id) === loading) loadingSessions.delete(id);
+    });
+    loadingSessions.set(id, loading);
+    return loading;
   }
 
   type Handler<M extends MethodName> = (

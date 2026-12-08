@@ -223,6 +223,7 @@ export function useAgentRunner({
     fileEdits: snapshot.fileEdits,
     findings: snapshot.findings,
     sessionId: snapshot.id,
+    sessionCwd: snapshot.cwd,
     sessionTitle: snapshot.title,
     loadSessionById,
     resetSession,

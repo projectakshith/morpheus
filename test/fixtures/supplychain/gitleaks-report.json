@@ -1,0 +1,22 @@
+[
+  {
+    "RuleID": "stripe-access-token",
+    "Description": "Found a Stripe Access Token, posing a risk to payment processing services and sensitive financial data.",
+    "StartLine": 1,
+    "EndLine": 1,
+    "StartColumn": 32,
+    "EndColumn": 64,
+    "Match": "REDACTED\"",
+    "Secret": "REDACTED",
+    "File": "src/keys.ts",
+    "SymlinkFile": "",
+    "Commit": "",
+    "Entropy": 4.5,
+    "Author": "",
+    "Email": "",
+    "Date": "",
+    "Message": "",
+    "Tags": [],
+    "Fingerprint": "src/keys.ts:stripe-access-token:1"
+  }
+]

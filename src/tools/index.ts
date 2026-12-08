@@ -12,6 +12,12 @@ import { createHttpTool, createSecurityHttpTool } from "./http";
 import { createFindingTool } from "./finding";
 import { createSkillTool } from "./skill";
 import { createSecurityReconTool } from "./security";
+import { createReconProviderTools } from "./reconProviders";
+import {
+  createProviderInstallPlanTool,
+  createProviderStatusTool,
+  createProviderTools,
+} from "./providerTools";
 import { createSecurityStateTool } from "../core/securityState";
 import { createFieldGuideTool } from "../security/playbooks/index";
 import { createQueryCveTool } from "./cve";
@@ -41,6 +47,10 @@ export {
   createFindingTool,
   createSkillTool,
   createSecurityReconTool,
+  createReconProviderTools,
+  createProviderTools,
+  createProviderStatusTool,
+  createProviderInstallPlanTool,
   createSecurityStateTool,
   createUplinkSearchTool,
   createUplinkBrowseTool,
@@ -62,6 +72,8 @@ export function createTools(
     onEngagementArmed?: (engagement: Engagement) => Promise<void> | void;
     getActiveEngagement?: () => Engagement | null;
     askQuestions?: (questions: QuestionSpec[], signal?: AbortSignal) => Promise<Record<string, string>>;
+    /** Attack mode: expose the scoped security surface for this run. */
+    securityMode?: boolean;
   } = {}
 ): Record<string, ToolDefinition> {
   const uplink = createUplinkTools();
@@ -84,7 +96,7 @@ export function createTools(
     tools.load_skill = createSkillTool(skills, onActivateSkill);
   }
 
-  if (getSecuritySession().active) {
+  if (options.securityMode ?? getSecuritySession().active) {
     // Attack-mode network traffic must use the engagement-scoped adapter.
     // Shell can launch arbitrary network clients and cannot inherit that scope.
     delete tools.http_request;
@@ -97,6 +109,16 @@ export function createTools(
     );
     tools.http_probe = createSecurityHttpTool();
     tools.security_recon = createSecurityReconTool();
+    // One closed-schema tool per registered capability. Provider selection,
+    // authorization, budgets, artifact persistence and coverage stay inside the
+    // runtime, never the model. Names already taken by a legacy tool are not
+    // shadowed: the provider is exposed as `provider_<name>` instead.
+    Object.assign(tools, createProviderTools({
+      cwd,
+      reservedNames: new Set(Object.keys(tools)),
+    }));
+    tools.provider_status = createProviderStatusTool();
+    tools.provider_install_plan = createProviderInstallPlanTool();
     tools.security_state = createSecurityStateTool(options.onSecurityState);
     tools.field_guide = createFieldGuideTool();
     tools.query_cve = createQueryCveTool();

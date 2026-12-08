@@ -4,6 +4,7 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { createHash } from "node:crypto";
 import type { ChatMessage } from "../src/core/types";
 
 /* The session logger writes under $HOME, so point it at a temp dir before loading the agent. */
@@ -92,6 +93,28 @@ function scriptModel(turns: Response[]): { requests: Array<{ messages: any[]; to
 }
 
 const toolResults = (messages: ChatMessage[]) => messages.filter((m) => m.role === "tool");
+
+test("Local model prose cannot authorize a file write", async () => {
+  const target = path.join(workspace, "prose-write.txt");
+  scriptModel([text('write_file({"filePath":"prose-write.txt","content":"unexpected"})')]);
+  const result = await runAgent("Explain the write tool", [], {
+    cwd: workspace, baseURL: "http://localhost:11434/v1", disableSubagents: true,
+  });
+  assert.equal(result.stopReason, "completed");
+  assert.equal(toolResults(result.messages).length, 0);
+  assert.equal(fs.existsSync(target), false);
+});
+
+test("Agent reports an output limit after bounded text continuations", async () => {
+  scriptModel(["Part one.", " Part two.", " Part three."].map(content => sse([
+    { choices: [{ delta: { content }, finish_reason: "length" }] },
+  ])));
+  const result = await runAgent("Write a paragraph", [], {
+    cwd: workspace, baseURL: "https://example.test/v1", disableSubagents: true, maxSteps: 5,
+  });
+  assert.equal(result.stopReason, "output_limit");
+  assert.match(result.text, /Part one\. Part two\. Part three\./);
+});
 
 test("Agent stops a redundant-call loop and still returns a final answer", async () => {
   const read = { filePath: "big.ts" };
@@ -193,7 +216,10 @@ test("Agent counts the latest provider usage snapshot once per request", async (
     { usage: { prompt_tokens: 300, completion_tokens: 5, total_tokens: 305 } },
   ];
   let calls = 0;
-  globalThis.fetch = (async () => sse(calls++ === 0 ? first : second)) as typeof fetch;
+  globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
+    if (init?.method === "GET") return new Response(null, { status: 404 });
+    return sse(calls++ === 0 ? first : second);
+  }) as typeof fetch;
 
   const result = await runAgent("inspect the workspace", [], {
     cwd: workspace,
@@ -377,6 +403,7 @@ test("Agent treats failed verification output as progress and retries it after e
       filePath: "verify-me.ts",
       oldString: "export const answer = 1;",
       newString: "export const answer = 2;",
+      expectedHash: createHash("sha256").update("export const answer = 1;\n").digest("hex"),
     }),
     toolCall("verify-again", "bash", { command: "node --test missing.test.js" }),
     text("The targeted verification completed after the edit."),
@@ -609,7 +636,7 @@ test("Agent accepts empty file content and empty replacement text", async () => 
   scriptModel([
     multipleToolCalls([
       { id: "empty-file", name: "write_file", args: { filePath: "empty-file.txt", content: "" } },
-      { id: "delete-text", name: "edit_file", args: { filePath: "delete-text.txt", oldString: "remove me", newString: "" } },
+      { id: "delete-text", name: "edit_file", args: { filePath: "delete-text.txt", oldString: "remove me", newString: "", expectedHash: createHash("sha256").update("remove me").digest("hex") } },
     ]),
     text("Cleared both files."),
   ]);
@@ -648,12 +675,56 @@ test("Agent rejects declared argument type mismatches before file mutation", asy
   assert.equal(fs.readFileSync(target, "utf8"), "keep");
 });
 
+test("cancelled file approval stays cancelled when a late allow arrives", async () => {
+  const target = path.join(sandbox, "outside-approved.txt");
+  let resolveDecision!: (decision: "allow" | "deny") => void;
+  let cancelApproval!: () => void;
+  let signalApproval!: () => void;
+  const approvalRequested = new Promise<void>((resolve) => { signalApproval = resolve; });
+  scriptModel([
+    toolCall("late-file-approval", "write_file", { filePath: target, content: "must not be written" }),
+    text("The requested file action was cancelled."),
+  ]);
+  const run = runAgent("write a file", [], {
+    cwd: workspace, baseURL: "https://example.test/v1", apiKey: "k",
+    onPermissionRequest: (request) => {
+      cancelApproval = request.cancel;
+      signalApproval();
+      return new Promise((resolve) => { resolveDecision = resolve; });
+    },
+  });
+  await approvalRequested;
+  cancelApproval();
+  resolveDecision("allow");
+  await run;
+  assert.equal(fs.existsSync(target), false);
+});
+
+test("aborting the run settles an unanswered approval", { timeout: 5_000 }, async () => {
+  const controller = new AbortController();
+  const target = path.join(sandbox, "unanswered-approval.txt");
+  scriptModel([
+    toolCall("unanswered-file-approval", "write_file", { filePath: target, content: "must not be written" }),
+    text("Stopping."),
+  ]);
+  const result = await runAgent("write a file", [], {
+    cwd: workspace, baseURL: "https://example.test/v1", apiKey: "k",
+    abortSignal: controller.signal,
+    onPermissionRequest: () => {
+      controller.abort();
+      return new Promise(() => {});
+    },
+  });
+  assert.equal(result.stopReason, "aborted");
+  assert.equal(fs.existsSync(target), false);
+});
+
 test("Agent does not start a later read batch across a write barrier", async () => {
   fs.writeFileSync(path.join(workspace, "ordered.txt"), "before");
   scriptModel([
     multipleToolCalls([
       { id: "before", name: "read_file", args: { filePath: "ordered.txt" } },
-      { id: "mutation", name: "write_file", args: { filePath: "ordered.txt", content: "after" } },
+      { id: "mutation", name: "write_file", args: { filePath: "ordered.txt", content: "after", expectedHash: createHash("sha256").update("before").digest("hex") } },
       { id: "after", name: "read_file", args: { filePath: "ordered.txt" } },
       { id: "other", name: "read_file", args: { filePath: "big.ts" } },
     ]),
@@ -670,7 +741,7 @@ test("Agent bounds large edit output and retains capture metadata", async () => 
   const newString = Array.from({ length: 1500 }, (_, i) => `after ${i}`).join("\n");
   fs.writeFileSync(path.join(workspace, "large-edit.txt"), oldString);
   scriptModel([
-    toolCall("large-edit", "edit_file", { filePath: "large-edit.txt", oldString, newString }),
+    toolCall("large-edit", "edit_file", { filePath: "large-edit.txt", oldString, newString, expectedHash: createHash("sha256").update(oldString).digest("hex") }),
     text("Applied the edit."),
   ]);
   let metadata: Record<string, unknown> | undefined;

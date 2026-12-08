@@ -40,6 +40,7 @@ export class MarkdownFormatter {
   private codeBlockLang = "";
   private tableBuffer: string[] = [];
   private activeListIndent: string | null = null;
+  private inSubSection = false;
   private previousListItem = false;
   private mermaidBuffer: string[] | null = null;
   private diagramRows = new Set<string>();
@@ -57,6 +58,7 @@ export class MarkdownFormatter {
     this.codeBlockLang = "";
     this.tableBuffer = [];
     this.activeListIndent = null;
+    this.inSubSection = false;
     this.previousListItem = false;
     this.mermaidBuffer = null;
     this.diagramRows.clear();
@@ -105,12 +107,18 @@ export class MarkdownFormatter {
 
     // A bold lead-in is a small section title, with its explanation on the next
     // aligned row. This also works when the response is being streamed.
-    const titledItem = listItem ? raw.match(/^(\s*)[-*+]\s+\*\*([^*]+)\*\*\s*(:?\s*\S.*)$/) : null;
+    const titledItem = listItem ? raw.match(/^(\s*)[-*+]\s+\*\*([^*]+)\*\*\s*:?\s*(\S.*)$/) : null;
     if (titledItem) {
       const [, indent, title, body] = titledItem;
-      output.push(`${indent}  ${tint(theme.accentBright, glyphs.bullet)} ${tint(theme.subheading, pc.bold(title))}`);
-      this.activeListIndent = `${indent}    `;
-      output.push(`${this.activeListIndent}${this.formatInline(body.trim())}`);
+      if (indent.length > 0 && getGlyphMode() !== "ascii") {
+        output.push(`${indent}  ${tint(theme.border, "├─")} ${tint(theme.accentBright, glyphs.bullet)} ${tint(theme.text, pc.bold(title))}`);
+        this.activeListIndent = `${indent}  ${tint(theme.border, "│")}    `;
+        output.push(`${this.activeListIndent}${this.formatInline(body.trim())}`);
+      } else {
+        output.push(`${indent}  ${tint(theme.accentBright, glyphs.bullet)} ${tint(theme.subheading, pc.bold(title))}`);
+        this.activeListIndent = `${indent}    `;
+        output.push(`${this.activeListIndent}${this.formatInline(body.trim())}`);
+      }
       this.previousListItem = true;
       return output;
     }
@@ -277,6 +285,9 @@ export class MarkdownFormatter {
 
     if (!trimmed) {
       this.activeListIndent = null;
+      if (this.inSubSection && getGlyphMode() !== "ascii") {
+        return `  ${tint(theme.border, "│")}`;
+      }
       return "";
     }
 
@@ -307,19 +318,28 @@ export class MarkdownFormatter {
     const h1 = raw.match(/^#\s+(.+)$/);
     if (h1) {
       this.activeListIndent = null;
-      return `${tint(theme.accentBright, headingIcon(h1[1], 1))} ${tint(theme.accentBright, pc.bold(this.formatInline(h1[1])))}`;
+      this.inSubSection = false;
+      const bar = getGlyphMode() === "ascii" ? "#" : "▌";
+      return `${tint(theme.accentBright, bar)} ${tint(theme.accentBright, pc.bold(pc.underline(this.formatInline(h1[1]))))}`;
     }
 
     const h2 = raw.match(/^##\s+(.+)$/);
     if (h2) {
       this.activeListIndent = null;
-      return `${tint(theme.subheading, headingIcon(h2[1], 2))} ${tint(theme.subheading, pc.bold(this.formatInline(h2[1])))} ${tint(theme.border, getGlyphMode() === "ascii" ? "--------" : "────────")}`;
+      this.inSubSection = false;
+      const bar = getGlyphMode() === "ascii" ? "##" : "▍";
+      return `${tint(theme.accentBright, bar)} ${tint(theme.accentBright, pc.bold(this.formatInline(h2[1])))}`;
     }
 
     const h3 = raw.match(/^###+\s+(.+)$/);
     if (h3) {
-      this.activeListIndent = null;
-      return `${tint(theme.subheading, headingIcon(h3[1], 3))} ${tint(theme.subheading, pc.bold(this.formatInline(h3[1])))}`;
+      if (getGlyphMode() === "ascii") {
+        this.activeListIndent = null;
+        return `### ${pc.bold(this.formatInline(h3[1]))}`;
+      }
+      this.inSubSection = true;
+      this.activeListIndent = `  ${tint(theme.border, "│")}    `;
+      return `  ${tint(theme.border, "├─")} ${tint(theme.accentBright, "▸")} ${tint(theme.text, pc.bold(this.formatInline(h3[1])))}`;
     }
 
     const bq = raw.match(/^>\s*(.+)$/);
@@ -363,14 +383,15 @@ export class MarkdownFormatter {
       const num = boldNum[2];
       const title = boldNum[3];
       const rest = boldNum[4];
+      this.inSubSection = false;
       this.activeListIndent = (indent || "") + " ".repeat(num.length + 4);
-      return `${indent}  ${pc.bold(pc.white(num + "."))} ${pc.bold(this.formatInline(title))}${this.formatInline(rest)}`;
+      return `${indent}  ${tint(theme.accentBright, pc.bold(num + "."))} ${tint(theme.accentBright, pc.bold(this.formatInline(title)))}${this.formatInline(rest)}`;
     }
 
     const num = raw.match(/^(\s*)(\d+)\.\s+(.+)$/);
     if (num) {
       this.activeListIndent = (num[1] || "") + " ".repeat(num[2].length + 4);
-      return `${num[1]}  ${pc.bold(pc.green(num[2] + "."))} ${this.formatInline(num[3])}`;
+      return `${num[1]}  ${tint(theme.accentBright, pc.bold(num[2] + "."))} ${this.formatInline(num[3])}`;
     }
 
     const checkbox = raw.match(/^(\s*)[-*+]\s+\[([ xX])\]\s+(.+)$/);

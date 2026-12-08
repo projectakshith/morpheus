@@ -23,6 +23,7 @@ import { autopilotCommand } from "./autopilot";
 import { awakeCommand } from "./awake";
 import { effortCommand } from "./effort";
 import { refusalCommand } from "./refusal";
+import { researchCommand } from "./research";
 
 export class CommandRegistry {
   private handlers: CommandHandler[] = [];
@@ -54,6 +55,7 @@ export class CommandRegistry {
     this.register(autopilotCommand);
     this.register(awakeCommand);
     this.register(refusalCommand);
+    this.register(researchCommand);
   }
 
   public register(handler: CommandHandler): void {

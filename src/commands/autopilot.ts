@@ -37,7 +37,8 @@ export const autopilotCommand: CommandHandler = {
         show(ctx, "Run `/autopilot setup` once, then `/autopilot on` and enter a goal, or `/autopilot <goal>` to start immediately. `/autopilot status` shows confirmed power protection; `/autopilot off` stops work and restores sleep. The display can sleep and no external monitor is needed. Autopilot ends when the goal and queued work finish, or after eight hours. Keep the Mac ventilated; battery operation stops at 15%.");
       } else {
         await mode.setEnabled(true);
-        show(ctx, "Autopilot on · closed-lid protection confirmed by macOS · full access. You can close the lid; the display may sleep while work continues. Normal sleep returns when work finishes or you use `/autopilot off`." + (action === "on" || !argument ? "\nEnter the goal you want completed." : ""));
+        const access = mode.permissionMode === "fullAccess" ? "full access" : "guarded access";
+        show(ctx, `Autopilot on · closed-lid protection confirmed by macOS · ${access}. You can close the lid; the display may sleep while work continues. Normal sleep returns when work finishes or you use \`/autopilot off\`.` + (action === "on" || !argument ? "\nEnter the goal you want completed." : ""));
         if (argument && action !== "on") mode.startGoal(argument);
       }
     } catch (error) {

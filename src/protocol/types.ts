@@ -33,9 +33,11 @@ export interface SessionSnapshot {
   usage?: TokenUsage;
   workspace: WorkspaceInfo;
   seq: number;
+  durability?: { status: "saved" | "saving" | "unsaved"; durableRevision: number; error?: string };
 }
 
 export type EventBody =
+  | { type: "session.durability"; durability: { status: "saved" | "saving" | "unsaved"; durableRevision: number; error?: string } }
   | { type: "session.updated"; title?: string; model?: string; effort?: string; maxSteps?: number | null; autopilot?: boolean; closedLidReady?: boolean }
   | { type: "session.switched"; to: string }
   | { type: "ui.request"; modal: "model" }

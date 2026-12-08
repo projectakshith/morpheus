@@ -205,7 +205,7 @@ export function SettingsSelector({
       id: `worker-${role}`,
       section: "runtime" as const,
       label: `${role} worker`,
-      value: subagentModels[role] ?? "inherit main",
+      value: subagentModels[role] ?? (role === "explore" ? "auto" : "inherit main"),
       heading: `${role[0].toUpperCase()}${role.slice(1)} worker model`,
       description: role === "implement"
         ? "Model used for scoped implementation work. The worker can edit only its assigned files."
@@ -213,10 +213,10 @@ export function SettingsSelector({
           ? "Model used for read only review tasks delegated by the main agent."
           : "Model used for read only codebase research delegated by the main agent.",
       details: [
-        { k: "assigned", v: subagentModels[role] ?? `inherits ${currentModel}`, color: theme.accentBright },
+        { k: "assigned", v: subagentModels[role] ?? (role === "explore" ? "Neo flash when available" : `inherits ${currentModel}`), color: theme.accentBright },
         { k: "fallback", v: "main model" },
       ],
-      cta: onOpenWorkerModelSelector ? "enter chooses a model · press 0 in the catalog to inherit main" : "worker routing",
+      cta: onOpenWorkerModelSelector ? "enter chooses a model · press 0 to reset routing" : "worker routing",
       ctaTone: "accent" as const,
       action: () => onOpenWorkerModelSelector?.(role),
     })),

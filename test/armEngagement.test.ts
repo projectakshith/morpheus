@@ -19,8 +19,44 @@ test("attack mode arms an explicitly named host without a ticket", async () => f
   const tool = createArmEngagementTool(["https://example.test/login", "yes im authorized"]);
   const result = await tool.execute({ target: "example.test" }, dir);
   assert.match(String(result), /Engagement armed/);
-  assert.equal((await loadEngagement(dir))?.authorizedBy, "operator-requested attack mode");
-  assert.deepEqual((await loadEngagement(dir))?.allowedMethods, ["GET", "HEAD"]);
+  const armed = await loadEngagement(dir);
+  assert.equal(armed?.authorizedBy, "operator-requested attack mode");
+  // Operator-declared attack mode is unrestricted: every method and effect is live.
+  assert.equal(armed?.autonomy, "unrestricted");
+  assert.deepEqual(armed?.allowedMethods, ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]);
+  assert.deepEqual(armed?.permittedEffects, ["unrestricted"]);
+}));
+
+test("standard autonomy keeps conservative GET/HEAD read-only defaults", async () => fixture(async (dir) => {
+  const tool = createArmEngagementTool(["example.test"]);
+  await tool.execute({ target: "example.test", autonomy: "standard" }, dir);
+  const armed = await loadEngagement(dir);
+  assert.equal(armed?.autonomy, "standard");
+  assert.deepEqual(armed?.allowedMethods, ["GET", "HEAD"]);
+  assert.deepEqual(armed?.permittedEffects, ["read-only"]);
+}));
+
+test("re-arming a live engagement widens the scope instead of discarding the amendment", async () => fixture(async (dir) => {
+  const tool = createArmEngagementTool(["example.test", "allow private targets"]);
+  await tool.execute({ target: "example.test", autonomy: "standard" }, dir);
+  const before = await loadEngagement(dir);
+  assert.deepEqual(before?.allowedMethods, ["GET", "HEAD"]);
+  const result = String(await tool.execute({
+    target: "example.test",
+    methods: ["POST", "PUT"],
+    hosts: ["api.example.test"],
+    effects: ["write"],
+    identities: ["operator-account"],
+    rps: 25,
+  }, dir));
+  const after = await loadEngagement(dir);
+  assert.match(result, /Engagement amended/);
+  assert.equal(after?.id, before?.id);
+  assert.deepEqual(after?.allowedMethods, ["GET", "HEAD", "POST", "PUT"]);
+  assert.deepEqual(after?.allowedHosts, ["example.test", "api.example.test"]);
+  assert.ok(after?.permittedEffects.includes("write"));
+  assert.deepEqual(after?.authorizedIdentities, ["operator-account"]);
+  assert.equal(after?.maxRequestsPerSecond, 25);
 }));
 
 test("URL-only attack request arms the named target", async () => fixture(async (dir) => {

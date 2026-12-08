@@ -68,7 +68,7 @@ export function ToolOutputModal({
   }
 
   useInput((input, key) => {
-    if (key.escape || input === "q") {
+    if (key.escape || key.leftArrow || input === "q") {
       onClose();
       return;
     }
@@ -107,13 +107,13 @@ export function ToolOutputModal({
   return (
     <Modal
       icon={toolIcon}
-      title={step.name ?? "tool"}
+      title={step.name === "markdown_preview" ? filePath || "Markdown preview" : step.name ?? "tool"}
       context={`[ ${statusLabel} ]`}
       hints={[
         { keys: "↑↓ / wheel", label: "scroll" },
         { keys: "pgup/pgdn", label: "page" },
         { keys: "c", label: copied ? "copied!" : "copy all" },
-        { keys: "esc", label: "close" },
+        { keys: "← / esc", label: "back" },
       ]}
       width={width}
       height={height}

@@ -1,0 +1,117 @@
+[
+  {
+    "end_time": "2026-11-24 15:53:47 +0530",
+    "host": "127.0.0.1",
+    "ip": "127.0.0.1",
+    "port": 8099,
+    "server_banner": null,
+    "start_time": "2026-11-24 15:53:45 +0530",
+    "vulnerabilities": [
+      {
+        "id": "600720",
+        "method": "HEAD",
+        "msg": "SimpleHTTP/0.6 appears to be outdated (current is at least 1.2).",
+        "references": "",
+        "url": "/"
+      },
+      {
+        "id": "600652",
+        "method": "HEAD",
+        "msg": "Python/3.9.6 appears to be outdated (current is at least 3.14.6).",
+        "references": "",
+        "url": "/"
+      },
+      {
+        "id": "013587",
+        "method": "GET",
+        "msg": "Suggested security header missing: referrer-policy.",
+        "references": "https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Referrer-Policy",
+        "url": "/"
+      },
+      {
+        "id": "013587",
+        "method": "GET",
+        "msg": "Suggested security header missing: content-security-policy.",
+        "references": "https://developer.mozilla.org/en-US/docs/Web/HTTP/CSP",
+        "url": "/"
+      },
+      {
+        "id": "013587",
+        "method": "GET",
+        "msg": "Suggested security header missing: permissions-policy.",
+        "references": "https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Permissions-Policy",
+        "url": "/"
+      },
+      {
+        "id": "013587",
+        "method": "GET",
+        "msg": "Suggested security header missing: x-content-type-options.",
+        "references": "https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/X-Content-Type-Options",
+        "url": "/"
+      },
+      {
+        "id": "013587",
+        "method": "GET",
+        "msg": "Suggested security header missing: strict-transport-security.",
+        "references": "https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Strict-Transport-Security",
+        "url": "/"
+      },
+      {
+        "id": "000327",
+        "method": "GET",
+        "msg": "Appending '/./' to a directory allows indexing.",
+        "references": "",
+        "url": "/./"
+      },
+      {
+        "id": "000396",
+        "method": "GET",
+        "msg": "Apache on Red Hat Linux release 9 reveals the root directory listing by default if there is no index page.",
+        "references": "",
+        "url": "//"
+      },
+      {
+        "id": "001407",
+        "method": "GET",
+        "msg": "The remote server may allow directory listings through Web Publisher by forcing the server to show all files via 'open directory browsing'. Web Publisher should be disabled.",
+        "references": "CVE-1999-0269",
+        "url": "/?PageServices"
+      },
+      {
+        "id": "001408",
+        "method": "GET",
+        "msg": "The remote server may allow directory listings through Web Publisher by forcing the server to show all files via 'open directory browsing'. Web Publisher should be disabled.",
+        "references": "CVE-1999-0269",
+        "url": "/?wp-cs-dump"
+      },
+      {
+        "id": "001858",
+        "method": "GET",
+        "msg": "Directory indexing found.",
+        "references": "http://projects.webappsec.org/w/page/13246922/Directory%20Indexing",
+        "url": "/src/"
+      },
+      {
+        "id": "003029",
+        "method": "GET",
+        "msg": "Abyss 1.03 reveals directory listing when multiple /'s are requested.",
+        "references": "CVE-2002-1078",
+        "url": "///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////"
+      },
+      {
+        "id": "007342",
+        "method": "GET",
+        "msg": "X-Frame-Options header is deprecated and was replaced with the Content-Security-Policy HTTP header with the frame-ancestors directive.",
+        "references": "https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/X-Frame-Options",
+        "url": "/"
+      },
+      {
+        "id": "007352",
+        "method": "GET",
+        "msg": "The X-Content-Type-Options header is not set. This could allow the user agent to render the content of the site in a different fashion to the MIME type.",
+        "references": "https://www.netsparker.com/web-vulnerability-scanner/vulnerabilities/missing-content-type-header/",
+        "url": "/"
+      }
+    ]
+  }
+]

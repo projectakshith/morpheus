@@ -357,6 +357,22 @@ export function describeStep(step: ThreadStep, cwd: string, now: number = Date.n
   }
 
   switch (step.name) {
+    case "research_job":
+    case "research_search":
+    case "research_read":
+    case "research_draft":
+    case "research_verify":
+      return {
+        kind: "card",
+        card: {
+          ...base,
+          verb: step.name.slice("research_".length),
+          target: str(args.stage),
+          targetIsPath: false,
+          status: running ? runningStatus : failed ? "failed" : "ok",
+          body: { type: "none" },
+        },
+      };
     case "edit_file": {
       const filePath = relativePath(str(args.filePath), cwd);
       if (running) {

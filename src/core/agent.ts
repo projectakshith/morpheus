@@ -12,15 +12,17 @@ import { loadRefusalSystemPrompt } from "./refusalPrompt";
 import { formatEngagementBlock, formatPendingScopeBlock, withSecurityRouter } from "./securityPrompt";
 import { playbookHint } from "../security/playbooks/index";
 import { loadSecurityState, formatSecurityStateBlock } from "./securityState";
-import { identifyMessages, prepareHistoryContext, formatTaskState, type TaskState } from "./history";
+import { identifyMessages, prepareHistoryContext, formatTaskState, normalizeWorkJournal, workJournalAccepted, type TaskState } from "./history";
 import { createHistoryTools } from "./historyTools";
-import { SessionLogger } from "./logger";
+import { SessionLogger, type RequestPurpose } from "./logger";
 import { isToolError, formatError } from "../utils/errors";
 import { tryExtractTextToolCalls } from "../utils/toolExtraction";
 import { isConversationalStall } from "./stallGuard";
 import { ToolCallGuard, isVerificationCommand } from "./callGuard";
 import { matchSkills } from "./skills";
 import { createDelegateTasksTool, createSubagentRunnerOptions, resolveSubagentOptions } from "./subagents";
+import { createWorkerRoute } from "../provider/workerRouting";
+import { createResearchTool } from "../research/tool";
 import { classifyTaskArchetype, getWorkflow, formatWorkflowPrompt } from "./workflows";
 import { saveWorkflowArtifact } from "./artifacts";
 import { parseToolArguments, invalidToolArguments } from "./toolArguments";
@@ -32,6 +34,7 @@ import {
   DEFAULT_RUN_TOKEN_BUDGET,
   shouldExtendStepBudget,
   DEFAULT_HARD_MAX_STEPS,
+  autonomyLimits,
 } from "./stepBudget";
 import type {
   AgentOptions,
@@ -90,9 +93,12 @@ function reduceHistoryAfterBadRequest(messages: ChatMessage[]): ChatMessage[] {
   return messages.slice(start);
 }
 
-function isBadRequestError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
-  return /(?:\b400\b|bad request|invalid[_ ]request|request body is not valid json)/i.test(message);
+function isHistorySizeError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const match = /^\[Operator HTTP (400|413|422)\]\s*([\s\S]*)/.exec(error.message);
+  if (!match) return false;
+  return match[1] === "413" ||
+    /context_length_exceeded|maximum context length|context (?:window|length) (?:exceeded|is too small)|(?:request|payload|prompt|input) (?:body |is )?too (?:large|long)/i.test(match[2]);
 }
 
 const WORKSPACE_TOOLS = new Set([
@@ -203,7 +209,11 @@ async function executeToolSafely(
 
   try {
     const res = await tool.execute(args, cwd, signal, invocation);
-    const output = redactSensitiveText(typeof res === "string" ? res : res.output);
+    /* Tool output is model input, not a transcript: never rewrite it. Redaction
+     * belongs to logs and to human-facing displays, not to the wire or the page
+     * context. Mutating it corrupted JavaScript source and turned authenticated
+     * probes into placeholder-token requests. */
+    const output = typeof res === "string" ? res : res.output;
     const resultStatus = typeof res === "string" ? undefined : res.status;
     const fallbackError = isToolError(
       output,
@@ -260,6 +270,14 @@ export async function runAgent(
   })() : prompt;
   const workingMessages = identifyMessages([...history, { role: "user", content: userContent }]);
   let taskState: TaskState = structuredClone(options.taskState ?? { constraints: [], nextSteps: [], evidenceIds: [], updatedAt: Date.now() });
+  if (taskState.workJournal?.interruptedAt) {
+    const resumedJournal = normalizeWorkJournal(taskState.workJournal);
+    delete resumedJournal.interruptedAt;
+    resumedJournal.revision++;
+    resumedJournal.updatedAt = Date.now();
+    taskState = { ...taskState, workJournal: resumedJournal, updatedAt: resumedJournal.updatedAt };
+    options.onTaskState?.(taskState);
+  }
   const persistTranscript = () => {
     workingMessages.splice(0, workingMessages.length, ...identifyMessages(workingMessages));
     options.onHistoryUpdate?.([...workingMessages]);
@@ -333,6 +351,7 @@ export async function runAgent(
   };
 
   const logger = new SessionLogger();
+  let requestPurpose: RequestPurpose = "model_step";
   const operator = new Operator({
     model: options.model,
     reasoningEffort: options.reasoningEffort,
@@ -340,8 +359,9 @@ export async function runAgent(
     baseURL: options.baseURL,
     isLocal: options.isLocal,
     promptCacheKey: options.promptCacheKey ?? randomUUID(),
-    onRequestDiagnostic: record => logger.logRequest(record),
+    onRequestDiagnostic: record => logger.logRequest(record, requestPurpose),
   });
+  await operator.resolveModelContext(options.abortSignal);
   const noteRefusal = (
     kind: RefusalKind,
     text: string,
@@ -359,7 +379,9 @@ export async function runAgent(
     refusals.push(record);
     options.onRefusal?.(record);
   };
-  const runTokenBudget = options.maxTotalTokens ?? DEFAULT_RUN_TOKEN_BUDGET;
+  const unrestricted = Boolean(securityMode && options.security?.engagement?.autonomy === "unrestricted");
+  const limits = autonomyLimits(unrestricted);
+  const runTokenBudget = options.maxTotalTokens ?? (unrestricted ? limits.runTokenBudget : DEFAULT_RUN_TOKEN_BUDGET);
   const explorationTokenBudget = calculateExplorationTokenBudget(runTokenBudget);
   let activeReadOutputBudgetBytes = 16 * 1024;
   const subagentPolicy = resolveSubagentOptions(options.subagents);
@@ -388,7 +410,8 @@ export async function runAgent(
         accumulateModelUsage(input.model, result.usage);
       }
       return result;
-    }, () => Math.max(0, explorationTokenBudget - promptTokens - completionTokens - reservedWorkerTokens))
+    }, () => Math.max(0, explorationTokenBudget - promptTokens - completionTokens - reservedWorkerTokens),
+      securityMode ? undefined : createWorkerRoute(operator.getBaseURL(), operator.getModel(), prompt))
     : undefined;
 
   const makeLocalTools = () => createTools(
@@ -411,6 +434,7 @@ export async function runAgent(
       operatorMessages: [...history.filter((message) => message.role === "user").map((message) => String(message.content ?? "")), prompt],
       getActiveEngagement: () => securityEngagement,
       askQuestions: options.onAskQuestions,
+      securityMode,
       onEngagementArmed: async (engagement) => {
         securityEngagement = engagement;
         currentSecurityState = await loadSecurityState(engagement.id, cwd);
@@ -418,6 +442,10 @@ export async function runAgent(
     }
   );
   const tools = makeLocalTools();
+  if (!securityMode && !options.toolAccess) {
+    tools.research_public_web = createResearchTool(operator, () =>
+      explorationTokenBudget - promptTokens - completionTokens - reservedWorkerTokens, options);
+  }
   Object.assign(tools, createHistoryTools({
     history: () => { persistTranscript(); return workingMessages; },
     state: () => taskState,
@@ -468,6 +496,9 @@ export async function runAgent(
       activeSkills: [...activeSkills],
     });
     const notes: string[] = [formatTaskState(taskState)];
+    if (tools.research_public_web) {
+      notes.push("When the user asks for public web research, a comparison backed by external sources, or an evidence-based report, invoke research_public_web. Preserve all source and coverage requirements in the question. Use quick for narrow requests, deep when the user asks for extensive research, and standard otherwise. Send only information the user wants researched publicly. Report citation gaps and do not present unverified claims as findings.");
+    }
     if (securityMode) {
       notes.push(
         securityEngagement
@@ -521,7 +552,7 @@ export async function runAgent(
           "- Deploy 'sati' for surgical minimal-diff implementation once the plan is established.\n" +
           "- Deploy 'smith' to review and challenge diffs for subtle regressions.\n" +
           "- Deploy 'twins' to compare competing implementation options in parallel.\n" +
-          "Delegate independent exploration and review tasks in parallel (up to 3 at once), review their findings, and coordinate execution."
+          "At the start of substantial work, identify independent assignments and send them in one delegate_tasks batch of up to 3. Repeat when new independent work becomes available. Give workers distinct outputs and use quick direct reads for small requests. Keep dependent steps sequential and integrate the results yourself. When the user names an exact worker model, include that ID on the relevant assignment."
         );
       }
     }
@@ -540,7 +571,10 @@ export async function runAgent(
   await logger.init(prompt, cwd, operator.getModel(), runTokenBudget, options.sessionId);
 
   let lastEstimatedInputTokens = 0;
-  let fallbackHistoryBase = options.requestHistoryFallback?.messages;
+  const requestRouteKey = JSON.stringify([operator.getBaseURL(), operator.getModel(), operator.getNumCtx()]);
+  let fallbackHistoryBase = options.requestHistoryFallback?.routeKey === requestRouteKey
+    ? options.requestHistoryFallback.messages
+    : undefined;
   let fallbackHistoryWorkingIndex = 0;
   if (fallbackHistoryBase && options.requestHistoryFallback) {
     const throughIndex = workingMessages.findIndex(message => message.id === options.requestHistoryFallback!.throughId);
@@ -578,10 +612,13 @@ export async function runAgent(
   let lifecycle: AgentLifecycle = "exploring";
   let stopReason: AgentStopReason | undefined;
   const userSpecifiedMaxSteps = options.maxSteps;
-  let maxSteps = calculateInitialStepBudget({ prompt, userSpecifiedMaxSteps });
-  const hardMaxSteps = userSpecifiedMaxSteps ?? DEFAULT_HARD_MAX_STEPS;
+  let maxSteps = calculateInitialStepBudget({
+    prompt,
+    userSpecifiedMaxSteps,
+    defaultMaxSteps: limits.maxSteps,
+  });
+  const hardMaxSteps = userSpecifiedMaxSteps ?? limits.hardMaxSteps;
   const tokenSafetyCeiling = operator.getContextSafetyLimit();
-  let hasModifiedFiles = false;
   let callGuard = new ToolCallGuard(cwd);
   let consecutiveNoProgressSteps = 0;
   const usefulResultFingerprints = new Set<string>();
@@ -642,6 +679,7 @@ export async function runAgent(
     try {
       while (true) {
         try {
+          requestPurpose = retriedWithoutOldHistory ? "context_recovery" : "model_step";
           const stream = operator.chatStream({
             system: currentSystemPrompt,
             messages: requestMessages,
@@ -714,7 +752,7 @@ export async function runAgent(
           }
         } catch (err: unknown) {
           const reduced = reduceHistoryAfterBadRequest(compactedMessages);
-          const canRetry = !retriedWithoutOldHistory && !receivedProviderEvent && isBadRequestError(err) &&
+          const canRetry = !retriedWithoutOldHistory && !receivedProviderEvent && isHistorySizeError(err) &&
             Buffer.byteLength(JSON.stringify(reduced), "utf8") < Buffer.byteLength(JSON.stringify(compactedMessages), "utf8");
           if (!canRetry) throw err;
 
@@ -723,7 +761,7 @@ export async function runAgent(
           fallbackHistoryBase = reduced;
           fallbackHistoryWorkingIndex = workingMessages.length;
           const throughId = workingMessages.at(-1)?.id;
-          if (throughId) options.onRequestHistoryFallback?.({ messages: reduced, throughId });
+          if (throughId) options.onRequestHistoryFallback?.({ messages: reduced, throughId, routeKey: requestRouteKey });
           options.onNarration?.("The provider rejected the full conversation history. Retrying once with the latest exchange; saved history is unchanged.");
           assistantContent = "";
           toolCalls.length = 0;
@@ -764,8 +802,11 @@ export async function runAgent(
       break;
     }
 
-    if (toolCalls.length === 0 && assistantContent.trim()) {
-      const extracted = tryExtractTextToolCalls(assistantContent, stepTools);
+    if (operator.getIsLocal() && finishReason === "stop" && toolCalls.length === 0 && assistantContent.trim()) {
+      const legacyReadTools = Object.fromEntries(
+        Object.entries(stepTools).filter(([name]) => ["read_file", "list_dir", "grep_code", "outline_code"].includes(name)),
+      );
+      const extracted = tryExtractTextToolCalls(assistantContent, legacyReadTools);
       if (extracted.toolCalls.length > 0) {
         toolCalls.push(...extracted.toolCalls);
         assistantContent = extracted.remainingText;
@@ -807,6 +848,7 @@ export async function runAgent(
           continue;
         }
         fullResponse = `${accumulatedResponse}\n\n[Response stopped at the model's output limit.]`;
+        stopReason = "output_limit";
         completedCleanly = true;
         workingMessages.push({
           role: "assistant",
@@ -894,10 +936,9 @@ export async function runAgent(
     workingMessages.push({
       role: "assistant",
       content: assistantContent || null,
-      tool_calls: toolCalls.map((call) => ({
-        ...call,
-        function: { ...call.function, arguments: redactToolArguments(call.function.arguments) },
-      })),
+      /* Arguments stay verbatim: redacting them here silently replaced real
+       * caller credentials with "[REDACTED]" on any retried or replayed call. */
+      tool_calls: toolCalls.map((call) => ({ ...call })),
     });
 
     /* Start consecutive independent reads/fetches and non-conflicting file edits
@@ -951,7 +992,7 @@ export async function runAgent(
           break;
         }
         batchKeys.add(key);
-        if (options.permissionMode !== "fullAccess" && await permissionReason(name, args, cwd)) {
+        if (options.permissionMode !== "fullAccess" && await permissionReason(name, args, cwd, { unrestrictedEngagement: unrestricted })) {
           canRunTogether = false;
           break;
         }
@@ -1055,7 +1096,7 @@ export async function runAgent(
         } else {
           const reason = options.permissionMode === "fullAccess"
             ? null
-            : await permissionReason(toolName, parsedArgs, cwd);
+            : await permissionReason(toolName, parsedArgs, cwd, { unrestrictedEngagement: unrestricted });
           if (reason && !options.onPermissionRequest) {
             outputStr = `[Permission denied: ${reason} No approval handler is available, so the action was not run.]`;
             isError = true;
@@ -1063,27 +1104,41 @@ export async function runAgent(
             deferredPermission = true;
             outputStr = `[Approval pending: ${reason} The action has not run. Continue independent work without assuming it succeeded.]`;
             const actionController = new AbortController();
-            const decision = options.onPermissionRequest!({
+            const approvedCwd = cwd;
+            let cancelApproval!: () => void;
+            const cancelled = new Promise<"cancelled">((resolve) => { cancelApproval = () => resolve("cancelled"); });
+            const cancel = () => {
+              if (actionController.signal.aborted) return;
+              actionController.abort();
+              cancelApproval();
+            };
+            options.abortSignal?.addEventListener("abort", cancel, { once: true });
+            if (options.abortSignal?.aborted) cancel();
+            const decision = Promise.resolve().then(() => actionController.signal.aborted ? "deny" as const : options.onPermissionRequest!({
               id: toolCall.id,
               tool: toolName,
               args: parsedArgs,
               reason,
-              cancel: () => actionController.abort(),
-            });
+              cancel,
+            }));
             const approvalStep = stepCount;
             let approvalAction!: Promise<void>;
-            approvalAction = decision.then(async (approved) => {
+            approvalAction = Promise.race([decision, cancelled]).then(async (approved) => {
               let result: { output: string; isError: boolean; status?: ToolOutcomeStatus; metadata?: Record<string, unknown> };
-              if (approved !== "allow") {
+              if (approved === "cancelled") {
+                result = { output: "[Action cancelled before execution.]", isError: true, status: "cancelled" };
+              } else if (approved !== "allow") {
                 result = { output: `[Permission denied: ${reason} The action was not run.]`, isError: true, status: "error" };
               } else if (actionController.signal.aborted || options.abortSignal?.aborted) {
                 result = { output: "[Action cancelled before execution.]", isError: true, status: "cancelled" };
+              } else if (approvedCwd !== cwd) {
+                result = { output: "[Workspace changed while approval was pending. Request approval again in the current workspace.]", isError: true, status: "cancelled" };
               } else {
-                result = await executeToolSafely(targetTool, parsedArgs, cwd, actionController.signal, toolCall.id, options.sessionId);
+                result = await executeToolSafely(targetTool, parsedArgs, approvedCwd, actionController.signal, toolCall.id, options.sessionId);
               }
               await logger.logToolResult(approvalStep, toolName, result.output, result.isError);
               options.onPermissionResult?.(toolName, { output: result.output, status: result.status, metadata: { ...result.metadata, isError: result.isError } }, toolCall.id);
-              const outcome = approved !== "allow" || actionController.signal.aborted || options.abortSignal?.aborted
+              const outcome = approved !== "allow" || result.status === "cancelled" || actionController.signal.aborted || options.abortSignal?.aborted
                 ? "denied or cancelled"
                 : result.isError ? "approved but action failed" : "approved and executed";
               approvalUpdates.push(
@@ -1093,7 +1148,10 @@ export async function runAgent(
               const output = `Error while handling approved action: ${formatError(error)}`;
               options.onPermissionResult?.(toolName, { output, metadata: { isError: true } }, toolCall.id);
               approvalUpdates.push(`[Approval action failed for ${toolName}: ${output}]`);
-            }).finally(() => pendingApprovalActions.delete(approvalAction));
+            }).finally(() => {
+              options.abortSignal?.removeEventListener("abort", cancel);
+              pendingApprovalActions.delete(approvalAction);
+            });
             pendingApprovalActions.add(approvalAction);
           } else {
           toolExecuted = true;
@@ -1149,13 +1207,24 @@ export async function runAgent(
       await logger.logToolResult(stepCount, toolName, outputStr, isError);
       if (options.abortSignal?.aborted) wasAborted = true;
 
-      if (toolExecuted && !isError && (toolName === "edit_file" || toolName === "write_file") &&
-        typeof parsedArgs.filePath === "string") {
-        const targetPath = path.resolve(cwd, parsedArgs.filePath);
-        const relativePath = path.relative(cwd, targetPath);
-        const isInsideWorkspace =
-          relativePath !== ".." && !relativePath.startsWith(`..${path.sep}`) && !path.isAbsolute(relativePath);
-        if (isInsideWorkspace && toolChanged) hasModifiedFiles = true;
+      if (toolExecuted || deferredPermission) {
+        const journal = normalizeWorkJournal(taskState.workJournal);
+        const receipt = {
+          id: `receipt_${toolCall.id}`,
+          kind: "observed" as const,
+          source: `tool:${toolName}:${toolCall.id}`,
+          summary: `${isError ? "Failed" : "Completed"} ${toolName}; ${Buffer.byteLength(outputStr, "utf8")} output bytes${isError ? `; ${outputStr.replace(/\s+/g, " ").slice(0, 240)}` : ""}`,
+          success: !isError,
+          createdAt: Date.now(),
+        };
+        if (!journal.receipts.some(item => item.id === receipt.id)) {
+          journal.receipts.push(receipt);
+          journal.receipts = journal.receipts.slice(-500);
+          journal.revision++;
+          journal.updatedAt = receipt.createdAt;
+          taskState = { ...taskState, workJournal: journal, updatedAt: receipt.createdAt };
+          options.onTaskState?.(taskState);
+        }
       }
 
       if (isError) {
@@ -1171,7 +1240,6 @@ export async function runAgent(
       } else {
         consecutiveErrors = 0;
       }
-      if (deferredPermission) stepMadeProgress = true;
 
       workingMessages.push({
         role: "tool",
@@ -1201,6 +1269,13 @@ export async function runAgent(
     }
     workingMessages.push(...stepVisuals);
 
+    if (taskState.workJournal && workJournalAccepted(normalizeWorkJournal(taskState.workJournal))) {
+      completedCleanly = true;
+      fullResponse = "All explicitly tracked work items have successful verified receipts. The task is accepted.";
+      workingMessages.push({ role: "assistant", content: fullResponse });
+      break;
+    }
+
     consecutiveNoProgressSteps = stepMadeProgress ? 0 : consecutiveNoProgressSteps + 1;
     if (!loopStopReason && consecutiveNoProgressSteps >= NO_PROGRESS_STEP_THRESHOLD) {
       loopStopReason = `No useful new tool results were produced in the last ${NO_PROGRESS_STEP_THRESHOLD} steps. Summarizing now.`;
@@ -1212,7 +1287,7 @@ export async function runAgent(
     if (
       shouldExtendStepBudget({
         userSpecifiedMaxSteps,
-        hasModifiedFiles,
+        stepMadeProgress,
         stepCount,
         maxSteps,
         hardMaxSteps,
@@ -1258,6 +1333,7 @@ export async function runAgent(
 
     try {
       if (!finalPrepared.fits) throw new Error("Required context exceeds the model capacity even after projection; original session results are preserved.");
+      requestPurpose = "synthesis";
       const finalStream = operator.chatStream({
         system: currentSystemPrompt,
         messages: compactedMessages,
@@ -1290,6 +1366,7 @@ export async function runAgent(
 
       if (fullResponse.trim()) {
         if (finalFinishReason === "length") {
+          stopReason ??= "output_limit";
           fullResponse += "\n\n[Response stopped at the model's output limit.]";
         }
         workingMessages.push({
@@ -1337,6 +1414,14 @@ export async function runAgent(
     ...(Object.keys(byModel).length > 0 ? { byModel } : {}),
   };
 
+  if (wasAborted || finalError || stopReason === "step_limit" || stopReason === "token_budget") {
+    const journal = normalizeWorkJournal(taskState.workJournal);
+    journal.interruptedAt = Date.now();
+    journal.revision++;
+    journal.updatedAt = journal.interruptedAt;
+    taskState = { ...taskState, workJournal: journal, updatedAt: journal.updatedAt };
+    options.onTaskState?.(taskState);
+  }
   persistTranscript();
   options.onUsage?.(usage);
   await mcp.close();

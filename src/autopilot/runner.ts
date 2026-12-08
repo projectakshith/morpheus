@@ -1,4 +1,4 @@
-import type { AgentOptions, AgentRunResult, ChatMessage, Finding, TokenUsage } from "../core/types";
+import type { AgentOptions, AgentRunResult, ChatMessage, Finding, PermissionMode, TokenUsage } from "../core/types";
 import { accumulateUsage } from "../core/stats";
 
 export type AutopilotStatus = "starting" | "running" | "completed" | "stopped" | "needs_attention" | "limit_reached" | "error" | "interrupted";
@@ -12,6 +12,8 @@ export interface AutopilotProgress {
   usage?: TokenUsage;
   chargedTokens: number;
   findings?: Finding[];
+  permissionMode: PermissionMode;
+  blockedPermissions?: Array<{ id: string; tool: string; reason: string }>;
 }
 
 export interface AutopilotPolicy {
@@ -45,7 +47,8 @@ export async function executeAutopilot(
   for (const [key, value] of Object.entries(policy)) {
     if (!Number.isSafeInteger(value) || value < 1) throw new Error(`${key} must be a positive integer`);
   }
-  let progress: AutopilotProgress = { status: "running", cycle: 0, response: "", history: deps.history ?? [], chargedTokens: 0 };
+  const permissionMode = options.permissionMode ?? "guarded";
+  let progress: AutopilotProgress = { status: "running", cycle: 0, response: "", history: deps.history ?? [], chargedTokens: 0, permissionMode };
   const finish = async (status: AutopilotStatus, reason?: string) => {
     progress = { ...progress, status, reason };
     await deps.checkpoint(progress);
@@ -70,7 +73,11 @@ export async function executeAutopilot(
         ...options,
         taskState,
         onTaskState: state => { taskState = state; options.onTaskState?.(state); },
-        permissionMode: "fullAccess",
+        permissionMode,
+        onPermissionRequest: permissionMode === "guarded" ? async ({ id, tool, reason }) => {
+          progress = { ...progress, blockedPermissions: [...(progress.blockedPermissions ?? []), { id, tool, reason }] };
+          return "deny";
+        } : options.onPermissionRequest,
         maxSteps: policy.maxSteps,
         maxTotalTokens: remaining,
         findings,
@@ -95,6 +102,7 @@ export async function executeAutopilot(
     };
     await deps.checkpoint(progress);
     if (options.abortSignal?.aborted || result.aborted || result.stopReason === "aborted") return finish("stopped", "Run cancelled");
+    if (progress.blockedPermissions?.length) return finish("needs_attention", "One or more actions require approval.");
     if (blockers.length) return finish("needs_attention", blockers.join("\n"));
     if (result.error || result.stopReason === "error") {
       // Retry only reported transient provider failures, keeping completed tool results.

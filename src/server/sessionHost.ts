@@ -2,7 +2,7 @@ import type { runAgent as RunAgent } from "../core/agent";
 import type { AgentOptions, AgentRunResult, ChatMessage, PermissionMode, SubagentRole, ToolResult } from "../core/types";
 import type { Thread } from "../core/thread";
 import type { SessionData } from "../core/session";
-import { restoreSessionHistory, identifyMessages, type TaskState, type HistoryCheckpoint } from "../core/history";
+import { canonicalizeTaskState, restoreSessionHistory, identifyMessages, type TaskState, type HistoryCheckpoint } from "../core/history";
 import { generateSessionId } from "../core/session";
 import { randomUUID } from "node:crypto";
 import { PLACEHOLDER_TITLE, isTrivialPrompt, promptTitle, type TitleSource } from "../core/sessionTitle";
@@ -21,7 +21,8 @@ import { deactivateSecuritySession, getSecuritySession, setSecuritySession, type
 import { validateAnswers, type QuestionSpec } from "../core/questions";
 import { acquireClosedLid, setupClosedLid, uninstallClosedLid, closedLidStatus, type PowerLease } from "../autopilot/closedLid";
 import { executeAutopilot, DEFAULT_AUTOPILOT_POLICY } from "../autopilot/runner";
-import { appendSessionJournalEntry, toSessionJournalEntry } from "../core/sessionJournal";
+import { appendSessionJournalEntry, loadWorkJournal, saveWorkJournal, toSessionJournalEntry } from "../core/sessionJournal";
+import { mergeWorkJournals, normalizeWorkJournal, workJournalAccepted } from "../core/history";
 
 const REPLAY_BUFFER_SIZE = 20_000;
 
@@ -126,17 +127,43 @@ export class SessionHost {
       updatedAt: data?.updatedAt ?? now,
       status: "idle",
       queued: 0,
-      threads: (data?.threads ?? []).map((t) =>
-        t.status === "running" || t.status === "queued" ? { ...t, status: "aborted", isStreaming: false } : t
-      ),
+      threads: (data?.threads ?? []).map((t) => {
+        const hasRunningStep = t.steps.some((s) => s.isRunning);
+        const needsStatusReset = t.status === "running" || t.status === "queued";
+        if (!needsStatusReset && !hasRunningStep && !t.isStreaming) return t;
+        const endAt = t.durationMs ? t.startTime + t.durationMs : data?.updatedAt ?? now;
+        return {
+          ...t,
+          ...(needsStatusReset ? { status: "aborted" as const } : {}),
+          isStreaming: false,
+          steps: hasRunningStep
+            ? t.steps.map((s) =>
+                s.isRunning
+                  ? {
+                      ...s,
+                      isRunning: false,
+                      durationMs: s.durationMs ?? (s.startTime ? Math.max(0, endAt - s.startTime) : undefined),
+                    }
+                  : s
+              )
+            : t.steps,
+        };
+      }),
       fileEdits: data?.fileEdits ?? [],
       findings: data?.findings ?? [],
       usage: data?.tokenUsage,
       workspace: getGitInfo(data?.taskState?.workspace ?? data?.cwd ?? init.cwd),
       seq: data?.eventSeq ?? 0,
+      durability: { status: "saved", durableRevision: data?.eventSeq ?? 0 },
     };
     this.history = restoreSessionHistory(data?.history ?? [], data?.threads ?? []);
-    this.taskState = data?.taskState ?? { constraints: [], nextSteps: [], evidenceIds: [], updatedAt: now };
+    this.taskState = canonicalizeTaskState(data?.taskState ?? { constraints: [], nextSteps: [], evidenceIds: [], updatedAt: now });
+    void loadWorkJournal(this.state.id).then(durable => {
+      if (!durable || this.disposed) return;
+      const merged = mergeWorkJournals(this.taskState.workJournal, durable);
+      this.taskState = { ...this.taskState, workJournal: merged, updatedAt: Math.max(this.taskState.updatedAt, merged.updatedAt) };
+      void this.persist();
+    }).catch(() => {});
     this.historyCheckpoint = data?.historyCheckpoint;
     this.requestHistoryFallback = data?.requestHistoryFallback;
     this.securityMode = data?.securityMode ?? inferLegacySecurityMode(data?.threads);
@@ -308,6 +335,7 @@ export class SessionHost {
       taskText: text,
       baseURL: this.deps.baseURL,
       currentModel: this.state.model,
+      recentResearchPrompt: this.state.threads.at(-1)?.prompt,
       setCurrentModel: (model) => target.setModel(model),
       currentEffort: this.state.effort ?? this.deps.reasoningEffort?.(),
       setCurrentEffort: (effort) => target.setEffort(effort),
@@ -355,8 +383,18 @@ export class SessionHost {
       startTurn: (prompt) => {
         target.startTurn(prompt);
       },
+      setTaskObjective: (objective, nextSteps = []) => {
+        target.taskState = canonicalizeTaskState({
+          ...target.taskState,
+          objective,
+          nextSteps,
+          updatedAt: Date.now(),
+        });
+        void target.persist();
+      },
       autopilot: {
         enabled: Boolean(this.state.autopilot),
+        permissionMode: this.deps.permissionMode?.() ?? "guarded",
         closedLidReady: Boolean(this.state.closedLidReady),
         setEnabled: (enabled) => target.setAutopilot(enabled),
         setup: this.deps.autopilotPower?.setup ?? setupClosedLid,
@@ -433,10 +471,15 @@ export class SessionHost {
 
   private persist(): Promise<void> {
     if (this.disposed) return Promise.resolve();
-    this.persistQueue = this.persistQueue.catch(() => {}).then(() => {
+    this.persistQueue = this.persistQueue.catch(() => {}).then(async () => {
       if (this.disposed) return;
+      this.setDurability({ status: "saving", durableRevision: this.state.durability?.durableRevision ?? 0 });
       const s = this.state;
-      return this.deps.persist({
+      if (this.taskState.workJournal) {
+        const durable = await saveWorkJournal(s.id, this.taskState.workJournal);
+        this.taskState = { ...this.taskState, workJournal: mergeWorkJournals(this.taskState.workJournal, durable) };
+      }
+      await this.deps.persist({
         id: s.id,
         promptCacheKey: this.promptCacheKey,
         title: s.title,
@@ -458,14 +501,28 @@ export class SessionHost {
         tokenUsage: s.usage,
         eventSeq: s.seq,
       });
-    }).catch(() => {});
+      this.setDurability({ status: this.journalFailure ? "unsaved" : "saved", durableRevision: s.seq, ...(this.journalFailure ? { error: `Lifecycle journal write failed: ${this.journalFailure}` } : {}) });
+    }).catch((error: unknown) => {
+      const message = error instanceof Error ? error.message : String(error);
+      this.setDurability({ status: "unsaved", durableRevision: this.state.durability?.durableRevision ?? 0, error: `Session snapshot write failed: ${message}` });
+    });
     return this.persistQueue;
+  }
+
+  private setDurability(durability: NonNullable<SessionSnapshot["durability"]>): void {
+    const current = this.state.durability;
+    if (current?.status === durability.status && current.durableRevision === durability.durableRevision && current.error === durability.error) return;
+    this.emit({ type: "session.durability", durability });
   }
 
   private async flushJournal(): Promise<void> {
     await this.journalQueue;
     if (this.journalFailure) {
-      console.error(`[Morpheus] Session lifecycle journal could not be fully persisted: ${this.journalFailure}`);
+      this.setDurability({
+        status: "unsaved",
+        durableRevision: this.state.durability?.durableRevision ?? 0,
+        error: `Lifecycle journal write failed: ${this.journalFailure}`,
+      });
       this.journalFailure = null;
     }
   }
@@ -632,12 +689,15 @@ export class SessionHost {
           },
         });
         result = {
-          text: progress.response, messages: progress.history,
+          text: progress.status === "needs_attention"
+            ? `${progress.response || "Autopilot made no final summary."}\n\nNeeds attention: ${progress.reason ?? "The task needs operator input."}`
+            : progress.response,
+          messages: progress.history,
           steps: this.state.threads.find((thread) => thread.id === threadId)?.stepCount ?? 0,
           usage: progress.usage ?? { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
           aborted: progress.status === "stopped",
           findings: progress.findings,
-          error: ["completed", "stopped"].includes(progress.status) ? undefined : `Autopilot ${progress.status}: ${progress.reason ?? "See saved progress"}`,
+          error: ["completed", "stopped", "needs_attention"].includes(progress.status) ? undefined : `Autopilot ${progress.status}: ${progress.reason ?? "See saved progress"}`,
           stopReason: progress.status === "completed" ? "completed" : progress.status === "stopped" ? "aborted" : "error",
         };
       } else result = await this.deps.runAgent(prompt, this.history, { ...agentOptions, inputImages: images });
@@ -653,7 +713,7 @@ export class SessionHost {
       }
 
       const partial = this.threadResponse(threadId);
-      outcome = result.error
+      outcome = result.error || result.stopReason === "error"
         ? "error"
         : result.aborted
           ? "aborted"

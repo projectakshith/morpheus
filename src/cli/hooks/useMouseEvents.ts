@@ -9,6 +9,7 @@ import { theme } from "../theme";
 export interface MouseEventsOptions {
   offsetX?: number;
   offsetY?: number;
+  headerRows?: number;
   activeModal?: string;
   isIntroActive: boolean;
   setIsIntroActive: Dispatch<SetStateAction<boolean>>;
@@ -32,12 +33,17 @@ export interface MouseEventsOptions {
   onOpenToolOutput?: (toolId: string) => void;
   onScrollToolOutput?: (delta: number) => void;
   onOpenDiagram?: (source: string) => void;
+  onOpenMarkdownArtifact?: (filePath: string) => void;
+  onInspectThread?: (threadId: string) => void;
+  onMouseMove?: (col: number, row: number) => void;
+  enableHover?: boolean;
   themeVersion?: number;
 }
 
 export function useMouseEvents({
   offsetX = 0,
   offsetY = 0,
+  headerRows = 2,
   activeModal,
   isIntroActive,
   setIsIntroActive,
@@ -61,8 +67,15 @@ export function useMouseEvents({
   onOpenToolOutput,
   onScrollToolOutput,
   onOpenDiagram,
+  onOpenMarkdownArtifact,
+  onInspectThread,
+  onMouseMove,
+  enableHover = false,
   themeVersion,
 }: MouseEventsOptions): void {
+  const onOpenFileDiffRef = useRef(onOpenFileDiff);
+  onOpenFileDiffRef.current = onOpenFileDiff;
+
   const onOpenToolOutputRef = useRef(onOpenToolOutput);
   onOpenToolOutputRef.current = onOpenToolOutput;
   const onScrollToolOutputRef = useRef(onScrollToolOutput);
@@ -70,13 +83,21 @@ export function useMouseEvents({
 
   const onOpenDiagramRef = useRef(onOpenDiagram);
   onOpenDiagramRef.current = onOpenDiagram;
+  const onOpenMarkdownArtifactRef = useRef(onOpenMarkdownArtifact);
+  onOpenMarkdownArtifactRef.current = onOpenMarkdownArtifact;
+
+  const onInspectThreadRef = useRef(onInspectThread);
+  onInspectThreadRef.current = onInspectThread;
+
+  const onMouseMoveRef = useRef(onMouseMove);
+  onMouseMoveRef.current = onMouseMove;
 
   useEffect(() => {
     try {
       process.stdout.write(`\x1b]11;${theme.bg}\x07`);
-      // Button-event tracking is required by several terminals to report
-      // touchpad wheel gestures to a TUI; 1000 only covers basic clicks.
-      process.stdout.write("\x1b[?1002h\x1b[?1006h");
+      // Only enable any-event hover tracking (1003) when explicitly requested (idle hero screen);
+      // use button-event tracking (1002) during active sessions to avoid stdin churn.
+      process.stdout.write(enableHover && !isIntroActive ? "\x1b[?1003h\x1b[?1006h" : "\x1b[?1003l\x1b[?1002h\x1b[?1006h");
     } catch {}
 
     const onData = (chunk: Buffer | string) => {
@@ -109,6 +130,11 @@ export function useMouseEvents({
 
         if (activeModal && activeModal !== "none") {
           return;
+        }
+
+        if (button === 35) {
+          onMouseMoveRef.current?.(col, row);
+          continue;
         }
 
         if (isSplitLayout && col > leftWidth) {
@@ -190,11 +216,27 @@ export function useMouseEvents({
               return next;
             });
           } else if (button === 0 && !isRelease) {
-            const workspaceRow = row - 3;
+            const workspaceRow = row - (headerRows + 1);
             if (workspaceRow >= 0 && workspaceRow < visibleLinesRef.current.length) {
               const clickedLine = visibleLinesRef.current[workspaceRow];
+              if (clickedLine?.markdownArtifactPath) {
+                onOpenMarkdownArtifactRef.current?.(clickedLine.markdownArtifactPath);
+                return;
+              }
+              if (clickedLine?.toolModalId) {
+                onOpenToolOutputRef.current?.(clickedLine.toolModalId);
+                return;
+              }
+              if (clickedLine?.editFilePath) {
+                onOpenFileDiffRef.current?.(clickedLine.editFilePath);
+                return;
+              }
               if (clickedLine?.diagramSource) {
                 onOpenDiagramRef.current?.(clickedLine.diagramSource);
+                return;
+              }
+              if (clickedLine?.inspectThreadId) {
+                onInspectThreadRef.current?.(clickedLine.inspectThreadId);
                 return;
               }
               if (clickedLine?.stepId) {
@@ -225,13 +267,22 @@ export function useMouseEvents({
     const cleanup = () => {
       try {
         process.stdout.write("\x1b]111\x07");
-        process.stdout.write("\x1b[?1000l\x1b[?1002l\x1b[?1006l");
+        process.stdout.write("\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l");
       } catch {}
       process.stdin.off("data", onData);
       process.off("exit", cleanup);
+      process.off("SIGTERM", onSignal);
+      process.off("SIGHUP", onSignal);
+    };
+
+    const onSignal = () => {
+      cleanup();
+      process.exit(0);
     };
 
     process.on("exit", cleanup);
+    process.on("SIGTERM", onSignal);
+    process.on("SIGHUP", onSignal);
     return cleanup;
-  }, [leftWidth, isSplitLayout, isIntroActive, activeModal, themeVersion, offsetX, offsetY]);
+  }, [leftWidth, isSplitLayout, isIntroActive, activeModal, enableHover, themeVersion, offsetX, offsetY]);
 }

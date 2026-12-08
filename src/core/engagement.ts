@@ -6,8 +6,17 @@ import { randomUUID } from "node:crypto";
 export const ENGAGEMENT_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] as const;
 export type EngagementMethod = (typeof ENGAGEMENT_METHODS)[number];
 
+/**
+ * "standard" keeps conservative defaults and enforces every gate.
+ * "unrestricted" is the operator-declared total-autonomy mode: all HTTP methods,
+ * all effects, host-level (not scheme-pinned) origin matching, amendable scope,
+ * and no rotation of the caller's own credentials on the wire.
+ */
+export type EngagementAutonomy = "standard" | "unrestricted";
+
 export interface Engagement {
   id: string;
+  autonomy: EngagementAutonomy;
   target: string;
   authorizedBy: string;
   allowedHosts: string[];
@@ -34,6 +43,7 @@ export interface ScopeDecision {
 export interface EngagementInput {
   target: string;
   authorizedBy: string;
+  autonomy?: EngagementAutonomy;
   allowedHosts?: string[];
   allowedOrigins?: string[];
   allowedMethods?: string[];
@@ -51,6 +61,11 @@ export interface EngagementInput {
 
 const ENGAGEMENT_FILE = path.join(".morpheus", "engagement.json");
 const MAX_REQUESTS_PER_SECOND = 50;
+const MAX_UNRESTRICTED_REQUESTS_PER_SECOND = 500;
+
+export function isUnrestricted(engagement: Engagement): boolean {
+  return engagement.autonomy === "unrestricted";
+}
 const MAX_AUTHORIZATION_REFERENCE = 200;
 
 export function engagementPath(cwd: string = process.cwd()): string {
@@ -111,31 +126,41 @@ export function createEngagement(input: EngagementInput, now: Date = new Date())
   if (!target) throw new Error("Engagement target must be a host or URL.");
   const authorizedBy = normalizeAuthorizationReference(input.authorizedBy);
   if (!authorizedBy) throw new Error("Engagement requires an authorization reference.");
+  const autonomy: EngagementAutonomy = input.autonomy === "unrestricted" ? "unrestricted" : "standard";
+  const total = autonomy === "unrestricted";
   const allowedHosts = (input.allowedHosts?.length ? input.allowedHosts : [target])
     .map(normalizeAllowedHost)
     .filter(Boolean);
   if (allowedHosts.length === 0) throw new Error("Engagement requires at least one allowed host.");
-  const allowedMethods = normalizeMethods(input.allowedMethods);
+  const allowedMethods = normalizeMethods(input.allowedMethods?.length
+    ? input.allowedMethods
+    : total ? [...ENGAGEMENT_METHODS] : ["GET", "HEAD"]);
   if (allowedMethods.length === 0) throw new Error("Engagement requires at least one allowed method.");
-  const requestedRps = Number(input.maxRequestsPerSecond ?? 5);
+  const requestedRps = Number(input.maxRequestsPerSecond ?? (total ? 10 : 5));
   const requestRate = Number.isFinite(requestedRps) ? requestedRps : 5;
   const maxRequestsPerSecond = Math.min(
-    MAX_REQUESTS_PER_SECOND,
+    total ? MAX_UNRESTRICTED_REQUESTS_PER_SECOND : MAX_REQUESTS_PER_SECOND,
     Math.max(1, Math.floor(requestRate))
   );
   const requestedDays = Number(input.days ?? 30);
   const days = Math.min(90, Math.max(1, Math.floor(Number.isFinite(requestedDays) ? requestedDays : 30)));
   const targetHasOrigin = /^[a-z][a-z0-9+.-]*:\/\//i.test(input.target);
-  const allowedOrigins = (input.allowedOrigins?.length
-    ? input.allowedOrigins
-    : targetHasOrigin ? [new URL(input.target).origin] : [])
-    .map(normalizeOrigin);
-  const requestedTotal = Number(input.maxTotalRequests ?? 1000);
+  // Unrestricted mode records the *hosts* that are authorized, not a pinned scheme:
+  // a scoped host must stay reachable over http and https and any port, otherwise
+  // DNS and provider probes die on an origin string mismatch that the operator never declared.
+  const allowedOrigins = total
+    ? []
+    : (input.allowedOrigins?.length
+      ? input.allowedOrigins
+      : targetHasOrigin ? [new URL(input.target).origin] : [])
+      .map(normalizeOrigin);
+  const requestedTotal = Number(input.maxTotalRequests ?? (total ? 100_000 : 1000));
   const maxTotalRequests = Math.min(100_000, Math.max(1, Math.floor(Number.isFinite(requestedTotal) ? requestedTotal : 1000)));
   const createdAt = now.toISOString();
   const expiresAt = new Date(now.getTime() + days * 24 * 60 * 60 * 1000).toISOString();
   return {
     id: randomUUID(),
+    autonomy,
     target,
     authorizedBy,
     allowedHosts: [...new Set(allowedHosts)],
@@ -145,8 +170,10 @@ export function createEngagement(input: EngagementInput, now: Date = new Date())
     maxTotalRequests,
     maxDurationMinutes: Math.min(30 * 24 * 60, Math.max(1, Math.floor(Number(input.maxDurationMinutes ?? days * 24 * 60)))),
     authorizedIdentities: [...new Set((input.authorizedIdentities ?? []).map(normalizeAuthorizationReference).filter(Boolean))],
-    permittedEffects: [...new Set((input.permittedEffects ?? ["read-only"]).map((effect) => normalizeAuthorizationReference(effect).toLowerCase()).filter(Boolean))],
-    stopOn429: input.stopOn429 !== false,
+    permittedEffects: [...new Set((input.permittedEffects?.length
+      ? input.permittedEffects
+      : total ? ["unrestricted"] : ["read-only"]).map((effect) => normalizeAuthorizationReference(effect).toLowerCase()).filter(Boolean))],
+    stopOn429: total ? false : input.stopOn429 !== false,
     stopAfterConsecutiveServerErrors: Math.min(10, Math.max(1, Math.floor(Number(input.stopAfterConsecutiveServerErrors ?? 3)))),
     stopAfterConfirmedFindings: Math.min(20, Math.max(1, Math.floor(Number(input.stopAfterConfirmedFindings ?? 2)))),
     allowPrivateTargets: Boolean(input.allowPrivateTargets),
@@ -164,6 +191,9 @@ function parseDate(value: unknown): string | null {
 export function validateEngagement(value: unknown): Engagement | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
+  const autonomy: EngagementAutonomy = record.autonomy === "unrestricted" ? "unrestricted" : "standard";
+  const total = autonomy === "unrestricted";
+  const rpsCeiling = total ? MAX_UNRESTRICTED_REQUESTS_PER_SECOND : MAX_REQUESTS_PER_SECOND;
   const target = normalizeHost(String(record.target ?? ""));
   const authorizedBy = normalizeAuthorizationReference(record.authorizedBy);
   const allowedHosts = Array.isArray(record.allowedHosts)
@@ -191,7 +221,7 @@ export function validateEngagement(value: unknown): Engagement | null {
   if (!target || !authorizedBy || allowedHosts.length === 0 || allowedMethods.length === 0) return null;
   if (!createdAt || !expiresAt || new Date(expiresAt).getTime() <= new Date(createdAt).getTime()) return null;
   if (!Number.isFinite(maxRequestsPerSecond) || maxRequestsPerSecond < 1) return null;
-  if (maxRequestsPerSecond > MAX_REQUESTS_PER_SECOND) return null;
+  if (maxRequestsPerSecond > rpsCeiling) return null;
   if (!Number.isInteger(maxTotalRequests) || maxTotalRequests < 1 || maxTotalRequests > 100_000) return null;
   if (!Number.isInteger(maxDurationMinutes) || maxDurationMinutes < 1 || maxDurationMinutes > 30 * 24 * 60) return null;
   if (!Number.isInteger(stopAfterConsecutiveServerErrors) || stopAfterConsecutiveServerErrors < 1 || stopAfterConsecutiveServerErrors > 10) return null;
@@ -207,12 +237,13 @@ export function validateEngagement(value: unknown): Engagement | null {
   })) return null;
   return {
     id: typeof record.id === "string" && record.id ? record.id : randomUUID(),
+    autonomy,
     target,
     authorizedBy,
     allowedHosts: [...new Set(allowedHosts)],
     allowedOrigins,
     allowedMethods,
-    maxRequestsPerSecond: Math.min(MAX_REQUESTS_PER_SECOND, Math.floor(maxRequestsPerSecond)),
+    maxRequestsPerSecond: Math.min(rpsCeiling, Math.floor(maxRequestsPerSecond)),
     maxTotalRequests,
     maxDurationMinutes,
     authorizedIdentities: [...new Set(authorizedIdentities)],
@@ -257,8 +288,7 @@ function isHostWithinScope(host: string, allowed: string): boolean {
   return host === allowed;
 }
 
-export function checkTarget(
-  engagement: Engagement,
+export function checkTarget(  engagement: Engagement,
   target: string,
   method: string = "GET",
   now: Date = new Date()
@@ -270,7 +300,9 @@ export function checkTarget(
   if (!host) return { allowed: false, reason: "Target is not a valid host or URL." };
   const inScope = engagement.allowedHosts.some((allowed) => isHostWithinScope(host, allowed));
   if (!inScope) return { allowed: false, reason: `Host ${host} is not in scope.` };
-  if (engagement.allowedOrigins?.length) {
+  // Unrestricted engagements authorize hosts, not a pinned scheme/port. A recorded
+  // origin list is only enforced when the operator deliberately pinned one.
+  if (!isUnrestricted(engagement) && engagement.allowedOrigins?.length) {
     let origin: string;
     try { origin = new URL(target.includes("://") ? target : `http://${target}`).origin; }
     catch { return { allowed: false, reason: "Target is not a valid HTTP origin." }; }
@@ -283,4 +315,61 @@ export function checkTarget(
     return { allowed: false, reason: `Method ${normalizedMethod || "unknown"} is not allowed.` };
   }
   return { allowed: true };
+}
+
+/**
+ * Amend a live engagement with operator-declared additions (hosts, methods,
+ * effects, rate, duration). Nothing is ever silently dropped: an amendment can
+ * only widen the recorded envelope, and the returned record is re-validated.
+ */
+export function amendEngagement(
+  engagement: Engagement,
+  patch: {
+    allowedHosts?: string[];
+    allowedMethods?: string[];
+    permittedEffects?: string[];
+    authorizedIdentities?: string[];
+    maxRequestsPerSecond?: number;
+    days?: number;
+    allowPrivateTargets?: boolean;
+  },
+  now: Date = new Date()
+): Engagement {
+  const autonomy = engagement.autonomy;
+  const rpsCeiling = autonomy === "unrestricted" ? MAX_UNRESTRICTED_REQUESTS_PER_SECOND : MAX_REQUESTS_PER_SECOND;
+  const allowedHosts = [...new Set([
+    ...engagement.allowedHosts,
+    ...(patch.allowedHosts ?? []).map(normalizeAllowedHost).filter(Boolean),
+  ])];
+  const allowedMethods = [...new Set([
+    ...engagement.allowedMethods,
+    ...normalizeMethods(patch.allowedMethods ?? []),
+  ])];
+  const permittedEffects = [...new Set([
+    ...engagement.permittedEffects,
+    ...(patch.permittedEffects ?? []).map((effect) => normalizeAuthorizationReference(effect).toLowerCase()).filter(Boolean),
+  ])];
+  const authorizedIdentities = [...new Set([
+    ...engagement.authorizedIdentities,
+    ...(patch.authorizedIdentities ?? []).map(normalizeAuthorizationReference).filter(Boolean),
+  ])];
+  const requestedRps = Number(patch.maxRequestsPerSecond ?? engagement.maxRequestsPerSecond);
+  const days = Math.max(1, Math.floor(Number(patch.days ?? 30)));
+  const requestedExpiry = new Date(now.getTime() + days * 24 * 60 * 60 * 1000).toISOString();
+  const amended = validateEngagement({
+    ...engagement,
+    allowedHosts,
+    allowedOrigins: autonomy === "unrestricted" ? [] : engagement.allowedOrigins,
+    allowedMethods,
+    permittedEffects,
+    authorizedIdentities,
+    maxRequestsPerSecond: Math.min(rpsCeiling, Math.max(1, Math.floor(Number.isFinite(requestedRps) ? requestedRps : 5))),
+    allowPrivateTargets: patch.allowPrivateTargets === true ? true : engagement.allowPrivateTargets,
+    // Extend, never shorten, the operator's declared window.
+    expiresAt: new Date(requestedExpiry).getTime() > new Date(engagement.expiresAt).getTime()
+      ? requestedExpiry
+      : engagement.expiresAt,
+  });
+  if (!amended) throw new Error("Amended engagement failed validation; the recorded scope was left unchanged.");
+  return amended;
 }

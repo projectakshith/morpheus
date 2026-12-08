@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import { SessionLogger } from "../src/core/logger";
+import type { RequestDiagnostic } from "../src/provider/operator";
 import { isToolError } from "../src/utils/errors";
 
 test("isToolError safeguards against false positives", async (t) => {
@@ -58,4 +59,32 @@ test("SessionLogger records complete session history", async () => {
   assert.equal(sessionContent.includes("SYNTHETIC_AUDIT_SECRET"), false);
   assert.match(sessionContent, /Token Usage: 100 in \| 50 out \| 150 total/);
   assert.equal(sessionContent, latestContent);
+});
+
+test("SessionLogger summarizes request attempts, tool calls, usage and purpose without content", async () => {
+  const logger = new SessionLogger();
+  await logger.init("ledger task", "/test/cwd", "test-model");
+  await logger.logStep(1);
+  const request: RequestDiagnostic = {
+    requestId: "req-safe-id", model: "test-model", messageCount: 3, toolCount: 1,
+    durationMs: 120, outcome: "completed", retryCount: 2,
+    usage: { promptTokens: 20, completionTokens: 5, totalTokens: 25, reported: true },
+  };
+  await logger.logRequest(request, "context_recovery");
+  await logger.logToolCall(1, "read_file", { path: "private/path" });
+  await logger.logFinish({ promptTokens: 20, completionTokens: 5, totalTokens: 25 });
+
+  const content = await fs.readFile(logger.getLogPath(), "utf-8");
+  const ledgerLine = content.split("\n").find(line => line.startsWith("REQUEST LEDGER: "));
+  assert.ok(ledgerLine);
+  const ledger = JSON.parse(ledgerLine.slice("REQUEST LEDGER: ".length));
+  assert.equal(ledger.modelSteps, 1);
+  assert.equal(ledger.logicalCalls, 1);
+  assert.equal(ledger.transportAttempts, 3);
+  assert.equal(ledger.toolCalls, 1);
+  assert.equal(ledger.reportedPromptTokens, 20);
+  assert.equal(ledger.reportedCompletionTokens, 5);
+  assert.equal(ledger.purposes.context_recovery, 1);
+  assert.equal(ledger.estimatedUsage, "unavailable");
+  assert.equal(ledger.contextOverheadTokens, "unknown");
 });

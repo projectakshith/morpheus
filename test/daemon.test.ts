@@ -117,6 +117,56 @@ describe("Morpheus daemon", () => {
     assert.equal(code, 4401);
   });
 
+  it("coalesces concurrent loads of the same saved session", async () => {
+    const sessionId = "sess_delayed_load_fixture";
+    const data = {
+      id: sessionId,
+      title: "Delayed fixture",
+      cwd: sandbox,
+      createdAt: 1,
+      updatedAt: 1,
+      model: "fixture-model",
+      threads: [],
+      history: [],
+      findings: [],
+      fileEdits: [],
+    };
+    let loadCount = 0;
+    const { startDaemon } = await import("../src/server/daemon");
+    const fixtureDaemon = await startDaemon({
+      host: "127.0.0.1",
+      port: 0,
+      token: TOKEN,
+      cwd: sandbox,
+      model: "test-model",
+      hostDeps: { baseURL: "", isLocal: false, runAgent: fakeRunAgent, persist: async () => {} },
+      loadSession: async (id) => {
+        assert.equal(id, sessionId);
+        loadCount++;
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        return data;
+      },
+    });
+    const a = await Client.connect(fixtureDaemon.url);
+    const b = await Client.connect(fixtureDaemon.url);
+    try {
+      const [first, second] = await Promise.all([
+        a.call("session.subscribe", { sessionId }),
+        b.call("session.subscribe", { sessionId }),
+      ]);
+      assert.equal(loadCount, 1);
+      assert.equal(first.snapshot.id, sessionId);
+      assert.equal(second.snapshot.id, sessionId);
+      await a.call("session.rename", { sessionId, title: "Shared owner" });
+      const resumed = await b.call("session.subscribe", { sessionId });
+      assert.equal(resumed.snapshot.title, "Shared owner");
+    } finally {
+      a.close();
+      b.close();
+      await fixtureDaemon.close();
+    }
+  });
+
   it("answers initialize and reports unknown methods", async () => {
     const c = await Client.connect(daemon.url);
     const info = await c.call("initialize", { client: { name: "test" } });

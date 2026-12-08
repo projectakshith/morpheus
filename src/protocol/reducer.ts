@@ -13,6 +13,9 @@ export function applyEvent(state: SessionSnapshot, event: MorpheusEvent): Sessio
   const next: SessionSnapshot = { ...state, seq: event.seq, updatedAt: event.ts };
 
   switch (event.type) {
+    case "session.durability":
+      next.durability = event.durability;
+      return next;
     case "session.updated":
       if (event.title !== undefined) next.title = event.title;
       if (event.model !== undefined) next.model = event.model;

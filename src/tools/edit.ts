@@ -31,17 +31,21 @@ export async function editFile(
     throw new Error("oldString and newString are identical. No edits to apply.");
   }
 
-  const raw = await fs.readFile(fullPath, "utf-8");
-  const beforeHash = createHash("sha256").update(raw).digest("hex");
+  const rawBytes = await fs.readFile(fullPath);
+  const raw = rawBytes.toString("utf-8");
+  const beforeHash = createHash("sha256").update(rawBytes).digest("hex");
 
-  if (params.expectedHash) {
-    const cleanExpected = params.expectedHash.trim().toLowerCase();
-    const matches = beforeHash.toLowerCase().startsWith(cleanExpected);
-    if (!matches) {
-      throw new Error(
-        `Stale edit rejected: ${params.filePath} has changed on disk (expected ${cleanExpected}, current ${beforeHash.slice(0, cleanExpected.length)}). Re-read before editing.`
-      );
-    }
+  const expectedHash = params.expectedHash?.trim().toLowerCase();
+  if (!expectedHash) {
+    throw new Error("Editing an existing file requires expectedHash from a recent read_file result. Re-read before editing.");
+  }
+  if (!/^[a-f0-9]{64}$/.test(expectedHash)) {
+    throw new Error("expectedHash must be the full 64-character SHA-256 revision from read_file.");
+  }
+  if (beforeHash !== expectedHash) {
+    throw new Error(
+      `Stale edit rejected: ${params.filePath} has changed on disk (expected ${expectedHash}, current ${beforeHash}). Re-read before editing.`
+    );
   }
 
   const ending = detectLineEnding(raw);
@@ -119,7 +123,7 @@ export function createEditTool(cwd: string = process.cwd(), allowFallback = fals
         },
         expectedHash: {
           type: "string",
-          description: "Optional sha256 prefix of the file prior to editing. Rejects if file changed on disk.",
+          description: "Full 64-character SHA-256 revision from read_file. Rejects if file changed on disk.",
         },
       },
       required: ["filePath", "oldString", "newString"],

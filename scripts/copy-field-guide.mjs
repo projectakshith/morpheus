@@ -3,6 +3,8 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+await mkdir(path.join(root, "dist/src/research"), { recursive: true });
+await cp(path.join(root, "src/research/RESEARCHER.md"), path.join(root, "dist/src/research/RESEARCHER.md"));
 const source = path.join(root, "src/security/playbooks");
 const destination = path.join(root, "dist/src/security/playbooks");
 await mkdir(destination, { recursive: true });
