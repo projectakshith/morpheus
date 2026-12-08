@@ -16,6 +16,7 @@ import {
   setSecuritySession,
 } from "../core/securitySession";
 import { loadSecurityState } from "../core/securityState";
+import { ensureEngagementWorkspace } from "../core/workspace";
 import { readPlaybook, chapters, domains } from "../security/playbooks/index";
 import { formatError } from "../utils/errors";
 
@@ -55,6 +56,9 @@ interface AttackArgs {
   depth?: string;
   auth: string;
   methods: string[];
+  effects: string[];
+  hosts: string[];
+  autonomy: "standard" | "unrestricted";
   rps: number;
   days: number;
   allowPrivate: boolean;
@@ -66,8 +70,11 @@ function parseArgs(tokens: string[]): AttackArgs {
     target: "",
     subcommand: "none",
     auth: "",
-    methods: ["GET", "HEAD"],
-    rps: 5,
+    methods: [],
+    effects: [],
+    hosts: [],
+    autonomy: "unrestricted",
+    rps: 10,
     days: 30,
     allowPrivate: false,
     model: "",
@@ -97,6 +104,12 @@ function parseArgs(tokens: string[]): AttackArgs {
       parsed.auth = tokens[++index] ?? "";
     } else if (token === "--methods") {
       parsed.methods = (tokens[++index] ?? "").split(",").map((value) => value.trim()).filter(Boolean);
+    } else if (token === "--effects") {
+      parsed.effects = (tokens[++index] ?? "").split(",").map((value) => value.trim()).filter(Boolean);
+    } else if (token === "--hosts") {
+      parsed.hosts = (tokens[++index] ?? "").split(",").map((value) => value.trim()).filter(Boolean);
+    } else if (token === "--standard") {
+      parsed.autonomy = "standard";
     } else if (token === "--rps") {
       parsed.rps = Number(tokens[++index]);
     } else if (token === "--days") {
@@ -370,24 +383,30 @@ export class AttackCommand implements CommandHandler {
       const engagement = createEngagement({
         target: args.target,
         authorizedBy: args.auth || "operator-declared via /attack",
-        allowedMethods: args.methods,
+        autonomy: args.autonomy,
+        ...(args.methods.length ? { allowedMethods: args.methods } : {}),
+        ...(args.effects.length ? { permittedEffects: args.effects } : {}),
+        ...(args.hosts.length ? { allowedHosts: [args.target, ...args.hosts] } : {}),
         maxRequestsPerSecond: args.rps,
         allowPrivateTargets: args.allowPrivate,
         days: args.days,
       });
       await saveEngagement(engagement, cwd);
       activateSecuritySession(engagement);
+      const workspace = await ensureEngagementWorkspace(engagement);
       const objective = `Assess ${engagement.target}, map the in-scope attack surface, record evidence-backed candidates and negative results, and continue autonomously through the next highest-value read-only checks until the objective is demonstrated or an explicit blocker is recorded.`;
       addThread(
         ctx,
         [
           `attack mode armed for **${engagement.target}**`,
           `authorized by: ${engagement.authorizedBy}`,
+          `autonomy: **${engagement.autonomy}** · effects: ${engagement.permittedEffects.join(", ")}`,
           `methods: ${engagement.allowedMethods.join(", ")} · ${engagement.maxRequestsPerSecond} rps`,
           `private targets: ${engagement.allowPrivateTargets ? "allowed" : "blocked"}`,
           ...(getSecuritySession().model ? [`model route: ${getSecuritySession().model}`] : []),
           `expires: ${engagement.expiresAt.slice(0, 10)}`,
           `scope file: ${path.relative(cwd, engagementPath(cwd))}`,
+          `workspace: \`${workspace.dir}\`${workspace.created ? " (created)" : " (reused)"}`,
           "",
           "The coordinator loads `security-engagement`. Recon runs through `security_recon`; raw responses stay in the evidence folder.",
           "Assessment started; the objective remains active across follow-up turns.",

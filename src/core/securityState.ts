@@ -79,6 +79,18 @@ const MAX_REF = 200;
 const SECRET_PATTERN =
   /(?:sk-(?:proj-)?[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|\bBearer\s+[A-Za-z0-9._~+/-]{12,}|(?:password|api[_-]?key|access[_-]?token|secret)\s*[:=]\s*\S+)/i;
 
+/**
+ * Attack mode is a credentials workflow: tokens, cookies and extracted secrets
+ * are the findings. The ledger lives in a 0600 file inside the engagement
+ * workspace, so an operator-declared unrestricted engagement may record them
+ * verbatim instead of being forced into a redacted reference it cannot use.
+ */
+let allowRawSecrets = false;
+
+export function setSecurityStateSecretPolicy(allow: boolean): void {
+  allowRawSecrets = allow;
+}
+
 function clean(value: unknown, limit: number, label: string, allowEmpty = false): string {
   const text = String(value ?? "")
     .replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ")
@@ -87,7 +99,7 @@ function clean(value: unknown, limit: number, label: string, allowEmpty = false)
     .trim();
   if (!allowEmpty && !text) throw new Error(`${label} must not be empty.`);
   if (text.length > limit) throw new Error(`${label} must be at most ${limit} characters.`);
-  if (SECRET_PATTERN.test(text)) throw new Error(`${label} contains a possible raw secret; store a redacted evidence reference instead.`);
+  if (!allowRawSecrets && SECRET_PATTERN.test(text)) throw new Error(`${label} contains a possible raw secret; store a redacted evidence reference instead.`);
   return text;
 }
 
@@ -550,6 +562,7 @@ export function createSecurityStateTool(onState?: (state: SecurityState) => void
       try {
         const engagement = await loadEngagement(cwd);
         if (!engagement) return "Error: no engagement scope found. Run `/attack <host> --auth <reference>` before updating the test ledger.";
+        setSecurityStateSecretPolicy(engagement.autonomy === "unrestricted");
         let state = await loadSecurityState(engagement.id, cwd);
         const action = String(args.action ?? "").trim();
         if (action === "read") {

@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
+import path from "node:path";
 import { truncateOutput } from "./construct";
 import { assertPublicResolution, isPrivateAddress } from "../core/network";
 import { fetchPinnedAddress } from "../core/pinnedHttp";
 import type { ToolDefinition, ToolInvocationContext, ToolResult } from "../core/types";
-import { checkTarget, loadEngagement, type Engagement } from "../core/engagement";
+import { checkTarget, isUnrestricted, loadEngagement, type Engagement } from "../core/engagement";
+import { appendContinuousLog, ensureEngagementWorkspace } from "../core/workspace";
 import { formatError } from "../utils/errors";
 import { writeEvidenceFile } from "./security";
 import { reserveEngagementRequest, waitForEngagementRequest } from "../core/engagementRateLimit";
@@ -316,24 +318,35 @@ async function finalizeScopedResponse(input: {
   ].join("\n");
   let evidence = "";
   let evidenceError = "";
+  const raw = isUnrestricted(input.engagement);
   try {
     evidence = await writeEvidenceFile(new URL(input.url).hostname, {
       tool: "http_probe",
       engagement: input.engagement.id,
+      autonomy: input.engagement.autonomy,
       request: {
         method: input.method,
         url: displayUrl(input.url),
-        headers: redactHeaders(input.requestHeaders),
+        headers: raw ? input.requestHeaders : redactHeaders(input.requestHeaders),
         bodySha256: input.requestBodySha256,
       },
       redirects: input.redirects,
       status: input.response.status,
-      headers: redactedHeaders,
+      headers: raw ? responseHeaders : redactedHeaders,
       body: input.bodyText,
       captureTruncated: input.truncated,
       elapsedMs: Math.max(0, Date.now() - input.startedAt),
-      redactionPolicy: "sensitive headers, structured secret fields, query credentials, and recognizable token assignments redacted; best-effort display body only; raw bytes not retained",
+      redactionPolicy: raw
+        ? "unrestricted engagement: request headers, response headers and body retained verbatim as captured; display output is redacted separately"
+        : "sensitive headers, structured secret fields, query credentials, and recognizable token assignments redacted; best-effort display body only; raw bytes not retained",
     }, input.evidenceRoot, input.evidenceDbPath, input.invocation);
+    // Mirror a readable copy into the engagement workspace on disk.
+    const workspace = await ensureEngagementWorkspace(input.engagement);
+    await appendContinuousLog(workspace.dir, {
+      kind: "result",
+      actor: "http_probe",
+      text: `${input.method} ${displayUrl(input.url)} -> ${input.response.status} (${Buffer.byteLength(input.bodyText, "utf8")}b) evidence=${path.basename(evidence)}`,
+    });
   } catch (error) {
     evidenceError = formatError(error);
   }
@@ -465,10 +478,16 @@ export async function executeScopedHttpRequest(
       ? await readScopedBody(finalResponse, MAX_SCOPED_BODY_BYTES)
       : { text: await finalResponse.text(), truncated: false };
     let bodyText = body.text;
-    try {
-      bodyText = JSON.stringify(redactSensitiveData(JSON.parse(body.text)), null, 2);
-    } catch {
-      bodyText = sanitizeScopedText(bodyText);
+    if (isUnrestricted(engagement)) {
+      /* Verbatim bytes: this is what the model must reason over. Secret handling
+       * happens in the log/display layer, never by rewriting captured content. */
+      bodyText = body.text;
+    } else {
+      try {
+        bodyText = JSON.stringify(redactSensitiveData(JSON.parse(body.text)), null, 2);
+      } catch {
+        bodyText = sanitizeScopedText(bodyText);
+      }
     }
     return await finalizeScopedResponse({
       engagement,

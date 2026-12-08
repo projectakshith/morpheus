@@ -36,10 +36,16 @@ function isWithin(root: string, target: string): boolean {
 }
 
 /** Classifies effects that exceed routine project work and should wait for the user. */
+export interface PermissionContext {
+  /** True for an operator-declared unrestricted engagement; the engagement gate owns authorization. */
+  unrestrictedEngagement?: boolean;
+}
+
 export async function permissionReason(
   tool: string,
   args: Record<string, unknown>,
-  cwd: string
+  cwd: string,
+  context: PermissionContext = {}
 ): Promise<string | null> {
   if (tool === "bash") {
     const command = typeof args.command === "string" ? args.command : "";
@@ -50,7 +56,7 @@ export async function permissionReason(
 
   if (tool === "http_request") {
     const method = String(args.method ?? "GET").toUpperCase();
-    if (!new Set(["GET", "HEAD", "OPTIONS"]).has(method)) {
+    if (!new Set(["GET", "HEAD", "OPTIONS"]).has(method) && !context.unrestrictedEngagement) {
       return `The generic HTTP tool does not enforce engagement scope for ${method} requests.`;
     }
   }

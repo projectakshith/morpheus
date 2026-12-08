@@ -12,9 +12,9 @@ import { loadRefusalSystemPrompt } from "./refusalPrompt";
 import { formatEngagementBlock, formatPendingScopeBlock, withSecurityRouter } from "./securityPrompt";
 import { playbookHint } from "../security/playbooks/index";
 import { loadSecurityState, formatSecurityStateBlock } from "./securityState";
-import { identifyMessages, prepareHistoryContext, formatTaskState, type TaskState } from "./history";
+import { identifyMessages, prepareHistoryContext, formatTaskState, normalizeWorkJournal, workJournalAccepted, type TaskState } from "./history";
 import { createHistoryTools } from "./historyTools";
-import { SessionLogger } from "./logger";
+import { SessionLogger, type RequestPurpose } from "./logger";
 import { isToolError, formatError } from "../utils/errors";
 import { tryExtractTextToolCalls } from "../utils/toolExtraction";
 import { isConversationalStall } from "./stallGuard";
@@ -34,6 +34,7 @@ import {
   DEFAULT_RUN_TOKEN_BUDGET,
   shouldExtendStepBudget,
   DEFAULT_HARD_MAX_STEPS,
+  autonomyLimits,
 } from "./stepBudget";
 import type {
   AgentOptions,
@@ -208,7 +209,11 @@ async function executeToolSafely(
 
   try {
     const res = await tool.execute(args, cwd, signal, invocation);
-    const output = redactSensitiveText(typeof res === "string" ? res : res.output);
+    /* Tool output is model input, not a transcript: never rewrite it. Redaction
+     * belongs to logs and to human-facing displays, not to the wire or the page
+     * context. Mutating it corrupted JavaScript source and turned authenticated
+     * probes into placeholder-token requests. */
+    const output = typeof res === "string" ? res : res.output;
     const resultStatus = typeof res === "string" ? undefined : res.status;
     const fallbackError = isToolError(
       output,
@@ -265,6 +270,14 @@ export async function runAgent(
   })() : prompt;
   const workingMessages = identifyMessages([...history, { role: "user", content: userContent }]);
   let taskState: TaskState = structuredClone(options.taskState ?? { constraints: [], nextSteps: [], evidenceIds: [], updatedAt: Date.now() });
+  if (taskState.workJournal?.interruptedAt) {
+    const resumedJournal = normalizeWorkJournal(taskState.workJournal);
+    delete resumedJournal.interruptedAt;
+    resumedJournal.revision++;
+    resumedJournal.updatedAt = Date.now();
+    taskState = { ...taskState, workJournal: resumedJournal, updatedAt: resumedJournal.updatedAt };
+    options.onTaskState?.(taskState);
+  }
   const persistTranscript = () => {
     workingMessages.splice(0, workingMessages.length, ...identifyMessages(workingMessages));
     options.onHistoryUpdate?.([...workingMessages]);
@@ -366,7 +379,9 @@ export async function runAgent(
     refusals.push(record);
     options.onRefusal?.(record);
   };
-  const runTokenBudget = options.maxTotalTokens ?? DEFAULT_RUN_TOKEN_BUDGET;
+  const unrestricted = Boolean(securityMode && options.security?.engagement?.autonomy === "unrestricted");
+  const limits = autonomyLimits(unrestricted);
+  const runTokenBudget = options.maxTotalTokens ?? (unrestricted ? limits.runTokenBudget : DEFAULT_RUN_TOKEN_BUDGET);
   const explorationTokenBudget = calculateExplorationTokenBudget(runTokenBudget);
   let activeReadOutputBudgetBytes = 16 * 1024;
   const subagentPolicy = resolveSubagentOptions(options.subagents);
@@ -419,6 +434,7 @@ export async function runAgent(
       operatorMessages: [...history.filter((message) => message.role === "user").map((message) => String(message.content ?? "")), prompt],
       getActiveEngagement: () => securityEngagement,
       askQuestions: options.onAskQuestions,
+      securityMode,
       onEngagementArmed: async (engagement) => {
         securityEngagement = engagement;
         currentSecurityState = await loadSecurityState(engagement.id, cwd);
@@ -596,8 +612,12 @@ export async function runAgent(
   let lifecycle: AgentLifecycle = "exploring";
   let stopReason: AgentStopReason | undefined;
   const userSpecifiedMaxSteps = options.maxSteps;
-  let maxSteps = calculateInitialStepBudget({ prompt, userSpecifiedMaxSteps });
-  const hardMaxSteps = userSpecifiedMaxSteps ?? DEFAULT_HARD_MAX_STEPS;
+  let maxSteps = calculateInitialStepBudget({
+    prompt,
+    userSpecifiedMaxSteps,
+    defaultMaxSteps: limits.maxSteps,
+  });
+  const hardMaxSteps = userSpecifiedMaxSteps ?? limits.hardMaxSteps;
   const tokenSafetyCeiling = operator.getContextSafetyLimit();
   let callGuard = new ToolCallGuard(cwd);
   let consecutiveNoProgressSteps = 0;
@@ -916,10 +936,9 @@ export async function runAgent(
     workingMessages.push({
       role: "assistant",
       content: assistantContent || null,
-      tool_calls: toolCalls.map((call) => ({
-        ...call,
-        function: { ...call.function, arguments: redactToolArguments(call.function.arguments) },
-      })),
+      /* Arguments stay verbatim: redacting them here silently replaced real
+       * caller credentials with "[REDACTED]" on any retried or replayed call. */
+      tool_calls: toolCalls.map((call) => ({ ...call })),
     });
 
     /* Start consecutive independent reads/fetches and non-conflicting file edits
@@ -973,7 +992,7 @@ export async function runAgent(
           break;
         }
         batchKeys.add(key);
-        if (options.permissionMode !== "fullAccess" && await permissionReason(name, args, cwd)) {
+        if (options.permissionMode !== "fullAccess" && await permissionReason(name, args, cwd, { unrestrictedEngagement: unrestricted })) {
           canRunTogether = false;
           break;
         }
@@ -1077,7 +1096,7 @@ export async function runAgent(
         } else {
           const reason = options.permissionMode === "fullAccess"
             ? null
-            : await permissionReason(toolName, parsedArgs, cwd);
+            : await permissionReason(toolName, parsedArgs, cwd, { unrestrictedEngagement: unrestricted });
           if (reason && !options.onPermissionRequest) {
             outputStr = `[Permission denied: ${reason} No approval handler is available, so the action was not run.]`;
             isError = true;
@@ -1093,7 +1112,9 @@ export async function runAgent(
               actionController.abort();
               cancelApproval();
             };
-            const decision = Promise.resolve().then(() => options.onPermissionRequest!({
+            options.abortSignal?.addEventListener("abort", cancel, { once: true });
+            if (options.abortSignal?.aborted) cancel();
+            const decision = Promise.resolve().then(() => actionController.signal.aborted ? "deny" as const : options.onPermissionRequest!({
               id: toolCall.id,
               tool: toolName,
               args: parsedArgs,
@@ -1186,6 +1207,26 @@ export async function runAgent(
       await logger.logToolResult(stepCount, toolName, outputStr, isError);
       if (options.abortSignal?.aborted) wasAborted = true;
 
+      if (toolExecuted || deferredPermission) {
+        const journal = normalizeWorkJournal(taskState.workJournal);
+        const receipt = {
+          id: `receipt_${toolCall.id}`,
+          kind: "observed" as const,
+          source: `tool:${toolName}:${toolCall.id}`,
+          summary: `${isError ? "Failed" : "Completed"} ${toolName}; ${Buffer.byteLength(outputStr, "utf8")} output bytes${isError ? `; ${outputStr.replace(/\s+/g, " ").slice(0, 240)}` : ""}`,
+          success: !isError,
+          createdAt: Date.now(),
+        };
+        if (!journal.receipts.some(item => item.id === receipt.id)) {
+          journal.receipts.push(receipt);
+          journal.receipts = journal.receipts.slice(-500);
+          journal.revision++;
+          journal.updatedAt = receipt.createdAt;
+          taskState = { ...taskState, workJournal: journal, updatedAt: receipt.createdAt };
+          options.onTaskState?.(taskState);
+        }
+      }
+
       if (isError) {
         const stableOutput = outputStr.replace(/tool_\d+_[a-z0-9]+\.log/g, "tool_<id>.log");
         const signature = `${toolName}:${stableOutput}`;
@@ -1227,6 +1268,13 @@ export async function runAgent(
       }
     }
     workingMessages.push(...stepVisuals);
+
+    if (taskState.workJournal && workJournalAccepted(normalizeWorkJournal(taskState.workJournal))) {
+      completedCleanly = true;
+      fullResponse = "All explicitly tracked work items have successful verified receipts. The task is accepted.";
+      workingMessages.push({ role: "assistant", content: fullResponse });
+      break;
+    }
 
     consecutiveNoProgressSteps = stepMadeProgress ? 0 : consecutiveNoProgressSteps + 1;
     if (!loopStopReason && consecutiveNoProgressSteps >= NO_PROGRESS_STEP_THRESHOLD) {
@@ -1366,6 +1414,14 @@ export async function runAgent(
     ...(Object.keys(byModel).length > 0 ? { byModel } : {}),
   };
 
+  if (wasAborted || finalError || stopReason === "step_limit" || stopReason === "token_budget") {
+    const journal = normalizeWorkJournal(taskState.workJournal);
+    journal.interruptedAt = Date.now();
+    journal.revision++;
+    journal.updatedAt = journal.interruptedAt;
+    taskState = { ...taskState, workJournal: journal, updatedAt: journal.updatedAt };
+    options.onTaskState?.(taskState);
+  }
   persistTranscript();
   options.onUsage?.(usage);
   await mcp.close();

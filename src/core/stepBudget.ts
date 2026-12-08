@@ -3,6 +3,33 @@ export const DEFAULT_HARD_MAX_STEPS = 50;
 export const DEFAULT_RUN_TOKEN_BUDGET = 300_000;
 export const MAX_FINAL_RESPONSE_RESERVE = 32_000;
 
+/* Attack mode is not a coding session: a real engagement needs hundreds of
+ * probes, and the old 25/50/300k envelope cut excavation off mid-map. These
+ * ceilings apply only to an operator-declared unrestricted engagement. */
+export const UNRESTRICTED_MAX_STEPS = 400;
+export const UNRESTRICTED_HARD_MAX_STEPS = 2_000;
+export const UNRESTRICTED_RUN_TOKEN_BUDGET = 20_000_000;
+
+export interface AutonomyLimits {
+  maxSteps: number;
+  hardMaxSteps: number;
+  runTokenBudget: number;
+}
+
+export function autonomyLimits(unrestricted: boolean): AutonomyLimits {
+  return unrestricted
+    ? {
+        maxSteps: UNRESTRICTED_MAX_STEPS,
+        hardMaxSteps: UNRESTRICTED_HARD_MAX_STEPS,
+        runTokenBudget: UNRESTRICTED_RUN_TOKEN_BUDGET,
+      }
+    : {
+        maxSteps: DEFAULT_MAX_STEPS,
+        hardMaxSteps: DEFAULT_HARD_MAX_STEPS,
+        runTokenBudget: DEFAULT_RUN_TOKEN_BUDGET,
+      };
+}
+
 /** Keep room for one final synthesis request when exploration uses its budget. */
 export function calculateExplorationTokenBudget(totalBudget = DEFAULT_RUN_TOKEN_BUDGET): number {
   if (!Number.isFinite(totalBudget) || totalBudget <= 0) return 0;

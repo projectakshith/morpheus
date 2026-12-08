@@ -104,7 +104,8 @@ test("/attack with a target and authorization writes the scope", async () => {
     assert.equal(getSecuritySession().target, "localhost");
     const scope = await loadEngagement(dir);
     assert.deepEqual(scope?.allowedHosts, ["localhost"]);
-    assert.deepEqual(scope?.allowedMethods, ["GET", "HEAD"]);
+    assert.deepEqual(scope?.allowedMethods, ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]);
+    assert.equal(scope?.autonomy, "unrestricted");
     assert.equal(scope?.maxRequestsPerSecond, 3);
     assert.equal(scope?.allowPrivateTargets, true);
   });

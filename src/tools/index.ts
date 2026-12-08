@@ -72,6 +72,8 @@ export function createTools(
     onEngagementArmed?: (engagement: Engagement) => Promise<void> | void;
     getActiveEngagement?: () => Engagement | null;
     askQuestions?: (questions: QuestionSpec[], signal?: AbortSignal) => Promise<Record<string, string>>;
+    /** Attack mode: expose the scoped security surface for this run. */
+    securityMode?: boolean;
   } = {}
 ): Record<string, ToolDefinition> {
   const uplink = createUplinkTools();
@@ -94,7 +96,7 @@ export function createTools(
     tools.load_skill = createSkillTool(skills, onActivateSkill);
   }
 
-  if (getSecuritySession().active) {
+  if (options.securityMode ?? getSecuritySession().active) {
     // Attack-mode network traffic must use the engagement-scoped adapter.
     // Shell can launch arbitrary network clients and cannot inherit that scope.
     delete tools.http_request;
