@@ -117,12 +117,11 @@ test("Agent reports an output limit after bounded text continuations", async () 
 });
 
 test("Agent stops a redundant-call loop and still returns a final answer", async () => {
+  const { NO_PROGRESS_STEP_LIMIT } = await import("../src/core/stepBudget");
   const read = { filePath: "big.ts" };
+  const repeats = NO_PROGRESS_STEP_LIMIT + 1;
   const { requests } = scriptModel([
-    toolCall("c1", "read_file", read),
-    toolCall("c2", "read_file", read),
-    toolCall("c3", "read_file", read),
-    toolCall("c4", "read_file", read),
+    ...Array.from({ length: repeats }, (_, index) => toolCall(`c${index + 1}`, "read_file", read)),
     text("Summary after stop."),
   ]);
 
@@ -131,15 +130,12 @@ test("Agent stops a redundant-call loop and still returns a final answer", async
   assert.equal(result.error, undefined);
   assert.equal(result.text, "Summary after stop.");
   const results = toolResults(result.messages);
-  assert.equal(results.length, 4);
+  assert.equal(results.length, repeats);
   assert.match(String(results[0].content), /const v0 = 0/);
   assert.match(String(results[1].content), /already read/);
-  assert.match(String(results[2].content), /already read/);
-  /* By step 4 compaction has hidden step 1's read, so it re-runs, but it is still a repeat. */
-  assert.match(String(results[3].content), /const v150 = 150/);
 
   const finalRequest = requests[requests.length - 1];
-  assert.equal(requests.length, 5);
+  assert.equal(requests.length, repeats + 1);
   assert.equal(finalRequest.tools, undefined, "final synthesis must not offer tools");
   assert.match(finalRequest.messages[finalRequest.messages.length - 1].content, /No useful new tool results/);
   assert.equal(result.stopReason, "loop_guard");
@@ -190,11 +186,19 @@ test("Agent skips repeated malformed calls without stopping unrelated tool work"
 });
 
 test("Agent treats repeated output from novel commands as no progress", async () => {
+  // The threshold is a constant, not a magic 3: generate exactly enough distinct
+  // commands that all print the same bytes to exhaust it.
+  const { NO_PROGRESS_STEP_LIMIT } = await import("../src/core/stepBudget");
+  const variants = [
+    "printf stable", "printf '%s' stable", "echo -n stable", "printf \"%s\" stable",
+    "printf stable ", "printf '%s' \"stable\"", "echo -en stable", "printf %s stable",
+    "printf \"stable\"", "echo stable | tr -d '\\n'", "printf '%s\\n' stable | tr -d '\\n'",
+    "printf \"s%s\" table",
+  ];
+  const steps = Math.max(NO_PROGRESS_STEP_LIMIT, 4) + 1;
   scriptModel([
-    toolCall("b1", "bash", { command: "printf stable" }),
-    toolCall("b2", "bash", { command: "printf '%s' stable" }),
-    toolCall("b3", "bash", { command: "echo -n stable" }),
-    toolCall("b4", "bash", { command: "printf \"%s\" stable" }),
+    ...Array.from({ length: steps }, (_, index) =>
+      toolCall(`b${index + 1}`, "bash", { command: variants[index % variants.length] })),
     text("Stopped the unproductive loop."),
   ]);
 

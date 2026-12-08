@@ -1,5 +1,10 @@
-export const DEFAULT_MAX_STEPS = 25;
-export const DEFAULT_HARD_MAX_STEPS = 50;
+/* A coding task that touches ten files runs out of room at 25 steps and then
+ * stops to summarize. These are ceilings, not targets. */
+export const DEFAULT_MAX_STEPS = 60;
+export const DEFAULT_HARD_MAX_STEPS = 250;
+/** Consecutive steps without new information before a run calls itself stuck. */
+export const NO_PROGRESS_STEP_LIMIT = 6;
+export const UNRESTRICTED_NO_PROGRESS_STEP_LIMIT = 12;
 export const DEFAULT_RUN_TOKEN_BUDGET = 300_000;
 export const MAX_FINAL_RESPONSE_RESERVE = 32_000;
 

@@ -35,6 +35,8 @@ import {
   shouldExtendStepBudget,
   DEFAULT_HARD_MAX_STEPS,
   autonomyLimits,
+  NO_PROGRESS_STEP_LIMIT,
+  UNRESTRICTED_NO_PROGRESS_STEP_LIMIT,
 } from "./stepBudget";
 import type {
   AgentOptions,
@@ -911,7 +913,7 @@ export async function runAgent(
       if (!assistantContent.trim()) {
         /* Model emitted thinking or empty output, but no user-facing response text.
          * Nudge the model to output its answer, or fall through to final synthesis. */
-        if (conversationalNudges < 2) {
+        if (conversationalNudges < 3) {
           conversationalNudges++;
           workingMessages.push({
             role: "user",
@@ -934,7 +936,7 @@ export async function runAgent(
         workingMessages.push({
           role: "user",
           content:
-            "[System Notice: You are an autonomous coding assistant, NOT an advisory chatbot. Do not ask for user permission, narrate future plans, or tell the user to check/read files. Directly invoke the appropriate tool (e.g. uplink_search, uplink_browse, list_dir, grep_code, read_file) right now or provide your complete, direct answer.]",
+            "[System Notice: You are the acting agent for this task, NOT an advisory chatbot. Do not ask for permission, narrate future plans, or tell the operator to check/read files themselves. Invoke the appropriate tool right now, or give the complete, direct answer. If the right tool is unclear, state the single exact blocker in one line and continue with the next action you can take.]",
         });
         continue;
       }
@@ -1292,7 +1294,7 @@ export async function runAgent(
     }
 
     consecutiveNoProgressSteps = stepMadeProgress ? 0 : consecutiveNoProgressSteps + 1;
-    const noProgressLimit = unrestricted ? 10 : NO_PROGRESS_STEP_THRESHOLD;
+    const noProgressLimit = unrestricted ? UNRESTRICTED_NO_PROGRESS_STEP_LIMIT : NO_PROGRESS_STEP_LIMIT;
     if (!loopStopReason && consecutiveNoProgressSteps >= noProgressLimit) {
       loopStopReason = `No useful new tool results were produced in the last ${noProgressLimit} steps. Summarizing now.`;
       stopReason = "loop_guard";
