@@ -16,12 +16,14 @@ import { identifyMessages, prepareHistoryContext, formatTaskState, normalizeWork
 import { createHistoryTools } from "./historyTools";
 import { SessionLogger, type RequestPurpose } from "./logger";
 import { isToolError, formatError } from "../utils/errors";
-import { tryExtractTextToolCalls } from "../utils/toolExtraction";
+import { tryExtractTextToolCalls, stripDsmlBlocks } from "../utils/toolExtraction";
 import { isConversationalStall } from "./stallGuard";
 import { ToolCallGuard, isVerificationCommand } from "./callGuard";
 import { matchSkills } from "./skills";
 import { createDelegateTasksTool, createSubagentRunnerOptions, resolveSubagentOptions } from "./subagents";
 import { createWorkerRoute } from "../provider/workerRouting";
+import { startParallelBatch } from "./parallelBatch";
+import { ApprovalCoordinator } from "./approvalCoordinator";
 import { createResearchTool } from "../research/tool";
 import { classifyTaskArchetype, getWorkflow, formatWorkflowPrompt } from "./workflows";
 import { saveWorkflowArtifact } from "./artifacts";
@@ -57,6 +59,10 @@ const DOOM_LOOP_THRESHOLD = 3;
 const NO_PROGRESS_STEP_THRESHOLD = 3;
 const MAX_FINDINGS = 12;
 const MAX_FINDING_TAKEAWAY_CHARS = 320;
+const FAST_RETRY_COUNT = 3;
+const COOLDOWN_BASE_MS = 30_000;
+const COOLDOWN_MAX_MS = 300_000;
+const NON_RETRYABLE_HTTP_STATUS = /^\[Operator HTTP (400|401|403|404|413|422)\]/;
 type AgentLifecycle = "exploring" | "synthesizing" | "finished";
 
 function reduceHistoryAfterBadRequest(messages: ChatMessage[]): ChatMessage[] {
@@ -101,6 +107,89 @@ function isHistorySizeError(error: unknown): boolean {
     /context_length_exceeded|maximum context length|context (?:window|length) (?:exceeded|is too small)|(?:request|payload|prompt|input) (?:body |is )?too (?:large|long)/i.test(match[2]);
 }
 
+export function isRetryableStreamError(err: unknown): boolean {
+  if (err instanceof Error && err.name === "AbortError") return false;
+  const msg = err instanceof Error ? err.message : String(err);
+  if (NON_RETRYABLE_HTTP_STATUS.test(msg)) return false;
+  return true;
+}
+
+export function nextAutoRetryDelayMs(attempt: number): number {
+  if (attempt < FAST_RETRY_COUNT) {
+    return 1000 * 2 ** attempt;
+  }
+  const cooldownRound = attempt - FAST_RETRY_COUNT;
+  return Math.min(COOLDOWN_MAX_MS, COOLDOWN_BASE_MS * 2 ** cooldownRound);
+}
+
+async function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    const abortErr = new Error("Aborted");
+    abortErr.name = "AbortError";
+    throw abortErr;
+  }
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      const abortErr = new Error("Aborted");
+      abortErr.name = "AbortError";
+      reject(abortErr);
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+async function consumeStreamWithAutoRetry(
+  createStream: () => AsyncIterable<import("../provider/operator").StreamEvent>,
+  onEvent: (event: import("../provider/operator").StreamEvent) => void,
+  options: {
+    abortSignal?: AbortSignal;
+    onRetry?: (info: { attempt: number; delayMs: number; error: string } | null) => void;
+    sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+  } = {}
+): Promise<void> {
+  const sleep = options.sleep ?? sleepWithAbort;
+  let attempt = 0;
+
+  while (true) {
+    let emittedModelOutput = false;
+    try {
+      for await (const event of createStream()) {
+        if (options.abortSignal?.aborted) return;
+        if (event.type === "text" && event.text) emittedModelOutput = true;
+        else if (event.type === "tool_call" && event.toolCall) emittedModelOutput = true;
+        if ((emittedModelOutput || (event.type === "reasoning" && event.reasoning)) && attempt > 0) {
+          options.onRetry?.(null);
+        }
+        onEvent(event);
+      }
+      if (attempt > 0) options.onRetry?.(null);
+      return;
+    } catch (err: unknown) {
+      if (options.abortSignal?.aborted || emittedModelOutput || !isRetryableStreamError(err)) {
+        if (attempt > 0) options.onRetry?.(null);
+        throw err;
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      // Operator.fetchWithRetry already ran 3 fast retries for HTTP/network errors; jump straight to 30s+ cooldown.
+      if (attempt === 0 && (msg.startsWith("[Operator HTTP ") || msg.includes("fetch failed"))) {
+        attempt = FAST_RETRY_COUNT;
+      }
+      const isStreamTruncation = /Stream ended unexpectedly|Stream ended before a terminal|stream truncated/i.test(msg);
+      const delayMs = isStreamTruncation
+        ? Math.min(15_000, nextAutoRetryDelayMs(attempt))
+        : nextAutoRetryDelayMs(attempt);
+      attempt += 1;
+      options.onRetry?.({ attempt, delayMs, error: msg });
+      await sleep(delayMs, options.abortSignal);
+    }
+  }
+}
+
 const WORKSPACE_TOOLS = new Set([
   "read_file",
   "write_file",
@@ -114,23 +203,6 @@ function compactFindingText(value: string, limit: number): string {
   const compact = value.replace(/\s+/g, " ").trim();
   if (compact.length <= limit) return compact;
   return `${compact.slice(0, limit - 1).trimEnd()}…`;
-}
-
-function isPathWithin(parent: string, child: string): boolean {
-  const relative = path.relative(parent, child);
-  return relative === "" || (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
-}
-
-async function existingParallelWriteTarget(cwd: string, filePath: unknown): Promise<string | null> {
-  if (typeof filePath !== "string" || !filePath.trim()) return null;
-  const projectRoot = await fs.realpath(cwd).catch(() => null);
-  const target = await fs.realpath(path.resolve(cwd, filePath)).catch(() => null);
-  if (!projectRoot || !target || !isPathWithin(projectRoot, target)) return null;
-  return target;
-}
-
-function targetsOverlap(a: string, b: string): boolean {
-  return isPathWithin(a, b) || isPathWithin(b, a);
 }
 
 /* Safely executes a tool handler, extracting output and detecting errors cleanly. */
@@ -398,7 +470,9 @@ export async function runAgent(
       peakContextTokens = Math.max(peakContextTokens, result.usage.peakContextTokens ?? 0);
       usageEvents++;
       usageReported &&= result.usage.reported !== false;
-      if (result.usage.reported === false) reservedWorkerTokens += input.maxTotalTokens;
+      if (result.usage.reported === false && !result.error && result.stopReason !== "error") {
+        reservedWorkerTokens += input.maxTotalTokens;
+      }
       cachedInputTokens += result.usage.cachedInputTokens ?? 0;
       cacheCreationInputTokens += result.usage.cacheCreationInputTokens ?? 0;
       reasoningTokens += result.usage.reasoningTokens ?? 0;
@@ -411,9 +485,26 @@ export async function runAgent(
       }
       return result;
     }, () => Math.max(0, explorationTokenBudget - promptTokens - completionTokens - reservedWorkerTokens),
-      securityMode ? undefined : createWorkerRoute(operator.getBaseURL(), operator.getModel(), prompt))
+      securityMode ? undefined : createWorkerRoute(operator.getBaseURL(), operator.getModel(), prompt),
+      async (paths, reason, signal) => {
+        if (options.permissionMode === "fullAccess") return true;
+        if (!options.onPermissionRequest) return false;
+        let cancelled = false;
+        const decision = await options.onPermissionRequest({
+          id: `delegate_${randomUUID()}`,
+          tool: "delegate_tasks",
+          args: { files: paths },
+          reason,
+          cancel: () => { cancelled = true; },
+        });
+        return !cancelled && !signal?.aborted && decision === "allow";
+      })
     : undefined;
 
+  const operatorMessages = [
+    ...history.filter((message) => message.role === "user").map((message) => String(message.content ?? "")),
+    prompt,
+  ];
   const makeLocalTools = () => createTools(
     cwd,
     rememberFinding,
@@ -425,15 +516,23 @@ export async function runAgent(
     },
     {
       delegateTool,
+      sessionId: options.sessionId,
       access: options.toolAccess,
       allowedWritePaths: options.allowedWritePaths,
       readOutputBudgetBytes: () => activeReadOutputBudgetBytes,
       onSecurityState: (state) => {
         currentSecurityState = state;
       },
-      operatorMessages: [...history.filter((message) => message.role === "user").map((message) => String(message.content ?? "")), prompt],
+      operatorMessages,
       getActiveEngagement: () => securityEngagement,
-      askQuestions: options.onAskQuestions,
+      askQuestions: options.onAskQuestions
+        ? async (questions, signal) => {
+            const answers = await options.onAskQuestions!(questions, signal);
+            const answerText = Object.values(answers).filter(Boolean).join(" ");
+            if (answerText) operatorMessages.push(answerText);
+            return answers;
+          }
+        : undefined,
       securityMode,
       onEngagementArmed: async (engagement) => {
         securityEngagement = engagement;
@@ -460,9 +559,14 @@ export async function runAgent(
   const mcp = await createMcpTools({ persistent: options.persistentMcp });
   if (options.toolAccess === "readOnly" || options.toolAccess === "scopedWrite") {
     // Remote tool names and readOnlyHint annotations do not enforce effects.
-    // Restricted workers receive connection status only; external capabilities
-    // need an explicit, enforceable grant before they can be delegated.
+    // Restricted workers receive connection status and read-only local Seraph
+    // code-intelligence tools only; external capabilities need an explicit grant.
     if (mcp.tools.mcp_status) tools.mcp_status = mcp.tools.mcp_status;
+    for (const [name, tool] of Object.entries(mcp.tools)) {
+      if (name.startsWith("mcp_seraph_") && tool.parallelSafe === true) {
+        tools[name] = tool;
+      }
+    }
   } else {
     Object.assign(tools, mcp.tools);
   }
@@ -623,23 +727,22 @@ export async function runAgent(
   let consecutiveNoProgressSteps = 0;
   const usefulResultFingerprints = new Set<string>();
   let conversationalNudges = 0;
-  const approvalUpdates: string[] = [];
-  const pendingApprovalActions = new Set<Promise<void>>();
+  const approvals = new ApprovalCoordinator();
 
   while (lifecycle === "exploring" && stepCount < maxSteps) {
     if (options.abortSignal?.aborted) {
       wasAborted = true;
       break;
     }
-    while (approvalUpdates.length > 0) {
-      workingMessages.push({ role: "assistant", content: approvalUpdates.shift()! });
-    }
+    approvals.drainToMessages(workingMessages, callGuard, stepCount);
     const steeringNotes = options.getSteeringMessages?.() ?? [];
     for (const note of steeringNotes) {
+      operatorMessages.push(note);
       workingMessages.push({
         role: "user",
         content: `[User Steering Note]: ${note}\nAdjust your next actions immediately to comply with this instruction.`,
       });
+      await logger.logSteering(stepCount + 1, note);
       options.onSteeringApplied?.(note);
       options.onNarration?.(`[steering applied] ${note}`);
     }
@@ -659,6 +762,7 @@ export async function runAgent(
     await logger.logStep(stepCount);
 
     let assistantContent = "";
+    let reasoningContent = "";
     const toolCalls: ToolCall[] = [];
     let finishReason: string | undefined;
     let requestUsage: TokenUsage | undefined;
@@ -680,65 +784,85 @@ export async function runAgent(
       while (true) {
         try {
           requestPurpose = retriedWithoutOldHistory ? "context_recovery" : "model_step";
-          const stream = operator.chatStream({
-            system: currentSystemPrompt,
-            messages: requestMessages,
-            tools: stepTools,
-            abortSignal: options.abortSignal,
-          });
-
           let leadingFilterBuffer = "";
           let leadingFilterDone = false;
 
-          for await (const event of stream) {
-            receivedProviderEvent = true;
-            if (options.abortSignal?.aborted) {
-              wasAborted = true;
-              break;
-            }
+          await consumeStreamWithAutoRetry(
+            () =>
+              operator.chatStream({
+                system: currentSystemPrompt,
+                messages: requestMessages,
+                tools: stepTools,
+                abortSignal: options.abortSignal,
+              }),
+            (event) => {
+              receivedProviderEvent = true;
+              if (options.abortSignal?.aborted) {
+                wasAborted = true;
+                return;
+              }
 
-            if (event.type === "text" && event.text) {
-              if (!leadingFilterDone) {
-                leadingFilterBuffer += event.text;
-                if (leadingFilterBuffer.startsWith("[")) {
-                  const closeIdx = leadingFilterBuffer.indexOf("]");
-                  if (closeIdx !== -1) {
-                    const tag = leadingFilterBuffer.slice(0, closeIdx + 1);
-                    if (/^\[transcript\s+[^\]]+\]/i.test(tag)) {
-                      leadingFilterBuffer = leadingFilterBuffer.slice(closeIdx + 1).replace(/^[\r\n]+/, "");
-                    }
-                    leadingFilterDone = true;
-                    if (leadingFilterBuffer) {
+              if (event.type === "text" && event.text) {
+                if (!leadingFilterDone) {
+                  leadingFilterBuffer += event.text;
+                  if (leadingFilterBuffer.startsWith("[")) {
+                    const closeIdx = leadingFilterBuffer.indexOf("]");
+                    if (closeIdx !== -1) {
+                      const tag = leadingFilterBuffer.slice(0, closeIdx + 1);
+                      if (/^\[transcript\s+[^\]]+\]/i.test(tag)) {
+                        leadingFilterBuffer = leadingFilterBuffer.slice(closeIdx + 1).replace(/^[\r\n]+/, "");
+                      }
+                      leadingFilterDone = true;
+                      if (leadingFilterBuffer) {
+                        assistantContent += leadingFilterBuffer;
+                        options.onTextDelta?.(leadingFilterBuffer);
+                        leadingFilterBuffer = "";
+                      }
+                    } else if (leadingFilterBuffer.length > 64) {
+                      leadingFilterDone = true;
                       assistantContent += leadingFilterBuffer;
                       options.onTextDelta?.(leadingFilterBuffer);
                       leadingFilterBuffer = "";
                     }
-                  } else if (leadingFilterBuffer.length > 64) {
+                  } else {
                     leadingFilterDone = true;
                     assistantContent += leadingFilterBuffer;
                     options.onTextDelta?.(leadingFilterBuffer);
                     leadingFilterBuffer = "";
                   }
                 } else {
-                  leadingFilterDone = true;
-                  assistantContent += leadingFilterBuffer;
-                  options.onTextDelta?.(leadingFilterBuffer);
-                  leadingFilterBuffer = "";
+                  assistantContent += event.text;
+                  options.onTextDelta?.(event.text);
                 }
-              } else {
-                assistantContent += event.text;
-                options.onTextDelta?.(event.text);
+              } else if (event.type === "reasoning" && event.reasoning) {
+                reasoningContent += event.reasoning;
+                options.onReasoningDelta?.(event.reasoning);
+              } else if (event.type === "tool_call" && event.toolCall) {
+                toolCalls.push(event.toolCall);
+              } else if (event.type === "usage" && event.usage) {
+                /* Provider usage events are request snapshots; keep the final snapshot once per request. */
+                requestUsage = event.usage;
+              } else if (event.type === "finish") {
+                finishReason = event.finishReason;
+              } else if (event.type === "route" && event.route) {
+                options.onRouteChange?.({ route: event.route, failoverFrom: event.failoverFrom });
               }
-            } else if (event.type === "reasoning" && event.reasoning) {
-              options.onReasoningDelta?.(event.reasoning);
-            } else if (event.type === "tool_call" && event.toolCall) {
-              toolCalls.push(event.toolCall);
-            } else if (event.type === "usage" && event.usage) {
-              /* Provider usage events are request snapshots; keep the final snapshot once per request. */
-              requestUsage = event.usage;
-            } else if (event.type === "finish") {
-              finishReason = event.finishReason;
+            },
+            {
+              abortSignal: options.abortSignal,
+              onRetry: (info) => {
+                requestUsage = undefined;
+                if (info) {
+                  reasoningContent = "";
+                  void logger.logRetry(stepCount, info);
+                }
+                options.onRetry?.(info);
+              },
             }
+          );
+
+          if (options.abortSignal?.aborted) {
+            wasAborted = true;
           }
 
           if (!leadingFilterDone && leadingFilterBuffer) {
@@ -772,6 +896,10 @@ export async function runAgent(
         break;
       }
     } catch (err: unknown) {
+      if (reasoningContent.trim()) {
+        await logger.logReasoning(stepCount, reasoningContent);
+        reasoningContent = "";
+      }
       const partialUsage = requestUsage;
       requestUsage = undefined;
       if (partialUsage) await recordRequestUsage(operator.getModel(), stepCount, partialUsage);
@@ -788,6 +916,11 @@ export async function runAgent(
         workingMessages.push({ role: "assistant", content: assistantContent });
       }
       break;
+    }
+
+    if (reasoningContent.trim()) {
+      await logger.logReasoning(stepCount, reasoningContent);
+      reasoningContent = "";
     }
 
     const completedUsage = requestUsage;
@@ -814,6 +947,7 @@ export async function runAgent(
     }
 
     if (toolCalls.length > 0) {
+      if (assistantContent.trim()) await logger.logAssistantStepText(stepCount, assistantContent);
       options.onNarration?.(accumulatedResponse + assistantContent);
       accumulatedResponse = "";
     }
@@ -930,6 +1064,13 @@ export async function runAgent(
         role: "assistant",
         content: assistantContent,
       });
+      if (approvals.hasPending() && !wasAborted && !options.abortSignal?.aborted && stepCount < maxSteps) {
+        await approvals.waitAll();
+        if (approvals.drainToMessages(workingMessages, callGuard, stepCount)) {
+          fullResponse = "";
+          continue;
+        }
+      }
       break;
     }
 
@@ -946,89 +1087,10 @@ export async function runAgent(
     const parallelResults = new Map<string, ReturnType<typeof executeToolSafely>>();
     const parallelStartedCallIds = new Set<string>();
     const parallelDurations = new Map<string, number>();
-    const parallelReadTools = new Set(["read_file", "list_dir", "grep_code", "outline_code"]);
-    const parallelKind = (name: string, args: Record<string, unknown>): "read" | "write" | null => {
-      if (parallelReadTools.has(name) || name === "uplink_search" || tools[name]?.parallelSafe === true) return "read";
-      if (name === "http_request" && ["GET", "HEAD"].includes(String(args.method ?? "GET").toUpperCase())) return "read";
-      if (name === "write_file" || name === "edit_file") return "write";
-      return null;
-    };
     const reserveTokens = 2048;
     const availableReadTokens = Math.max(256, tokenSafetyCeiling - currentPromptTokens - reserveTokens);
     const readOutputBytes = Math.min(16 * 1024, availableReadTokens * 4);
     activeReadOutputBudgetBytes = Math.max(1024, readOutputBytes);
-    const startParallelBatch = async (start: number) => {
-      if (loopStopReason || options.abortSignal?.aborted || parallelStartedCallIds.has(toolCalls[start].id)) return;
-      const first = toolCalls[start];
-      let firstArgs: Record<string, unknown>;
-      try { firstArgs = parseToolArguments(first.function.arguments); }
-      catch { return; }
-      const kind = parallelKind(first.function.name, firstArgs);
-      if (!kind) return;
-      let end = start + 1;
-      while (end < toolCalls.length && end - start < 4) {
-        let args: Record<string, unknown>;
-        try { args = parseToolArguments(toolCalls[end].function.arguments); }
-        catch { break; }
-        if (parallelKind(toolCalls[end].function.name, args) !== kind) break;
-        end++;
-      }
-      const batch = toolCalls.slice(start, end);
-      if (batch.length < 2) return;
-
-      const prepared: { call: ToolCall; name: string; args: Record<string, unknown>; tool: ToolDefinition }[] = [];
-      const batchKeys = new Set<string>();
-      const writeTargets: string[] = [];
-      let canRunTogether = true;
-      for (const call of batch) {
-        let args: Record<string, unknown>;
-        try { args = parseToolArguments(call.function.arguments); }
-        catch { canRunTogether = false; break; }
-        const name = call.function.name;
-        const tool = tools[name];
-        const key = `${name}:${JSON.stringify(args)}`;
-        if (!tool || invalidToolArguments(tool, args).length || batchKeys.has(key) || callGuard.check(name, args, stepCount, compactedMessages).skip) {
-          canRunTogether = false;
-          break;
-        }
-        batchKeys.add(key);
-        if (options.permissionMode !== "fullAccess" && await permissionReason(name, args, cwd, { unrestrictedEngagement: unrestricted })) {
-          canRunTogether = false;
-          break;
-        }
-        let writeTarget: string | undefined;
-        if (kind === "write") {
-          writeTarget = await existingParallelWriteTarget(cwd, args.filePath) ?? undefined;
-          // Keep new-file creation ordered; only verified existing targets may overlap.
-          if (!writeTarget || writeTargets.some((target) => targetsOverlap(target, writeTarget!))) {
-            canRunTogether = false;
-            break;
-          }
-          writeTargets.push(writeTarget);
-        }
-        prepared.push({ call, name, args, tool });
-      }
-      if (canRunTogether && prepared.length === batch.length) {
-        if (kind === "read") activeReadOutputBudgetBytes = Math.max(1024, Math.floor(readOutputBytes / batch.length));
-        for (const item of prepared) {
-          const startedAt = Date.now();
-          parallelResults.set(
-            item.call.id,
-            executeToolSafely(item.tool, item.args, cwd, options.abortSignal, item.call.id, options.sessionId).then((result) => {
-              parallelDurations.set(item.call.id, Date.now() - startedAt);
-              return result;
-            })
-          );
-        }
-        for (const item of prepared) {
-          parallelStartedCallIds.add(item.call.id);
-          options.onToolCall?.(item.name, item.args, item.call.id);
-          await logger.logToolCall(stepCount, item.name, item.args);
-        }
-        /* Each read tool captures this budget synchronously when execution starts. */
-        activeReadOutputBudgetBytes = Math.max(1024, readOutputBytes);
-      }
-    };
 
     /* Count new, in-workspace information as progress; unique command text alone is insufficient. */
     let stepMadeProgress = false;
@@ -1036,7 +1098,33 @@ export async function runAgent(
     const stepVisuals: ChatMessage[] = [];
 
     for (const [callIndex, toolCall] of toolCalls.entries()) {
-      await startParallelBatch(callIndex);
+      await startParallelBatch(callIndex, {
+        toolCalls,
+        tools,
+        cwd,
+        stepCount,
+        compactedMessages,
+        callGuard,
+        permissionMode: options.permissionMode,
+        unrestricted,
+        readOutputBytes,
+        abortSignal: options.abortSignal,
+        loopStopReason,
+        parseArguments: parseToolArguments,
+        invalidArguments: invalidToolArguments,
+        setReadBudgetBytes: (bytes) => {
+          activeReadOutputBudgetBytes = bytes;
+        },
+        executeTool: (tool, args, callId) =>
+          executeToolSafely(tool, args, cwd, options.abortSignal, callId, options.sessionId),
+        onCallStarted: async (name, args, callId) => {
+          options.onToolCall?.(name, args, callId);
+          await logger.logToolCall(stepCount, name, args);
+        },
+        parallelResults,
+        parallelStartedCallIds,
+        parallelDurations,
+      });
       const toolName = toolCall.function.name;
       let parsedArgs: Record<string, unknown> = {};
       let argumentError: string | undefined;
@@ -1103,56 +1191,23 @@ export async function runAgent(
           } else if (reason) {
             deferredPermission = true;
             outputStr = `[Approval pending: ${reason} The action has not run. Continue independent work without assuming it succeeded.]`;
-            const actionController = new AbortController();
-            const approvedCwd = cwd;
-            let cancelApproval!: () => void;
-            const cancelled = new Promise<"cancelled">((resolve) => { cancelApproval = () => resolve("cancelled"); });
-            const cancel = () => {
-              if (actionController.signal.aborted) return;
-              actionController.abort();
-              cancelApproval();
-            };
-            options.abortSignal?.addEventListener("abort", cancel, { once: true });
-            if (options.abortSignal?.aborted) cancel();
-            const decision = Promise.resolve().then(() => actionController.signal.aborted ? "deny" as const : options.onPermissionRequest!({
-              id: toolCall.id,
-              tool: toolName,
+            approvals.enqueue({
+              toolCallId: toolCall.id,
+              toolName,
+              targetTool,
               args: parsedArgs,
               reason,
-              cancel,
-            }));
-            const approvalStep = stepCount;
-            let approvalAction!: Promise<void>;
-            approvalAction = Promise.race([decision, cancelled]).then(async (approved) => {
-              let result: { output: string; isError: boolean; status?: ToolOutcomeStatus; metadata?: Record<string, unknown> };
-              if (approved === "cancelled") {
-                result = { output: "[Action cancelled before execution.]", isError: true, status: "cancelled" };
-              } else if (approved !== "allow") {
-                result = { output: `[Permission denied: ${reason} The action was not run.]`, isError: true, status: "error" };
-              } else if (actionController.signal.aborted || options.abortSignal?.aborted) {
-                result = { output: "[Action cancelled before execution.]", isError: true, status: "cancelled" };
-              } else if (approvedCwd !== cwd) {
-                result = { output: "[Workspace changed while approval was pending. Request approval again in the current workspace.]", isError: true, status: "cancelled" };
-              } else {
-                result = await executeToolSafely(targetTool, parsedArgs, approvedCwd, actionController.signal, toolCall.id, options.sessionId);
-              }
-              await logger.logToolResult(approvalStep, toolName, result.output, result.isError);
-              options.onPermissionResult?.(toolName, { output: result.output, status: result.status, metadata: { ...result.metadata, isError: result.isError } }, toolCall.id);
-              const outcome = approved !== "allow" || result.status === "cancelled" || actionController.signal.aborted || options.abortSignal?.aborted
-                ? "denied or cancelled"
-                : result.isError ? "approved but action failed" : "approved and executed";
-              approvalUpdates.push(
-                `[Approval update for ${toolName}: ${outcome}. Result: ${result.output}]`
-              );
-            }).catch((error) => {
-              const output = `Error while handling approved action: ${formatError(error)}`;
-              options.onPermissionResult?.(toolName, { output, metadata: { isError: true } }, toolCall.id);
-              approvalUpdates.push(`[Approval action failed for ${toolName}: ${output}]`);
-            }).finally(() => {
-              options.abortSignal?.removeEventListener("abort", cancel);
-              pendingApprovalActions.delete(approvalAction);
+              stepCount,
+              cwd,
+              getCurrentCwd: () => cwd,
+              abortSignal: options.abortSignal,
+              onPermissionRequest: options.onPermissionRequest!,
+              onPermissionResult: options.onPermissionResult,
+              logToolResult: (step, name, output, err) => logger.logToolResult(step, name, output, err),
+              executeTool: (tool, args, targetCwd, signal, callId) =>
+                executeToolSafely(tool, args, targetCwd, signal, callId, options.sessionId),
+              formatError,
             });
-            pendingApprovalActions.add(approvalAction);
           } else {
           toolExecuted = true;
           const toolStartedAt = Date.now();
@@ -1305,87 +1360,109 @@ export async function runAgent(
 
   // Keep the owning run alive until every approved action has a terminal result.
   // Otherwise a delayed approval could mutate the workspace after this run was reported complete.
-  while (pendingApprovalActions.size > 0) {
-    await Promise.all([...pendingApprovalActions]);
-  }
-
-  while (approvalUpdates.length > 0) {
-    workingMessages.push({ role: "assistant", content: approvalUpdates.shift()! });
-  }
+  await approvals.waitAll();
+  approvals.drainToMessages(workingMessages, callGuard, stepCount);
 
   if (!wasAborted && !finalError && (!completedCleanly || !fullResponse.trim())) {
     lifecycle = "synthesizing";
-    stepCount++;
-    options.onStepStart?.(stepCount);
-    await logger.logStep(stepCount);
+    for (let synthesisAttempt = 0; synthesisAttempt < 2; synthesisAttempt++) {
+      if (wasAborted || finalError || fullResponse.trim()) break;
+      stepCount++;
+      options.onStepStart?.(stepCount);
+      await logger.logStep(stepCount);
 
-    const currentSystemPrompt = buildRunSystemPrompt();
-    const finalPrepared = prepareRequest(currentSystemPrompt, {}, [{
-      role: "user",
-      content: loopStopReason
-        ? `${loopStopReason} Give a direct answer to the original request. Explain what was verified and what remains incomplete. Do not repeat failed tools or claim unfinished work is complete.`
-        : "Provide your concise, direct final answer to the user now based on your findings above.",
-    }]);
-    const compactedMessages = finalPrepared.messages;
-    fullResponse = "";
+      const currentSystemPrompt = buildRunSystemPrompt();
+      const synthesisPrompt = synthesisAttempt === 0
+        ? (loopStopReason
+          ? `${loopStopReason} Give a direct answer to the original request. Explain what was verified and what remains incomplete. Do not repeat failed tools or claim unfinished work is complete.`
+          : "Provide your concise, direct final answer to the user now based on your findings above.")
+        : "[System Notice: You provided thinking or empty output, but no final response text. Provide your concise, direct answer to the user now.]";
+      const finalPrepared = prepareRequest(currentSystemPrompt, {}, [{
+        role: "user",
+        content: synthesisPrompt,
+      }]);
+      const compactedMessages = finalPrepared.messages;
+      fullResponse = "";
 
-    let finalRequestUsage: TokenUsage | undefined;
+      let finalRequestUsage: TokenUsage | undefined;
+      let finalReasoningContent = "";
 
-    try {
-      if (!finalPrepared.fits) throw new Error("Required context exceeds the model capacity even after projection; original session results are preserved.");
-      requestPurpose = "synthesis";
-      const finalStream = operator.chatStream({
-        system: currentSystemPrompt,
-        messages: compactedMessages,
-        tools: {},
-        abortSignal: options.abortSignal,
-      });
-
-      for await (const event of finalStream) {
+      try {
+        if (!finalPrepared.fits) throw new Error("Required context exceeds the model capacity even after projection; original session results are preserved.");
+        requestPurpose = "synthesis";
+        await consumeStreamWithAutoRetry(
+          () =>
+            operator.chatStream({
+              system: currentSystemPrompt,
+              messages: compactedMessages,
+              tools: {},
+              abortSignal: options.abortSignal,
+            }),
+          (event) => {
+            if (event.type === "text" && event.text) {
+              fullResponse += event.text;
+              options.onTextDelta?.(event.text);
+            } else if (event.type === "reasoning" && event.reasoning) {
+              finalReasoningContent += event.reasoning;
+              options.onReasoningDelta?.(event.reasoning);
+            } else if (event.type === "usage" && event.usage) {
+              /* Usage chunks can repeat cumulative provider snapshots during streaming. */
+              finalRequestUsage = event.usage;
+            } else if (event.type === "finish") {
+              finalFinishReason = event.finishReason;
+            } else if (event.type === "route" && event.route) {
+              options.onRouteChange?.({ route: event.route, failoverFrom: event.failoverFrom });
+            }
+          },
+          {
+            abortSignal: options.abortSignal,
+            onRetry: (info) => {
+              finalRequestUsage = undefined;
+              if (info) {
+                finalReasoningContent = "";
+                void logger.logRetry(stepCount, info);
+              }
+              options.onRetry?.(info);
+            },
+          }
+        );
         if (options.abortSignal?.aborted) {
           wasAborted = true;
-          break;
         }
 
-        if (event.type === "text" && event.text) {
-          fullResponse += event.text;
-          options.onTextDelta?.(event.text);
-        } else if (event.type === "reasoning" && event.reasoning) {
-          options.onReasoningDelta?.(event.reasoning);
-        } else if (event.type === "usage" && event.usage) {
-          /* Usage chunks can repeat cumulative provider snapshots during streaming. */
-          finalRequestUsage = event.usage;
-        } else if (event.type === "finish") {
-          finalFinishReason = event.finishReason;
-        }
-      }
+        const completedUsage = finalRequestUsage;
+        finalRequestUsage = undefined;
+        if (completedUsage) await recordRequestUsage(operator.getModel(), stepCount, completedUsage);
 
-      const completedUsage = finalRequestUsage;
-      finalRequestUsage = undefined;
-      if (completedUsage) await recordRequestUsage(operator.getModel(), stepCount, completedUsage);
-
-      if (fullResponse.trim()) {
-        if (finalFinishReason === "length") {
-          stopReason ??= "output_limit";
-          fullResponse += "\n\n[Response stopped at the model's output limit.]";
-        }
-        workingMessages.push({
-          role: "assistant",
-          content: fullResponse,
-        });
-      }
-    } catch (err: unknown) {
-      const partialUsage = finalRequestUsage;
-      finalRequestUsage = undefined;
-      if (partialUsage) await recordRequestUsage(operator.getModel(), stepCount, partialUsage);
-      if (options.abortSignal?.aborted || (err instanceof Error && err.name === "AbortError")) {
-        wasAborted = true;
-      } else {
-        finalError = formatError(err);
-        stopReason = "error";
-        usageReported = false;
+        fullResponse = stripDsmlBlocks(fullResponse);
         if (fullResponse.trim()) {
-          workingMessages.push({ role: "assistant", content: fullResponse });
+          if (finalFinishReason === "length") {
+            stopReason ??= "output_limit";
+            fullResponse += "\n\n[Response stopped at the model's output limit.]";
+          }
+          workingMessages.push({
+            role: "assistant",
+            content: fullResponse,
+          });
+        }
+      } catch (err: unknown) {
+        const partialUsage = finalRequestUsage;
+        finalRequestUsage = undefined;
+        if (partialUsage) await recordRequestUsage(operator.getModel(), stepCount, partialUsage);
+        if (options.abortSignal?.aborted || (err instanceof Error && err.name === "AbortError")) {
+          wasAborted = true;
+        } else {
+          finalError = formatError(err);
+          stopReason = "error";
+          usageReported = false;
+          if (fullResponse.trim()) {
+            workingMessages.push({ role: "assistant", content: fullResponse });
+          }
+        }
+      } finally {
+        if (finalReasoningContent.trim()) {
+          await logger.logReasoning(stepCount, finalReasoningContent);
+          finalReasoningContent = "";
         }
       }
     }

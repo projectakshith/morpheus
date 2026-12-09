@@ -788,3 +788,69 @@ test("Agent limits concurrent tool calls to four", async () => {
     assert.equal(peak, 4);
   } finally { (fsp as any).readFile = original; }
 });
+
+test("Agent executes parallel new-file writes concurrently", async () => {
+  scriptModel([
+    multipleToolCalls([
+      { id: "new-a", name: "write_file", args: { filePath: "new-parallel-a.txt", content: "alpha" } },
+      { id: "new-b", name: "write_file", args: { filePath: "new-parallel-b.txt", content: "beta" } },
+    ]),
+    text("Created both new files."),
+  ]);
+
+  const originalReadFile = fsp.readFile;
+  let activeWrites = 0;
+  let peakWrites = 0;
+  (fsp as any).readFile = async (...args: Parameters<typeof fsp.readFile>) => {
+    const target = String(args[0]);
+    if (target.endsWith("new-parallel-a.txt") || target.endsWith("new-parallel-b.txt")) {
+      activeWrites++;
+      peakWrites = Math.max(peakWrites, activeWrites);
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      try { return await originalReadFile(...args); }
+      finally { activeWrites--; }
+    }
+    return originalReadFile(...args);
+  };
+
+  try {
+    const result = await runAgent("create two new files", [], {
+      cwd: workspace,
+      baseURL: "https://example.test/v1",
+      apiKey: "k",
+    });
+    assert.equal(result.text, "Created both new files.");
+    assert.ok(peakWrites >= 2, "distinct new-file writes should run concurrently");
+    assert.equal(fs.readFileSync(path.join(workspace, "new-parallel-a.txt"), "utf8"), "alpha");
+    assert.equal(fs.readFileSync(path.join(workspace, "new-parallel-b.txt"), "utf8"), "beta");
+  } finally {
+    (fsp as any).readFile = originalReadFile;
+  }
+});
+
+test("Agent re-enters the loop so the model sees approved out-of-workspace write results", async () => {
+  const target = path.join(sandbox, "approved-context.txt");
+  const script = scriptModel([
+    toolCall("outside-write", "write_file", { filePath: target, content: "external payload" }),
+    text("Waiting for approval."),
+    text("Verified external write succeeded."),
+  ]);
+
+  const result = await runAgent("write outside workspace", [], {
+    cwd: workspace,
+    baseURL: "https://example.test/v1",
+    apiKey: "k",
+    onPermissionRequest: async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return "allow";
+    },
+  });
+
+  assert.equal(fs.readFileSync(target, "utf8"), "external payload");
+  assert.equal(result.text, "Verified external write succeeded.");
+  const lastRequestMessages = script.requests[2].messages;
+  const approvalMsg = lastRequestMessages.find(
+    (m: any) => m.role === "user" && typeof m.content === "string" && m.content.includes("approved and executed")
+  );
+  assert.ok(approvalMsg, "Model must receive the approval outcome as a user observation before finishing");
+});
