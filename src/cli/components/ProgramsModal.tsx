@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Box, Text, useInput } from "ink";
 import { theme } from "../theme";
 import { getAllPrograms, programTelemetry, type ProgramRunRecord } from "../../core/programs";
@@ -29,11 +29,18 @@ export function ProgramsModal({
   const programs = getAllPrograms();
   const [tab, setTab] = useState<"roster" | "telemetry">("roster");
   const [selectedIndex, setSelectedIndex] = useState(0);
+  const [, setTick] = useState(0);
   const models = loadSubagentModels();
   const stats = programTelemetry.getStats();
   const runs = programTelemetry.getRuns();
 
   const activePrograms = programTelemetry.getActiveRuns().map((r) => r.programId);
+
+  useEffect(() => {
+    if (tab !== "telemetry" && activePrograms.length === 0) return;
+    const timer = setInterval(() => setTick((t) => (t + 1) % 10_000), 400);
+    return () => clearInterval(timer);
+  }, [tab, activePrograms.length]);
 
   useInput((input, key) => {
     if (key.escape || input === "q" || (key.ctrl && input === "c")) {
@@ -214,12 +221,22 @@ export function ProgramsModal({
                     <Box flexDirection="column" marginTop={1}>
                       <KeyValue k="assigned model" v={selectedRun.model} width={w} />
                       <KeyValue k="role" v={selectedRun.role} width={w} />
+                      {selectedRun.step !== undefined ? (
+                        <KeyValue
+                          k="step"
+                          v={`${selectedRun.step}${selectedRun.maxSteps ? ` / ${selectedRun.maxSteps}` : ""}`}
+                          width={w}
+                        />
+                      ) : null}
+                      {selectedRun.currentAction ? (
+                        <KeyValue k="current action" v={selectedRun.currentAction} width={w} />
+                      ) : null}
                       <KeyValue
                         k="duration"
                         v={
                           selectedRun.durationMs !== undefined
                             ? `${(selectedRun.durationMs / 1000).toFixed(1)}s`
-                            : "in progress…"
+                            : `${((Date.now() - selectedRun.startedAt) / 1000).toFixed(1)}s`
                         }
                         width={w}
                       />
@@ -229,6 +246,30 @@ export function ProgramsModal({
                         width={w}
                       />
                     </Box>
+
+                    {selectedRun.thinkingPreview ? (
+                      <Box flexDirection="column" marginTop={1}>
+                        <Text bold color={theme.accent}>
+                          LIVE THINKING:
+                        </Text>
+                        <Text color={theme.secondary} wrap="wrap">
+                          {fit(selectedRun.thinkingPreview, w * 2)}
+                        </Text>
+                      </Box>
+                    ) : null}
+
+                    {selectedRun.recentEvents && selectedRun.recentEvents.length > 0 ? (
+                      <Box flexDirection="column" marginTop={1}>
+                        <Text bold color={theme.accent}>
+                          ACTIVITY STREAM:
+                        </Text>
+                        {selectedRun.recentEvents.slice(-5).map((ev, idx) => (
+                          <Text key={idx} color={theme.muted} wrap="truncate-end">
+                            {ev.kind === "tool" ? `  ▸ ${ev.summary}` : `  · ${ev.summary}`}
+                          </Text>
+                        ))}
+                      </Box>
+                    ) : null}
 
                     <Box flexDirection="column" marginTop={1}>
                       <Text bold color={theme.accent}>

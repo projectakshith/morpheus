@@ -9,6 +9,7 @@ import { groupEditsByFile } from "./DiffModal";
 import { AVAILABLE_MODELS } from "./ModelSelector";
 import { formatTokens } from "./ui/kit";
 import { providerOf } from "../providers";
+import { SubagentPanel } from "./SubagentPanel";
 
 export interface SessionRailProps {
   width: number;
@@ -23,48 +24,6 @@ export interface SessionRailProps {
   usage?: TokenUsage;
   threads: Thread[];
   fileEdits: FileEditRecord[];
-}
-
-interface SubagentItem {
-  id: string;
-  label: string;
-  task: string;
-  running: boolean;
-  failed: boolean;
-}
-
-function extractSubagents(thread?: Thread): SubagentItem[] {
-  if (!thread) return [];
-  const items: SubagentItem[] = [];
-  for (const step of thread.steps) {
-    if (step.type !== "tool" || step.name !== "delegate_tasks") continue;
-    const rawTasks = Array.isArray(step.args?.tasks) ? step.args.tasks : [];
-    if (rawTasks.length === 0) {
-      items.push({
-        id: step.id,
-        label: "worker",
-        task: "delegated task",
-        running: Boolean(step.isRunning),
-        failed: Boolean(step.isError),
-      });
-      continue;
-    }
-    rawTasks.forEach((entry, idx) => {
-      const obj = (entry && typeof entry === "object" ? entry : {}) as Record<string, unknown>;
-      const program = typeof obj.program === "string" ? obj.program : "";
-      const role = typeof obj.role === "string" ? obj.role : "";
-      const label = program || role || "worker";
-      const task = typeof obj.task === "string" ? obj.task.replace(/\s+/g, " ").trim() : "";
-      items.push({
-        id: `${step.id}_${idx}`,
-        label,
-        task,
-        running: Boolean(step.isRunning),
-        failed: Boolean(step.isError),
-      });
-    });
-  }
-  return items.slice(-5);
 }
 
 function parseRemainingPct(value: unknown): number | null {
@@ -156,7 +115,6 @@ export function SessionRail({
     ? "generating"
     : null;
 
-  const subagents = extractSubagents(latestThread);
   const editedFiles = groupEditsByFile(fileEdits, process.cwd()).slice(0, 5);
 
   // Context & Usage + Quota bars (pinned at bottom with uniform column alignment)
@@ -256,29 +214,7 @@ export function SessionRail({
       </Box>
 
       {/* Subagents */}
-      <Box height={1} width={innerW} overflow="hidden">
-        <Text color={theme.muted}>SUBAGENTS</Text>
-      </Box>
-      {subagents.length === 0 ? (
-        <Box height={1} width={innerW} overflow="hidden">
-          <Text color={theme.muted}>none active</Text>
-        </Box>
-      ) : (
-        subagents.map((sa) => {
-          const saDot = sa.running ? "●" : sa.failed ? "✕" : "✓";
-          const saColor = sa.running ? theme.accentBright : sa.failed ? theme.error : theme.success;
-          const desc = sa.task ? ` · ${sa.task}` : "";
-          return (
-            <Box key={sa.id} height={1} width={innerW} overflow="hidden">
-              <Text wrap="truncate-end">
-                <Text color={saColor}>{saDot} </Text>
-                <Text color={theme.text} bold={sa.running}>{sa.label}</Text>
-                {desc ? <Text color={theme.muted}>{truncateCells(desc, Math.max(4, innerW - cellWidth(sa.label) - 2))}</Text> : null}
-              </Text>
-            </Box>
-          );
-        })
-      )}
+      <SubagentPanel width={innerW} threads={threads} compact={height < 28} />
 
       {editedFiles.length > 0 ? (
         <>
