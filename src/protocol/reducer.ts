@@ -105,6 +105,16 @@ export function applyEvent(state: SessionSnapshot, event: MorpheusEvent): Sessio
       }));
       return next;
 
+    case "turn.route":
+      next.threads = updateThread(state, event.threadId, (t) => {
+        const base = (t.model || state.model).split(" → ")[0];
+        return {
+          ...t,
+          model: event.route === base ? base : `${base} → ${event.route}`,
+        };
+      });
+      return next;
+
     case "thinking.started":
       next.threads = updateThread(state, event.threadId, (t) => ({
         ...t,
@@ -158,6 +168,13 @@ export function applyEvent(state: SessionSnapshot, event: MorpheusEvent): Sessio
       }));
       return next;
     }
+
+    case "turn.retry":
+      next.threads = updateThread(state, event.threadId, (t) => ({
+        ...t,
+        retryState: event.retryState,
+      }));
+      return next;
 
     case "tool.started":
       next.threads = updateThread(state, event.threadId, (t) => ({

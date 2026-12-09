@@ -100,3 +100,14 @@ test("parseRetryAfterMs handles seconds, dates, and junk", () => {
   assert.equal(parseRetryAfterMs("soon"), undefined);
   assert.equal(parseRetryAfterMs(null), undefined);
 });
+
+test("Operator throws on truncated SSE stream missing [DONE] and finish_reason", async () => {
+  mockFetch([
+    () =>
+      new Response(
+        `data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: "thinking..." } }] })}\n\n`,
+        { status: 200, headers: { "content-type": "text/event-stream" } }
+      ),
+  ]);
+  await assert.rejects(collectText(fastOperator()), /Stream ended before a terminal finish reason or \[DONE\] marker/);
+});

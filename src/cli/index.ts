@@ -30,7 +30,7 @@ export async function runCLI(args: string[] = process.argv.slice(2)): Promise<vo
       maxSteps: parsed.maxSteps,
       resumeSessionId: parsed.resumeSessionId,
     }),
-    { alternateScreen: true }
+    { alternateScreen: true, incrementalRendering: true }
   );
 
   await waitUntilExit();

@@ -30,6 +30,7 @@ export interface Thread {
   durationMs?: number;
   model?: string;
   refusals?: RefusalRecord[];
+  retryState?: { attempt: number; retryAt: number; error: string } | null;
 }
 
 export interface FileEditRecord {

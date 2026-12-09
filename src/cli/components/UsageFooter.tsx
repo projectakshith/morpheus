@@ -125,7 +125,7 @@ export function UsageFooter({
   elapsedSeconds?: number;
   editCount?: number;
 }) {
-  const category = isLocal ? "local" : providerOf(model, AVAILABLE_MODELS);
+  const category = isLocal ? "local" : providerOf(model, AVAILABLE_MODELS as Array<{ id: string; category: any }>);
   const provider = category === "cloud" ? "openrouter" : category;
   const [quota, setQuota] = useState<{ key: string; text: string; details?: Record<string, unknown> } | null>(null);
   const key = `${baseURL}:${provider}`;

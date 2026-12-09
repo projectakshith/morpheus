@@ -389,11 +389,12 @@ export function buildThreadFeedLines({
           const cappedLines = rawThinkLines.slice(-10);
           const hiddenCount = rawThinkLines.length - cappedLines.length;
           if (hiddenCount > 0) {
-            const hidText = `  │ ... [${hiddenCount} earlier lines]`;
+            const hidText = `  │ ... [${hiddenCount} earlier lines · click or /thinking for full]`;
             lines.push({
               id: `${step.id}_think_hidden`,
               threadId: thread.id,
               stepId: step.id,
+              thinkingThreadId: thread.id,
               node: (
                 <Text wrap="truncate-end">
                   <Text color={theme.borderSubtle}>{hidText}</Text>
@@ -794,6 +795,42 @@ export function buildThreadFeedLines({
           </Text>
         ),
       });
+    } else if (thread.status === "running" && thread.retryState) {
+      const remaining = Math.max(0, Math.ceil((thread.retryState.retryAt - Date.now()) / 1000));
+      const rawErr = thread.retryState.error
+        .replace(/^\[Upstream Error\]\s*/i, "")
+        .replace(/^Upstream error \([^)]+\):\s*/i, "")
+        .replace(/\s+/g, " ")
+        .trim();
+      const cleanErr = /<!doctype\s+html|<html/i.test(rawErr)
+        ? `${rawErr.match(/^\[Operator HTTP \d+\]/)?.[0] ?? "Gateway"} temporary error (HTML error page)`
+        : rawErr;
+      const headText = `  ↻ retrying in ${remaining}s (attempt ${thread.retryState.attempt}) · esc to cancel`;
+      lines.push({
+        id: `${thread.id}_retry_head`,
+        threadId: thread.id,
+        node: (
+          <Text wrap="truncate-end">
+            <Text color={theme.diffRemove} bold>{headText}</Text>
+            {" ".repeat(Math.max(0, leftWidth - visibleLength(headText)))}
+          </Text>
+        ),
+      });
+      if (cleanErr) {
+        for (const [wIdx, wLine] of wrapLine(cleanErr, Math.max(16, maxLineWidth - 4)).slice(0, 4).entries()) {
+          const errLine = `    ${wLine}`;
+          lines.push({
+            id: `${thread.id}_retry_err_${wIdx}`,
+            threadId: thread.id,
+            node: (
+              <Text wrap="truncate-end">
+                <Text color={theme.diffRemove}>{errLine}</Text>
+                {" ".repeat(Math.max(0, leftWidth - visibleLength(errLine)))}
+              </Text>
+            ),
+          });
+        }
+      }
     } else if (thread.status === "running") {
       const rawSec = ((Date.now() - (thread.startTime || Date.now())) / 1000).toFixed(1);
 

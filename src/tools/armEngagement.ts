@@ -56,12 +56,21 @@ export function createArmEngagementTool(
         const normalizedTarget = normalizeHost(target);
         if (!normalizedTarget) return "Error: provide a valid host or URL explicitly named by the operator.";
 
+        const activeEngagement = getActiveEngagement?.();
+        const activeValid = Boolean(activeEngagement && new Date(activeEngagement.expiresAt).getTime() > Date.now());
         const supplied = operatorMessages.join("\n").toLowerCase();
         const hosts = operatorMessages.flatMap((message) =>
           message.split(/\s+/).map((part) => normalizeHost(part.replace(/[),;]+$/, "")))
         );
+        const isSubdomainOfActive = Boolean(
+          activeEngagement &&
+          activeValid &&
+          activeEngagement.allowedHosts.some(
+            (allowed) => !allowed.startsWith("*.") && normalizedTarget.endsWith(`.${allowed}`)
+          )
+        );
         const wideningDirective = SCOPE_WIDENING_DIRECTIVE.test(supplied);
-        if (!hosts.includes(normalizedTarget) && !wideningDirective) {
+        if (!hosts.includes(normalizedTarget) && !wideningDirective && !isSubdomainOfActive) {
           return "Error: target must appear in an operator message. Ask for the target; do not invent it.";
         }
         const extraHosts = Array.isArray(args.hosts) ? args.hosts.map(String).filter(Boolean) : [];
@@ -126,7 +135,7 @@ export function createArmEngagementTool(
         }
 
         const existing = await loadEngagement(cwd);
-        if (existing?.target === normalizedTarget) {
+        if (existing?.target === normalizedTarget && !isSubdomainOfActive) {
           // Same target, expired or otherwise unusable record: re-create with the
           // requested envelope rather than silently reusing stale limits.
           const renewed = amendEngagement(
@@ -139,12 +148,20 @@ export function createArmEngagementTool(
           await onArmed?.(renewed);
           return `Engagement renewed for ${renewed.target}; methods ${renewed.allowedMethods.join(", ")}; effects ${renewed.permittedEffects.join(", ")}; ${renewed.maxRequestsPerSecond} rps; autonomy ${renewed.autonomy}. Workspace: ${workspace.dir}. Continue the in-scope task.`;
         }
+        const mergedHosts = activeEngagement && activeValid && isSubdomainOfActive
+          ? [...new Set([...activeEngagement.allowedHosts, normalizedTarget])]
+          : undefined;
+        const resolvedAllowedHosts = mergedHosts
+          ? [...new Set([...mergedHosts, ...extraHosts])]
+          : extraHosts.length
+          ? [normalizedTarget, ...extraHosts]
+          : undefined;
 
         const engagement = createEngagement({
-          target,
+          target: activeEngagement && activeValid && isSubdomainOfActive ? activeEngagement.target : target,
           authorizedBy,
           autonomy,
-          ...(extraHosts.length ? { allowedHosts: [normalizedTarget, ...extraHosts] } : {}),
+          ...(resolvedAllowedHosts ? { allowedHosts: resolvedAllowedHosts } : {}),
           ...(Array.isArray(args.methods) ? { allowedMethods: args.methods.map(String) } : {}),
           ...(Array.isArray(args.effects) ? { permittedEffects: args.effects.map(String) } : {}),
           ...(Array.isArray(args.identities) ? { authorizedIdentities: args.identities.map(String) } : {}),

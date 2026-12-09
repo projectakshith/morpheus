@@ -1127,8 +1127,15 @@ function detailedCardLines(
   } else if (card.body.type === "code" && card.body.lines[0]) {
     preview = { text: card.body.lines[0], color: theme.text };
   } else if (card.body.type === "diff") {
-    const changed = card.body.rows.find((line) => line.kind === "add" || line.kind === "del");
-    if (changed) preview = { text: changed.text, color: changed.kind === "add" ? theme.diffAdd : theme.diffRemove };
+    const changed =
+      card.body.rows.find((line) => line.kind === "add") ??
+      card.body.rows.find((line) => line.kind === "del");
+    if (changed) {
+      preview = {
+        text: `${changed.kind === "add" ? "+" : "-"} ${changed.text}`,
+        color: changed.kind === "add" ? theme.diffAdd : theme.muted,
+      };
+    }
   } else if (card.body.type === "seraph" && card.body.hits[0]) {
     const hit = card.body.hits[0];
     preview = { text: `◈ 1 ${shortSymbol(hit.symbol || hit.path)}  ${hit.path}:${hit.startLine}-${hit.endLine}`, color: theme.accentBright };
@@ -1220,18 +1227,39 @@ function detailedActivityLines(
     const stats = `${thread.status} · ${toolStats}`;
 
     if (!isOpen) {
-      const prefix = `  ▸ ${sGlyph} `;
-      const statusWidth = Math.min(31, Math.max(12, width - 14));
-      const statusLabelWidth = Math.min(10, statusWidth - 2);
-      const statsColumn = `${thread.status.padEnd(statusLabelWidth)}${truncateCells(toolStats, statusWidth - statusLabelWidth).padStart(statusWidth - statusLabelWidth)}`;
-      const titleRoom = Math.max(4, width - cellWidth(prefix) - statusWidth - 1);
-      const title = truncateCells(`TASK ${thread.index} · ${taskLabel}`, titleRoom);
-      const gap = Math.max(1, width - cellWidth(prefix) - cellWidth(title) - statusWidth);
+      const numTag = `#${thread.index}`.padEnd(5);
+      const statusWord =
+        thread.status === "aborted"
+          ? "stopped"
+          : thread.status === "completed"
+            ? "done"
+            : thread.status;
+      const countText = errors > 0
+        ? `${tools.length}t · ${errors}err`
+        : tools.length > 0
+          ? `${tools.length}t`
+          : "";
+      const rightMeta = countText ? `${countText}  ${statusWord}` : statusWord;
+      const metaColWidth = Math.max(8, Math.min(20, rightMeta.length));
+      const prefix = `  ${sGlyph} `;
+      const titleRoom = Math.max(6, width - cellWidth(prefix) - numTag.length - metaColWidth - 3);
+      const title = truncateCells(taskLabel, titleRoom);
+      const gap = Math.max(2, width - cellWidth(prefix) - numTag.length - cellWidth(title) - cellWidth(rightMeta));
+      const isDim = (thread.status === "aborted" || thread.status === "completed") && tools.length === 0;
+      const titleColor = isDim ? theme.muted : theme.text;
+      const metaColor = errors > 0
+        ? theme.diffRemove
+        : thread.status === "running"
+          ? theme.accentBright
+          : isDim
+            ? theme.border
+            : theme.muted;
       lines.push(row(`activity_turn_${thread.id}`, [
-        { text: prefix, color: sColor },
-        { text: title, color: theme.secondary },
+        { text: prefix, color: isDim ? theme.muted : sColor },
+        { text: numTag, color: theme.muted },
+        { text: title, color: titleColor },
         { text: " ".repeat(gap) },
-        { text: statsColumn, color: errors ? theme.error : theme.muted },
+        { text: rightMeta, color: metaColor },
       ], width, { threadId: toggleId }, theme.bg));
       continue;
     }

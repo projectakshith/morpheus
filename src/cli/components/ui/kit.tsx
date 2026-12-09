@@ -103,7 +103,7 @@ export function HintLine({ hints }: { hints: Hint[] }) {
   return (
     <Text wrap="truncate-end">
       {hints.map((h, i) => (
-        <Text key={h.keys}>
+        <Text key={`${i}:${h.keys}`}>
           {i > 0 ? <Text color={theme.border}>{"   "}</Text> : null}
           <Text color={theme.secondary}>{h.keys}</Text>
           <Text color={theme.muted}>{` ${h.label}`}</Text>

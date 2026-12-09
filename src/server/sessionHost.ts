@@ -5,6 +5,7 @@ import type { SessionData } from "../core/session";
 import { canonicalizeTaskState, restoreSessionHistory, identifyMessages, type TaskState, type HistoryCheckpoint } from "../core/history";
 import { generateSessionId } from "../core/session";
 import { randomUUID } from "node:crypto";
+import { backgroundTasks } from "../core/backgroundTasks";
 import { PLACEHOLDER_TITLE, isTrivialPrompt, promptTitle, type TitleSource } from "../core/sessionTitle";
 import { getGitInfo } from "../core/context";
 import { isToolError } from "../utils/errors";
@@ -130,12 +131,13 @@ export class SessionHost {
       threads: (data?.threads ?? []).map((t) => {
         const hasRunningStep = t.steps.some((s) => s.isRunning);
         const needsStatusReset = t.status === "running" || t.status === "queued";
-        if (!needsStatusReset && !hasRunningStep && !t.isStreaming) return t;
+        if (!needsStatusReset && !hasRunningStep && !t.isStreaming && !t.retryState) return t;
         const endAt = t.durationMs ? t.startTime + t.durationMs : data?.updatedAt ?? now;
         return {
           ...t,
           ...(needsStatusReset ? { status: "aborted" as const } : {}),
           isStreaming: false,
+          retryState: null,
           steps: hasRunningStep
             ? t.steps.map((s) =>
                 s.isRunning
@@ -437,6 +439,7 @@ export class SessionHost {
   dispose(): void {
     this.disposed = true;
     this.abort();
+    backgroundTasks.killSession(this.state.id);
     this.listeners.clear();
   }
 
@@ -556,6 +559,7 @@ export class SessionHost {
     }
 
     let thinkingId: string | null = null;
+    let activeRoute: string | null = null;
     const endThinking = () => {
       if (!thinkingId) return;
       this.emit({ type: "thinking.ended", threadId, stepId: thinkingId });
@@ -653,6 +657,26 @@ export class SessionHost {
         onStepStart: (step) => {
           this.emit({ type: "step.started", threadId, step });
           if (!thinkingId) startThinking();
+        },
+        onRetry: (info) => {
+          if (info) endThinking();
+          this.emit({
+            type: "turn.retry",
+            threadId,
+            retryState: info ? { attempt: info.attempt, retryAt: Date.now() + info.delayMs, error: info.error } : null,
+          });
+        },
+        onRouteChange: ({ route, failoverFrom }) => {
+          this.emit({ type: "turn.route", threadId, route, failoverFrom });
+          if (failoverFrom && failoverFrom.length > 0) {
+            this.emit({
+              type: "narration",
+              threadId,
+              stepId: uid("note"),
+              text: `[route failover] ${failoverFrom.join(", ")} -> ${route}`,
+            });
+          }
+          activeRoute = route;
         },
         onReasoningDelta: (delta) => {
           const stepId = thinkingId ?? startThinking();

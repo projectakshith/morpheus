@@ -6,6 +6,7 @@ import type {
   TokenUsage,
 } from "../core/types";
 import { resolveModelContext as lookupModelContext } from "./modelContext";
+import { parseDsmlToolCalls } from "../utils/toolExtraction";
 
 export interface OperatorConfig {
   apiKey?: string;
@@ -27,15 +28,19 @@ export interface RequestDiagnostic {
   finishReason?: string; usage?: TokenUsage;
   httpStatus?: number; retryCount: number; firstEventMs?: number;
   errorCategory?: "http" | "transport" | "aborted" | "stream";
+  route?: string;
+  failoverFrom?: string[];
 }
 
 export interface StreamEvent {
-  type: "text" | "reasoning" | "tool_call" | "usage" | "finish";
+  type: "text" | "reasoning" | "tool_call" | "usage" | "finish" | "route";
   text?: string;
   reasoning?: string;
   toolCall?: ToolCall;
   usage?: TokenUsage;
   finishReason?: string;
+  route?: string;
+  failoverFrom?: string[];
 }
 
 export interface ChatStreamOptions {
@@ -221,34 +226,41 @@ export class Operator {
     this.reasoningEffort = config.reasoningEffort || process.env.MORPHEUS_REASONING_EFFORT;
     this.onRequestDiagnostic = config.onRequestDiagnostic;
 
+    const isLocalModelPrefix = Boolean(config.model && /^(local|ollama)\//i.test(config.model));
+
     /* Differentiate Neo router proxy on port 8787 from local Ollama */
     const isNeo = Boolean(
-      (config.baseURL && config.baseURL.includes("8787")) ||
-        (process.env.MORPHEUS_BASE_URL && process.env.MORPHEUS_BASE_URL.includes("8787"))
+      !isLocalModelPrefix &&
+        ((config.baseURL && config.baseURL.includes("8787")) ||
+          (process.env.MORPHEUS_BASE_URL && process.env.MORPHEUS_BASE_URL.includes("8787")))
     );
 
     const isLocalConfig =
-      !isNeo &&
-      (Boolean(config.isLocal) ||
-        process.env.MORPHEUS_LOCAL === "true" ||
-        Boolean(
-          config.baseURL &&
-            (config.baseURL.includes("11434") ||
-              (config.baseURL.includes("localhost") && !config.baseURL.includes("8787")))
-        ) ||
-        Boolean(
-          process.env.MORPHEUS_BASE_URL &&
-            (process.env.MORPHEUS_BASE_URL.includes("11434") ||
-              (process.env.MORPHEUS_BASE_URL.includes("localhost") && !process.env.MORPHEUS_BASE_URL.includes("8787")))
-        ));
+      isLocalModelPrefix ||
+      (!isNeo &&
+        (Boolean(config.isLocal) ||
+          process.env.MORPHEUS_LOCAL === "true" ||
+          Boolean(
+            config.baseURL &&
+              (config.baseURL.includes("11434") ||
+                (config.baseURL.includes("localhost") && !config.baseURL.includes("8787")))
+          ) ||
+          Boolean(
+            process.env.MORPHEUS_BASE_URL &&
+              (process.env.MORPHEUS_BASE_URL.includes("11434") ||
+                (process.env.MORPHEUS_BASE_URL.includes("localhost") && !process.env.MORPHEUS_BASE_URL.includes("8787")))
+          )));
 
     this.isLocal = isLocalConfig;
 
     if (this.isLocal) {
-      this.baseURL =
-        config.baseURL ||
-        process.env.MORPHEUS_BASE_URL ||
-        "http://localhost:11434/v1";
+      const explicitLocalUrl =
+        config.baseURL && (config.baseURL.includes("11434") || config.baseURL.includes("localhost"))
+          ? config.baseURL
+          : process.env.MORPHEUS_BASE_URL && (process.env.MORPHEUS_BASE_URL.includes("11434") || process.env.MORPHEUS_BASE_URL.includes("localhost"))
+          ? process.env.MORPHEUS_BASE_URL
+          : undefined;
+      this.baseURL = explicitLocalUrl || "http://127.0.0.1:11434/v1";
 
       this.apiKey =
         config.apiKey ||
@@ -364,12 +376,18 @@ export class Operator {
     let outcome: RequestDiagnostic["outcome"] = "aborted";
     let finishReason: string | undefined;
     let usage: TokenUsage | undefined;
+    let route: string | undefined;
+    let failoverFrom: string[] | undefined;
     const metrics: { httpStatus?: number; retryCount: number; firstEventMs?: number; errorCategory?: RequestDiagnostic["errorCategory"] } = { retryCount: 0 };
     try {
       for await (const event of this.chatStreamInner(options, requestId, metrics)) {
         if (metrics.firstEventMs === undefined && (event.type === "text" || event.type === "reasoning" || event.type === "tool_call")) metrics.firstEventMs = Math.max(0, Date.now() - started);
         if (event.type === "finish") finishReason = event.finishReason;
         if (event.type === "usage") usage = event.usage;
+        if (event.type === "route" && event.route) {
+          route = event.route;
+          failoverFrom = event.failoverFrom;
+        }
         yield event;
       }
       outcome = options.abortSignal?.aborted ? "aborted" : "completed";
@@ -379,7 +397,7 @@ export class Operator {
       throw error;
     } finally {
       try {
-        await this.onRequestDiagnostic?.({ requestId, model: this.model, messageCount: options.messages.length, toolCount: Array.isArray(options.tools) ? options.tools.length : Object.keys(options.tools ?? {}).length, durationMs: Math.max(0, Date.now() - started), outcome, finishReason, usage, ...metrics });
+        await this.onRequestDiagnostic?.({ requestId, model: this.model, messageCount: options.messages.length, toolCount: Array.isArray(options.tools) ? options.tools.length : Object.keys(options.tools ?? {}).length, durationMs: Math.max(0, Date.now() - started), outcome, finishReason, usage, ...(route ? { route } : {}), ...(failoverFrom?.length ? { failoverFrom } : {}), ...metrics });
       } catch { /* Diagnostics must not interrupt a model request. */ }
     }
   }
@@ -388,9 +406,9 @@ export class Operator {
     const rawMessages = formatMessagesForPayload(options.messages, options.system);
 
     const effort = options.reasoningEffort ?? this.reasoningEffort;
-
+    const requestModel = this.isLocal ? this.model.replace(/^(local|ollama)\//i, "") : this.model;
     const payload: Record<string, unknown> = {
-      model: this.model,
+      model: requestModel,
       messages: rawMessages,
       stream: true,
       max_tokens: Math.min(options.maxTokens ?? Infinity, this.getCompletionTokenLimit()),
@@ -407,7 +425,7 @@ export class Operator {
     const formattedTools = formatToolsForPayload(options.tools);
     if (formattedTools) {
       payload.tools = formattedTools;
-      payload.parallel_tool_calls = false;
+      payload.parallel_tool_calls = true;
     }
     const promptCacheKey = options.promptCacheKey ?? this.promptCacheKey;
     const isNeoProxy = /(?:localhost|127\.0\.0\.1):8787(?:\/|$)/.test(this.baseURL);
@@ -444,6 +462,59 @@ export class Operator {
     const toolCallsByIndex = new Map<number, AccumulatedToolCall>();
     let lastFinishReason: string | undefined;
     let usageSeen = false;
+    let dsmlBuf = "";
+    let inDsml = false;
+    const hasTools = Boolean(formattedTools && formattedTools.length > 0);
+    const DSML_OPEN_RE = /<[｜|]DSML[｜|]/;
+    const DSML_CLOSE_RE = /<\/[｜|]DSML[｜|]\s*(?:calls|function_calls)>/;
+
+    const processTextChunk = (chunk: string, flush = false): StreamEvent[] => {
+      const out: StreamEvent[] = [];
+      dsmlBuf += chunk;
+      while (dsmlBuf.length > 0) {
+        if (!inDsml) {
+          const m = DSML_OPEN_RE.exec(dsmlBuf);
+          if (!m) {
+            const keep = flush ? 0 : Math.min(dsmlBuf.length, 8);
+            const emitLen = dsmlBuf.length - keep;
+            if (emitLen > 0) {
+              out.push({ type: "text", text: dsmlBuf.slice(0, emitLen) });
+              dsmlBuf = dsmlBuf.slice(emitLen);
+            }
+            break;
+          }
+          if (m.index > 0) {
+            out.push({ type: "text", text: dsmlBuf.slice(0, m.index) });
+          }
+          dsmlBuf = dsmlBuf.slice(m.index);
+          inDsml = true;
+        } else {
+          const closeMatch = DSML_CLOSE_RE.exec(dsmlBuf);
+          if (!closeMatch) {
+            if (flush) {
+              if (hasTools) {
+                for (const tc of parseDsmlToolCalls(dsmlBuf)) {
+                  out.push({ type: "tool_call", toolCall: tc });
+                }
+              }
+              dsmlBuf = "";
+              inDsml = false;
+            }
+            break;
+          }
+          const endIdx = closeMatch.index + closeMatch[0].length;
+          const block = dsmlBuf.slice(0, endIdx);
+          if (hasTools) {
+            for (const tc of parseDsmlToolCalls(block)) {
+              out.push({ type: "tool_call", toolCall: tc });
+            }
+          }
+          dsmlBuf = dsmlBuf.slice(endIdx);
+          inDsml = false;
+        }
+      }
+      return out;
+    };
 
     try {
       stream: while (true) {
@@ -462,6 +533,7 @@ export class Operator {
 
           const dataStr = trimmed.slice(5).trim();
           if (dataStr === "[DONE]") {
+            for (const ev of processTextChunk("", true)) yield ev;
             if (!lastFinishReason && toolCallsByIndex.size === 0) lastFinishReason = "stop";
             break stream;
           }
@@ -479,6 +551,16 @@ export class Operator {
                 ? parsed.error
                 : parsed.error.message || JSON.stringify(parsed.error);
             throw new Error(`[Upstream Error] ${errorMsg}`);
+          }
+
+          if (typeof parsed.x_neo_route === "string" && parsed.x_neo_route.trim()) {
+            yield {
+              type: "route",
+              route: parsed.x_neo_route.trim(),
+              ...(Array.isArray(parsed.x_neo_failover_from) && parsed.x_neo_failover_from.length > 0
+                ? { failoverFrom: parsed.x_neo_failover_from.filter((v: unknown): v is string => typeof v === "string") }
+                : {}),
+            };
           }
 
           if (parsed.usage) {
@@ -507,7 +589,9 @@ export class Operator {
           const delta = choice.delta;
           if (delta) {
             if (delta.content) {
-              yield { type: "text", text: delta.content };
+              for (const ev of processTextChunk(delta.content)) {
+                yield ev;
+              }
             }
 
             const reasoningDelta = delta.reasoning || delta.reasoning_content;

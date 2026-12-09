@@ -202,6 +202,8 @@ export interface AgentOptions {
   abortSignal?: AbortSignal;
   findings?: Finding[];
   onStepStart?: (stepNumber: number) => void;
+  onRetry?: (info: { attempt: number; delayMs: number; error: string } | null) => void;
+  onRouteChange?: (info: { route: string; failoverFrom?: string[] }) => void;
   onTextDelta?: (delta: string) => void;
   onReasoningDelta?: (delta: string) => void;
   onToolCall?: (toolName: string, args: Record<string, unknown>, callId?: string) => void;

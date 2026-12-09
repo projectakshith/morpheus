@@ -1,7 +1,7 @@
 import picocolors from "picocolors";
 const pc = picocolors.createColors(true);
 import { highlightCode } from "./highlight";
-import { cellWidth } from "../display/cells";
+import { cellWidth, truncateCells } from "../display/cells";
 import { glyphs, getGlyphMode } from "./glyphs";
 import { theme } from "./theme";
 import { previewMermaid } from "./mermaid";
@@ -464,8 +464,13 @@ export class MarkdownFormatter {
    * Pads formatted text with trailing spaces to match target visible terminal cell width.
    */
   padCell(formatted: string, targetWidth: number): string {
-    const vLen = this.visibleLength(formatted);
+    let fitted = formatted;
+    let vLen = this.visibleLength(fitted);
+    if (vLen > targetWidth) {
+      fitted = truncateCells(fitted, targetWidth);
+      vLen = this.visibleLength(fitted);
+    }
     const pad = Math.max(0, targetWidth - vLen);
-    return formatted + " ".repeat(pad);
+    return fitted + " ".repeat(pad);
   }
 }
