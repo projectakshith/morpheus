@@ -79,11 +79,11 @@ export function resolveSubagentOptions(
     Number.isSafeInteger(value) && value! > 0 ? Math.min(value!, maximum) : fallback;
   return {
     enabled: options.enabled ?? DEFAULT_POLICY.enabled,
-    maxParallel: bounded(options.maxParallel, DEFAULT_POLICY.maxParallel, 6),
-    maxTasksPerRun: bounded(options.maxTasksPerRun, DEFAULT_POLICY.maxTasksPerRun, 16),
-    maxTokensPerAgent: bounded(options.maxTokensPerAgent, DEFAULT_POLICY.maxTokensPerAgent, 120_000),
-    maxTotalTokens: bounded(options.maxTotalTokens, DEFAULT_POLICY.maxTotalTokens, 400_000),
-    maxStepsPerAgent: bounded(options.maxStepsPerAgent, DEFAULT_POLICY.maxStepsPerAgent, 24),
+    maxParallel: bounded(options.maxParallel, DEFAULT_POLICY.maxParallel, 4),
+    maxTasksPerRun: bounded(options.maxTasksPerRun, DEFAULT_POLICY.maxTasksPerRun, 12),
+    maxTokensPerAgent: bounded(options.maxTokensPerAgent, DEFAULT_POLICY.maxTokensPerAgent, 100_000),
+    maxTotalTokens: bounded(options.maxTotalTokens, DEFAULT_POLICY.maxTotalTokens, 300_000),
+    maxStepsPerAgent: bounded(options.maxStepsPerAgent, DEFAULT_POLICY.maxStepsPerAgent, 20),
     models: options.models,
   };
 }

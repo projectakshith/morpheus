@@ -484,7 +484,9 @@ export async function runAgent(
         accumulateModelUsage(input.model, result.usage);
       }
       return result;
-    }, () => Math.max(0, explorationTokenBudget - promptTokens - completionTokens - reservedWorkerTokens),
+    }, () => options.maxTotalTokens !== undefined
+      ? Math.max(0, explorationTokenBudget - promptTokens - completionTokens - reservedWorkerTokens)
+      : Number.MAX_SAFE_INTEGER,
       securityMode ? undefined : createWorkerRoute(operator.getBaseURL(), operator.getModel(), prompt),
       async (paths, reason, signal) => {
         if (options.permissionMode === "fullAccess") return true;
@@ -747,11 +749,14 @@ export async function runAgent(
       options.onNarration?.(`[steering applied] ${note}`);
     }
 
-    /* Cached input is billed at a fraction of fresh input, so it counts at 10% toward the budget. */
+    /* Cached input is billed at a fraction of fresh input, so it counts at 10% toward the budget.
+     * Only enforce a cumulative token_budget stop when an explicit maxTotalTokens cap was set
+     * (e.g. autopilot/tests); interactive sessions are governed by maxSteps, context compaction,
+     * and stall/loop guards so large-context sessions are not cut off after a few steps. */
     const tokensUsed = Math.round(
       promptTokens - cachedInputTokens + cachedInputTokens * 0.1 + completionTokens + reservedWorkerTokens
     );
-    if (tokensUsed >= explorationTokenBudget) {
+    if (options.maxTotalTokens !== undefined && tokensUsed >= explorationTokenBudget) {
       loopStopReason = `The run used ${tokensUsed.toLocaleString()} tokens. Stopping exploration at the ${runTokenBudget.toLocaleString()} token budget so I can summarize what I found.`;
       stopReason = "token_budget";
       break;
