@@ -6,6 +6,7 @@ import type {
   TokenUsage,
 } from "../core/types";
 import { resolveModelContext as lookupModelContext } from "./modelContext";
+import { EndpointPool, loadEndpointPool, shouldRotate, type EndpointEntry } from "./pool";
 
 export interface OperatorConfig {
   apiKey?: string;
@@ -18,6 +19,8 @@ export interface OperatorConfig {
   maxRetries?: number;
   retryBaseDelayMs?: number;
   promptCacheKey?: string;
+  /** Round-robin endpoints. When absent, the pool is read from MORPHEUS_POOL / endpointPool in config.json. */
+  pool?: EndpointEntry[];
   onRequestDiagnostic?: (record: RequestDiagnostic) => void | Promise<void>;
 }
 
@@ -208,6 +211,7 @@ export class Operator {
   private maxRetries: number;
   private retryBaseDelayMs: number;
   private promptCacheKey?: string;
+  private pool: EndpointPool | null = null;
   private onRequestDiagnostic?: OperatorConfig["onRequestDiagnostic"];
 
   constructor(config: OperatorConfig = {}) {
@@ -284,6 +288,19 @@ export class Operator {
     }
 
     this.defaultHeaders = config.defaultHeaders || {};
+    this.pool = config.pool?.length ? new EndpointPool(config.pool) : loadEndpointPool();
+  }
+
+  /** Endpoint actually used for a request: pooled round-robin, else the configured single endpoint. */
+  private requestTarget(): { baseURL: string; apiKey: string; name?: string } {
+    const picked = this.pool?.pick(this.model) ?? null;
+    if (!picked) return { baseURL: this.baseURL, apiKey: this.apiKey };
+    return { baseURL: picked.baseURL, apiKey: picked.apiKey || this.apiKey, name: picked.name };
+  }
+
+  /** Which endpoints are configured and how each is behaving. */
+  poolStatus(): Array<{ name: string; served: number; failures: number; coolingDownMs: number; lastStatus?: number }> {
+    return this.pool?.snapshot() ?? [];
   }
 
   getModel(): string {
@@ -410,27 +427,49 @@ export class Operator {
       payload.parallel_tool_calls = false;
     }
     const promptCacheKey = options.promptCacheKey ?? this.promptCacheKey;
-    const isNeoProxy = /(?:localhost|127\.0\.0\.1):8787(?:\/|$)/.test(this.baseURL);
-    if (promptCacheKey && isNeoProxy) payload.prompt_cache_key = promptCacheKey;
 
-    const response = await this.fetchWithRetry(`${this.baseURL}/chat/completions`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": `Bearer ${this.apiKey}`,
-        "HTTP-Referer": "https://github.com/morpheus",
-        "X-Title": "Morpheus",
-        ...this.defaultHeaders,
-        ...(isNeoProxy ? { "X-Request-ID": requestId } : {}),
-        ...(effort ? { "X-Reasoning-Effort": effort } : {}),
-      },
-      body: JSON.stringify(payload),
-      signal: options.abortSignal,
-    }, () => { metrics.retryCount++; });
-    metrics.httpStatus = response.status;
+    /* Rotate across the pool: a throttled free tier cools down while the request
+     * that hit it is retried somewhere else, so one 429 no longer ends the turn. */
+    const maxRotations = this.pool ? Math.min(Math.max(this.pool.size, 1), 4) : 1;
+    let response: Response | undefined;
+    let errorText = "";
+    for (let attempt = 0; attempt < maxRotations; attempt++) {
+      const target = this.requestTarget();
+      const isNeoProxy = /(?:localhost|127\.0\.0\.1):8787(?:\/|$)/.test(target.baseURL);
+      if (promptCacheKey && isNeoProxy) payload.prompt_cache_key = promptCacheKey;
+      try {
+        response = await this.fetchWithRetry(`${target.baseURL}/chat/completions`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Authorization": `Bearer ${target.apiKey}`,
+            "HTTP-Referer": "https://github.com/morpheus",
+            "X-Title": "Morpheus",
+            ...this.defaultHeaders,
+            ...(isNeoProxy ? { "X-Request-ID": requestId } : {}),
+            ...(effort ? { "X-Reasoning-Effort": effort } : {}),
+          },
+          body: JSON.stringify(payload),
+          signal: options.abortSignal,
+        }, () => { metrics.retryCount++; });
+      } catch (error) {
+        if (!this.pool || !target.name) throw error;
+        this.pool.report(target.name, "network");
+        if (attempt + 1 >= maxRotations) throw error;
+        metrics.retryCount++;
+        continue;
+      }
+      metrics.httpStatus = response.status;
+      if (target.name) this.pool?.report(target.name, response.status);
+      if (response.ok || !this.pool || !shouldRotate(response.status)) break;
+      errorText = await response.text();
+      if (attempt + 1 >= maxRotations) break;
+      metrics.retryCount++;
+    }
 
+    if (!response) throw new Error("[Operator] No endpoint produced a response.");
     if (!response.ok) {
-      const errorText = await response.text();
+      if (!errorText) errorText = await response.text();
       throw new Error(`[Operator HTTP ${response.status}] ${errorText}`);
     }
 
