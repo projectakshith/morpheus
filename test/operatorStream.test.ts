@@ -1,6 +1,6 @@
 import test, { afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { Operator } from "../src/provider/operator";
+import { Operator, type RequestDiagnostic } from "../src/provider/operator";
 
 const realFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = realFetch; });
@@ -90,4 +90,36 @@ test("duplicate provider call IDs reject the whole batch", async () => {
   await assert.rejects(collect(sse([
     { choices: [{ delta: { tool_calls: [first, { ...first, index: 1 }] }, finish_reason: "tool_calls" }] },
   ], true)), /Duplicate tool call ID/);
+});
+
+test("Neo route metadata and provider cache hits are recorded per request", async () => {
+  let diagnostic: RequestDiagnostic | undefined;
+  const reply = sse([
+    { x_neo_route: "example/served-model", choices: [{ delta: {} }] },
+    { choices: [{ delta: { content: "Done" }, finish_reason: "stop" }] },
+    { usage: { prompt_tokens: 12, completion_tokens: 1, total_tokens: 13, prompt_cache_hit_tokens: 8 } },
+  ], true);
+  reply.headers.set("x-request-id", "gateway-id");
+  let capturedBody: string | undefined;
+  globalThis.fetch = (async (_url, init) => {
+    capturedBody = String(init?.body);
+    return reply;
+  }) as typeof fetch;
+  const operator = new Operator({
+    baseURL: "https://gateway.test/v1",
+    model: "auto/model",
+    onRequestDiagnostic: record => { diagnostic = record; },
+  });
+
+  for await (const _event of operator.chatStream({ system: "Test instructions.", messages: [{ role: "user", content: "hi" }] })) {
+    // Consume the stream so its diagnostics are finalized.
+  }
+  assert.equal(diagnostic?.model, "auto/model");
+  assert.equal(diagnostic?.servedRoute, "example/served-model");
+  assert.equal(diagnostic?.gatewayRequestId, "gateway-id");
+  assert.equal(diagnostic?.usage?.cachedInputTokens, 8);
+  assert.ok(capturedBody);
+  assert.equal(diagnostic?.bodyBytes, Buffer.byteLength(capturedBody));
+  assert.equal(diagnostic?.systemBytes, Buffer.byteLength("Test instructions."));
+  assert.equal(diagnostic?.toolSchemaBytes, 0);
 });

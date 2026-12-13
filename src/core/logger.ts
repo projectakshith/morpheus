@@ -96,7 +96,7 @@ export class SessionLogger {
       this.requestLedger.reportedPromptTokens += usage.promptTokens;
       this.requestLedger.reportedCompletionTokens += usage.completionTokens;
     }
-    const safe = { requestId: record.requestId, model: redactError(record.model), messageCount: record.messageCount, toolCount: record.toolCount, durationMs: record.durationMs, firstEventMs: record.firstEventMs, httpStatus: record.httpStatus, retryCount: record.retryCount, outcome: record.outcome, errorCategory: record.errorCategory, finishReason: record.finishReason, usage: usage ? { promptTokens: usage.promptTokens, completionTokens: usage.completionTokens, totalTokens: usage.totalTokens, reported: usage.reported, cachedInputTokens: usage.cachedInputTokens } : undefined };
+    const safe = { requestId: record.requestId, model: redactError(record.model), servedRoute: record.servedRoute ? redactError(record.servedRoute) : undefined, gatewayRequestId: record.gatewayRequestId ? redactError(record.gatewayRequestId) : undefined, messageCount: record.messageCount, toolCount: record.toolCount, bodyBytes: record.bodyBytes, systemBytes: record.systemBytes, toolSchemaBytes: record.toolSchemaBytes, durationMs: record.durationMs, firstEventMs: record.firstEventMs, httpStatus: record.httpStatus, retryCount: record.retryCount, outcome: record.outcome, errorCategory: record.errorCategory, finishReason: record.finishReason, usage: usage ? { promptTokens: usage.promptTokens, completionTokens: usage.completionTokens, totalTokens: usage.totalTokens, reported: usage.reported, cachedInputTokens: usage.cachedInputTokens } : undefined };
     this.buffer.push(`[MODEL REQUEST] ${JSON.stringify({ purpose, ...safe })}`);
     await this.flush();
   }

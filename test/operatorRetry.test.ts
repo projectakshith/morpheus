@@ -100,3 +100,26 @@ test("parseRetryAfterMs handles seconds, dates, and junk", () => {
   assert.equal(parseRetryAfterMs("soon"), undefined);
   assert.equal(parseRetryAfterMs(null), undefined);
 });
+
+test("a provider that rejects parallel_tool_calls retries once without the option", async () => {
+  const proposed: Array<boolean | undefined> = [];
+  globalThis.fetch = (async (_url, init) => {
+    proposed.push(JSON.parse(String(init?.body)).parallel_tool_calls);
+    return proposed.length === 1
+      ? new Response(JSON.stringify({ error: { message: "parallel_tool_calls is not supported" } }), { status: 400 })
+      : textStream("ok");
+  }) as typeof fetch;
+  const operator = fastOperator(0);
+  const options = {
+    messages: [{ role: "user" as const, content: "Read the fixtures" }],
+    tools: [{ name: "read", description: "Read a fixture", parameters: { type: "object" as const, properties: {} }, execute: async () => "" }],
+    parallelToolCalls: true,
+  };
+
+  for (let i = 0; i < 2; i++) {
+    let reply = "";
+    for await (const event of operator.chatStream(options)) reply += event.text ?? "";
+    assert.equal(reply, "ok");
+  }
+  assert.deepEqual(proposed, [true, undefined, undefined]);
+});

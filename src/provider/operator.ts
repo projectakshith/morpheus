@@ -28,7 +28,8 @@ export interface RequestDiagnostic {
   requestId: string; model: string; messageCount: number; toolCount: number;
   durationMs: number; outcome: "completed" | "error" | "aborted";
   finishReason?: string; usage?: TokenUsage;
-  httpStatus?: number; retryCount: number; firstEventMs?: number;
+  bodyBytes?: number; systemBytes?: number; toolSchemaBytes?: number;
+  httpStatus?: number; retryCount: number; firstEventMs?: number; servedRoute?: string; gatewayRequestId?: string;
   errorCategory?: "http" | "transport" | "aborted" | "stream";
 }
 
@@ -45,6 +46,7 @@ export interface ChatStreamOptions {
   messages: ChatMessage[];
   tools?: Record<string, ToolDefinition> | ToolDefinition[];
   system?: string;
+  parallelToolCalls?: boolean | null;
   abortSignal?: AbortSignal;
   maxTokens?: number;
   promptCacheKey?: string;
@@ -55,6 +57,11 @@ interface AccumulatedToolCall {
   id: string;
   name: string;
   arguments: string;
+}
+
+export function isParallelToolOptionError(message: string): boolean {
+  return /parallel_tool_calls/i.test(message) &&
+    /unsupported|not supported|not allowed|unrecognized|unknown|unexpected|invalid|not permitted/i.test(message);
 }
 
 const MAX_TOOL_CALLS_PER_RESPONSE = 128;
@@ -212,6 +219,7 @@ export class Operator {
   private retryBaseDelayMs: number;
   private promptCacheKey?: string;
   private pool: EndpointPool | null = null;
+  private readonly withoutParallelToolFlag = new Set<string>();
   private onRequestDiagnostic?: OperatorConfig["onRequestDiagnostic"];
 
   constructor(config: OperatorConfig = {}) {
@@ -329,7 +337,10 @@ export class Operator {
 
   async resolveModelContext(signal?: AbortSignal): Promise<number> {
     if (this.contextLimitExplicit) return this.numCtx;
-    const context = await lookupModelContext(this.baseURL, this.model, signal);
+    const context = await lookupModelContext(this.baseURL, this.model, signal, {
+      "Authorization": `Bearer ${this.apiKey}`,
+      ...this.defaultHeaders,
+    });
     if (context !== undefined) this.numCtx = context;
     return this.numCtx;
   }
@@ -381,7 +392,7 @@ export class Operator {
     let outcome: RequestDiagnostic["outcome"] = "aborted";
     let finishReason: string | undefined;
     let usage: TokenUsage | undefined;
-    const metrics: { httpStatus?: number; retryCount: number; firstEventMs?: number; errorCategory?: RequestDiagnostic["errorCategory"] } = { retryCount: 0 };
+    const metrics: Pick<RequestDiagnostic, "httpStatus" | "retryCount" | "firstEventMs" | "servedRoute" | "gatewayRequestId" | "errorCategory" | "bodyBytes" | "systemBytes" | "toolSchemaBytes"> = { retryCount: 0 };
     try {
       for await (const event of this.chatStreamInner(options, requestId, metrics)) {
         if (metrics.firstEventMs === undefined && (event.type === "text" || event.type === "reasoning" || event.type === "tool_call")) metrics.firstEventMs = Math.max(0, Date.now() - started);
@@ -401,7 +412,7 @@ export class Operator {
     }
   }
 
-  private async *chatStreamInner(options: ChatStreamOptions, requestId: string, metrics: { httpStatus?: number; retryCount: number }): AsyncGenerator<StreamEvent> {
+  private async *chatStreamInner(options: ChatStreamOptions, requestId: string, metrics: Pick<RequestDiagnostic, "httpStatus" | "retryCount" | "servedRoute" | "gatewayRequestId" | "bodyBytes" | "systemBytes" | "toolSchemaBytes">): AsyncGenerator<StreamEvent> {
     const rawMessages = formatMessagesForPayload(options.messages, options.system);
 
     const effort = options.reasoningEffort ?? this.reasoningEffort;
@@ -422,10 +433,9 @@ export class Operator {
     }
 
     const formattedTools = formatToolsForPayload(options.tools);
-    if (formattedTools) {
-      payload.tools = formattedTools;
-      payload.parallel_tool_calls = false;
-    }
+    metrics.systemBytes = Buffer.byteLength(options.system ?? "", "utf8");
+    metrics.toolSchemaBytes = formattedTools ? Buffer.byteLength(JSON.stringify(formattedTools), "utf8") : 0;
+    if (formattedTools) payload.tools = formattedTools;
     const promptCacheKey = options.promptCacheKey ?? this.promptCacheKey;
 
     /* Rotate across the pool: a throttled free tier cools down while the request
@@ -437,8 +447,16 @@ export class Operator {
       const target = this.requestTarget();
       const isNeoProxy = /(?:localhost|127\.0\.0\.1):8787(?:\/|$)/.test(target.baseURL);
       if (promptCacheKey && isNeoProxy) payload.prompt_cache_key = promptCacheKey;
-      try {
-        response = await this.fetchWithRetry(`${target.baseURL}/chat/completions`, {
+      else delete payload.prompt_cache_key;
+      if (formattedTools && options.parallelToolCalls !== null && !this.withoutParallelToolFlag.has(target.baseURL)) {
+        payload.parallel_tool_calls = options.parallelToolCalls ?? false;
+      } else {
+        delete payload.parallel_tool_calls;
+      }
+      const send = () => {
+        const body = JSON.stringify(payload);
+        metrics.bodyBytes = Buffer.byteLength(body, "utf8");
+        return this.fetchWithRetry(`${target.baseURL}/chat/completions`, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -449,9 +467,22 @@ export class Operator {
             ...(isNeoProxy ? { "X-Request-ID": requestId } : {}),
             ...(effort ? { "X-Reasoning-Effort": effort } : {}),
           },
-          body: JSON.stringify(payload),
+          body,
           signal: options.abortSignal,
         }, () => { metrics.retryCount++; });
+      };
+      try {
+        response = await send();
+        if (payload.parallel_tool_calls === true && [400, 422].includes(response.status)) {
+          errorText = await response.text();
+          if (isParallelToolOptionError(errorText)) {
+            this.withoutParallelToolFlag.add(target.baseURL);
+            delete payload.parallel_tool_calls;
+            errorText = "";
+            metrics.retryCount++;
+            response = await send();
+          }
+        }
       } catch (error) {
         if (!this.pool || !target.name) throw error;
         this.pool.report(target.name, "network");
@@ -460,6 +491,7 @@ export class Operator {
         continue;
       }
       metrics.httpStatus = response.status;
+      metrics.gatewayRequestId = response.headers.get("x-request-id") ?? undefined;
       if (target.name) this.pool?.report(target.name, response.status);
       if (response.ok || !this.pool || !shouldRotate(response.status)) break;
       errorText = await response.text();
@@ -511,6 +543,10 @@ export class Operator {
             continue;
           }
 
+          if (typeof parsed.x_neo_route === "string") {
+            metrics.servedRoute = parsed.x_neo_route.slice(0, 256);
+          }
+
           /* Surface upstream errors rather than silently skipping them */
           if (parsed.error) {
             const errorMsg =
@@ -532,7 +568,7 @@ export class Operator {
                   parsed.usage.reported !== false &&
                   (typeof parsed.usage.prompt_tokens === "number" || typeof parsed.usage.completion_tokens === "number"),
                 cachedInputTokens:
-                  parsed.usage.cached_input_tokens ?? parsed.usage.prompt_tokens_details?.cached_tokens,
+                  parsed.usage.cached_input_tokens ?? parsed.usage.prompt_tokens_details?.cached_tokens ?? parsed.usage.prompt_cache_hit_tokens,
                 cacheCreationInputTokens: parsed.usage.cache_creation_input_tokens,
                 reasoningTokens:
                   parsed.usage.reasoning_tokens ?? parsed.usage.completion_tokens_details?.reasoning_tokens,

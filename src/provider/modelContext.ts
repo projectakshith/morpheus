@@ -3,6 +3,7 @@ export async function resolveModelContext(
   baseURL: string | undefined,
   model: string | undefined,
   signal?: AbortSignal,
+  headers?: Record<string, string>,
 ): Promise<number | undefined> {
   if (process.env.MORPHEUS_NUM_CTX || !baseURL || !model) return undefined;
 
@@ -15,6 +16,7 @@ export async function resolveModelContext(
     const timeout = AbortSignal.timeout(2000);
     const response = await fetch(endpoint, {
       method: "GET",
+      ...(headers ? { headers, redirect: "error" as const } : {}),
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     });
     if (!response.ok) return undefined;

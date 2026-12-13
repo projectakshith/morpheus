@@ -19,6 +19,7 @@ test("model context follows the selected model through the agent request", async
     globalThis.fetch = (async (input: URL | RequestInfo, init?: RequestInit) => {
       const url = new URL(String(input));
       if (init?.method === "GET") {
+        assert.equal(new Headers(init.headers).get("authorization"), "Bearer fixture");
         const model = decodeURIComponent(url.pathname.split("/").at(-1)!);
         requestedModels.push(model);
         return Response.json({ contextLimit: model === "wide" ? "1,000,000 tokens" : "32,768 tokens" });
@@ -31,6 +32,7 @@ test("model context follows the selected model through the agent request", async
     for (const [model, contextLimit] of [["small", 32768], ["wide", 1000000]] as const) {
       const result = await runAgent("Reply briefly", [], {
         model,
+        apiKey: "fixture",
         baseURL: "http://127.0.0.1:8787/v1",
         maxSteps: 1,
         disableSubagents: true,
