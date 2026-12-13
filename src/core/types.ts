@@ -14,6 +14,12 @@ export interface ToolCall {
   function: ToolCallFunction;
 }
 
+export interface FileReadSnapshot {
+  path: string;
+  revision: string;
+  outputHash: string;
+}
+
 export interface ChatMessage {
   /** Stable local transcript reference; never sent as a provider message field. */
   id?: string;
@@ -24,6 +30,8 @@ export interface ChatMessage {
   tool_call_id?: string;
   tool_calls?: ToolCall[];
   isError?: boolean;
+  /** Local provenance from a successful file read. The provider only receives its tool result text. */
+  fileReadSnapshot?: FileReadSnapshot;
   /** Screenshots attached on behalf of a tool result rather than typed by the user. */
   toolVisual?: boolean;
 }
@@ -162,6 +170,7 @@ export interface AgentContext {
   platform: string;
   date: string;
   mode?: "coding" | "security";
+  compactCoding?: boolean;
   repoMap?: string;
   siblings?: string[];
   findings?: Finding[];

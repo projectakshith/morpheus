@@ -97,6 +97,14 @@ function parseTasks(value: unknown, maxTasks: number, allowModel: boolean): Suba
   });
 }
 
+export function isReadOnlyDelegation(value: unknown): boolean {
+  try {
+    return parseTasks(value, 3, true).every(task => task.role !== "implement");
+  } catch {
+    return false;
+  }
+}
+
 function workerPrompt(task: SubagentTask): string {
   if (task.program) {
     const prog = resolveProgram(task.program);

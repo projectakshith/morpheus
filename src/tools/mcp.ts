@@ -570,6 +570,13 @@ async function readMcpConfig(): Promise<McpConfig | undefined> {
   return { ...parsed, mcpServers: servers };
 }
 
+export async function listConfiguredMcpServers(): Promise<string[]> {
+  const config = await readMcpConfig();
+  return Object.entries(config?.mcpServers ?? {})
+    .filter(([, server]) => server && !server.disabled && typeof server.command === "string" && server.command.trim())
+    .map(([name]) => name);
+}
+
 async function buildRegistry(config: McpConfig, key: string): Promise<McpRegistry> {
   const tools: Record<string, ToolDefinition> = {};
   const connections: McpConnection[] = [];

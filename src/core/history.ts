@@ -203,12 +203,31 @@ function cleanAssistantTranscript(message: ChatMessage): ChatMessage {
   return message;
 }
 
+function projectEditReceipt(message: ChatMessage): ChatMessage {
+  if (message.role !== "tool" || (message.name !== "edit_file" && message.name !== "edit_files") || message.isError ||
+      typeof message.content !== "string") return message;
+
+  const label = `[transcript ${message.id}]\n`;
+  const output = message.content.startsWith(label) ? message.content.slice(label.length) : message.content;
+  const batch = message.name === "edit_files";
+  if (!output.startsWith(batch ? "Batch edits: " : "Successfully applied edits to ")) return message;
+  const split = output.indexOf("\n\n");
+  if (split === -1 || !output.startsWith(batch ? "Successfully applied edits to " : "@@ ", split + 2)) return message;
+  const header = output.slice(0, split);
+  const capture = /\nCaptured output saved to: ([^\n]+)\nThe omitted content was not shown to the model\./.exec(output)?.[1];
+  const retrieve = capture
+    ? `The full diff is saved in ${capture}; use read_file if you need it.`
+    : "To inspect the full diff, load history_read and pass this result’s transcript ID.";
+  return { ...message, content: `${header}\n${retrieve}` };
+}
+
 export interface HistoryContextOptions {
   contextLimit: number;
   overheadTokens?: number;
   reserveTokens?: number;
   keepRecentTokens?: number;
   query?: string;
+  editReceipts?: boolean;
 }
 
 export interface HistoryContext {
@@ -231,7 +250,9 @@ export function prepareHistoryContext(archive: ChatMessage[], options: HistoryCo
     return { messages: referenced, checkpoint, estimatedTokens, budgetTokens, fits: estimatedTokens <= budgetTokens };
   };
   // Only the request view sheds old images; the archive retains the original attachments.
-  const view = dropOldToolVisuals(archive.map(cleanAssistantTranscript), 1);
+  const view = dropOldToolVisuals(archive.map(message =>
+    cleanAssistantTranscript(options.editReceipts ? projectEditReceipt(message) : message),
+  ), 1);
   if (budgetTokens <= 0) return finish(view);
   if (estimateHistoryTokens(view) + view.length * 30 <= budgetTokens) return finish(view);
 
@@ -263,10 +284,12 @@ export function prepareHistoryContext(archive: ChatMessage[], options: HistoryCo
       version: 1, throughId: older.at(-1)!.id!, recentFromId: recent[0].id!,
       archivedCount: older.length, createdAt: Date.now(),
     };
-    // Index from original records, not a previous index/summary. This is evidence data.
+    // Index the original archive. Use projected messages for the excerpts sent to the model.
+    const originalById = options.editReceipts ? new Map(archive.map(message => [message.id, message])) : undefined;
+    // History excerpts are evidence data.
     const words = (text: string) => [...new Set((text.toLowerCase().match(/[\p{L}\p{N}_/-]{3,}/gu) ?? []).map(word => word.replace(/s$/, "")))];
     const terms = words(options.query ?? "").filter(term => !["the", "and", "that", "this", "continue", "please", "with", "from"].includes(term));
-    const documents = older.map(message => ({ message, words: new Set(words(historyText(message))) }));
+    const documents = older.map(message => ({ message, words: new Set(words(historyText((message.id && originalById?.get(message.id)) || message))) }));
     const weights = new Map(terms.map(term => [term, Math.log(1 + older.length / (1 + documents.filter(doc => doc.words.has(term)).length))]));
     const relevant = documents.map(doc => ({
       ...doc,
@@ -313,7 +336,19 @@ export function restoreSessionHistory(history: ChatMessage[], threads: Thread[])
   return identifyMessages(recovered);
 }
 
-export function formatTaskState(state: TaskState): string {
+export function formatTaskState(state: TaskState, compact = false): string {
+  if (compact) {
+    const active = {
+      objective: state.objective,
+      workspace: state.workspace,
+      constraints: state.constraints?.length ? state.constraints : undefined,
+      nextSteps: state.nextSteps?.length ? state.nextSteps : undefined,
+      evidenceIds: state.evidenceIds?.length ? state.evidenceIds : undefined,
+    };
+    const json = JSON.stringify(active);
+    return json === "{}" ? "" : `Active task state (retrieve evidence by ID when needed): ${json}`;
+  }
+
   return [
     "Session task state (plans are not evidence of completion):",
     JSON.stringify(state),

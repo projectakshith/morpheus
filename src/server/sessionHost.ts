@@ -10,6 +10,7 @@ import { getGitInfo } from "../core/context";
 import { isToolError } from "../utils/errors";
 import { formatAgentError } from "../utils/agentErrors";
 import { extractDiffRecord } from "../display/diffRecord";
+import type { BatchEditDiff } from "../tools/edit";
 import { accumulateUsage } from "../core/stats";
 import { commandRegistry } from "../commands/registry";
 import type { CommandContext } from "../commands/types";
@@ -589,8 +590,13 @@ export class SessionHost {
       if (!tool) return;
       const isError = isToolError(res.output, res.metadata?.isError as boolean | undefined);
       this.emit({ type: "tool.finished", threadId, stepId: tool.stepId, callId, output: res.output, isError, name, durationMs: Math.max(0, Date.now() - tool.startedAt), outputBytes: Buffer.byteLength(res.output, "utf8") });
-      const record = isError ? null : extractDiffRecord(name, tool.args, res.output);
-      if (record) this.emit({ type: "file.edited", record });
+      const batchDiffs = name === "edit_files" ? res.metadata?.batchEditDiffs as BatchEditDiff[] | undefined : undefined;
+      const records = batchDiffs
+        ? batchDiffs.map(diff => extractDiffRecord("edit_file", { filePath: diff.filePath }, diff.output))
+        : [isError ? null : extractDiffRecord(name, tool.args, res.output)];
+      for (const record of records) {
+        if (record) this.emit({ type: "file.edited", record });
+      }
       if (late) {
         const update: ChatMessage = {
           role: "assistant",

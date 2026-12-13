@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import path from "node:path";
 import type { ChatMessage } from "./types";
 
@@ -8,6 +10,7 @@ const READ_ONLY_TOOLS = new Set([
   "outline_code",
   "record_finding",
   "load_skill",
+  "load_tools",
 ]);
 
 const SINGLE_FILE_WRITERS = new Set(["edit_file", "write_file"]);
@@ -23,6 +26,7 @@ interface CachedCall {
 
 interface CachedRead extends CachedCall {
   resolvedPath: string;
+  revision?: string;
   consecutiveSkips: number;
   lastSkipStep?: number;
 }
@@ -47,7 +51,7 @@ export class ToolCallGuard {
   private lastVerification: { command: string; call: CachedCall } | null = null;
   private seenSinceChange = new Set<string>();
 
-  constructor(private readonly cwd: string) {}
+  constructor(private readonly cwd: string, private readonly verifyReadRevision = false) {}
 
   check(
     toolName: string,
@@ -60,7 +64,8 @@ export class ToolCallGuard {
     if (toolName === "read_file") {
       const readKey = this.readKey(args);
       const cached = readKey ? this.reads.get(readKey) : undefined;
-      if (cached && step - cached.step <= 2 && cached.consecutiveSkips < 2 && this.isVisible(cached, step, visibleMessages)) {
+      if (cached && step - cached.step <= 2 && cached.consecutiveSkips < 2 && this.isVisible(cached, step, visibleMessages) &&
+          (!this.verifyReadRevision || this.isCurrentRead(cached))) {
         if (cached.lastSkipStep !== step) {
           cached.consecutiveSkips++;
           cached.lastSkipStep = step;
@@ -87,12 +92,13 @@ export class ToolCallGuard {
     step: number,
     toolCallId: string,
     output: string,
-    isError: boolean
+    isError: boolean,
+    revision?: string,
   ): void {
     if (READ_ONLY_TOOLS.has(toolName)) {
       const key = toolName === "read_file" ? this.readKey(args) : null;
       if (key && !isError) {
-        this.reads.set(key, { toolCallId, step, output, resolvedPath: this.resolve(args.filePath as string), consecutiveSkips: 0 });
+        this.reads.set(key, { toolCallId, step, output, resolvedPath: this.resolve(args.filePath as string), revision, consecutiveSkips: 0 });
       }
       this.seenSinceChange.add(this.callKey(toolName, args));
       return;
@@ -140,6 +146,29 @@ export class ToolCallGuard {
 
   private resolve(filePath: string): string {
     return path.resolve(this.cwd, filePath);
+  }
+
+  private isCurrentRead(read: CachedRead): boolean {
+    if (!read.revision) return false;
+    let fd: number | undefined;
+    try {
+      fd = openSync(read.resolvedPath, constants.O_RDONLY | constants.O_NONBLOCK);
+      const stat = fstatSync(fd);
+      // Let the regular read path handle large files and non-file outputs.
+      if (!stat.isFile() || stat.size > 1024 * 1024) return false;
+      const bytes = Buffer.alloc(stat.size + 1);
+      let length = 0;
+      while (length < bytes.length) {
+        const count = readSync(fd, bytes, length, bytes.length - length, null);
+        if (count === 0) break;
+        length += count;
+      }
+      return length === stat.size && createHash("sha256").update(bytes.subarray(0, length)).digest("hex") === read.revision;
+    } catch {
+      return false;
+    } finally {
+      if (fd !== undefined) closeSync(fd);
+    }
   }
 
   private isVisible(call: CachedCall, step: number, visibleMessages: ChatMessage[]): boolean {

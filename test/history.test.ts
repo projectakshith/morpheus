@@ -127,8 +127,9 @@ test("real agent switches workspace for subsequent shell calls and preserves it 
   globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
     requests.push(JSON.parse(String(init?.body)));
     index++;
-    if (index === 1) return response({ tool_calls: [{ index: 0, id: "select", function: { name: "task_state", arguments: JSON.stringify({ action: "workspace", workspace: project, sourceId: "known-project" }) } }] }, "tool_calls");
-    if (index === 2) return response({ tool_calls: [{ index: 0, id: "pwd", function: { name: "bash", arguments: JSON.stringify({ command: "pwd" }) } }] }, "tool_calls");
+    if (index === 1) return response({ tool_calls: [{ index: 0, id: "load-state", function: { name: "load_tools", arguments: JSON.stringify({ group: "task" }) } }] }, "tool_calls");
+    if (index === 2) return response({ tool_calls: [{ index: 0, id: "select", function: { name: "task_state", arguments: JSON.stringify({ action: "workspace", workspace: project, sourceId: "known-project" }) } }] }, "tool_calls");
+    if (index === 3) return response({ tool_calls: [{ index: 0, id: "pwd", function: { name: "bash", arguments: JSON.stringify({ command: "pwd" }) } }] }, "tool_calls");
     return response({ content: "Ready." });
   }) as typeof fetch;
   const result = await runAgent("continue the commit plan", history, { cwd: home, model: "codex/gpt-6-luna", baseURL: "http://127.0.0.1:8787/v1", apiKey: "fixture", disableSubagents: true,

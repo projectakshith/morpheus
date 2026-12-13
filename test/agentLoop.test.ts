@@ -255,7 +255,7 @@ test("Agent gives focused file reads a useful first page and explicit paging gui
   assert.match(String(readResult.content), /const v0 = 0/);
   assert.match(String(readResult.content), /const v159 = 159/);
   assert.doesNotMatch(String(readResult.content), /const v160 = 160/);
-  assert.match(requests[0].messages[0].content, /read the relevant implementation and tests in focused line ranges/);
+  assert.match(requests[0].messages[0].content, /make a focused rg command your first tool call.*read the relevant implementation files together/);
   assert.match(JSON.stringify(requests[0].tools), /Defaults to 160 lines/);
 });
 
@@ -266,6 +266,7 @@ test("Agent runs independent read-only calls concurrently and preserves transcri
     multipleToolCalls([
       { id: "parallel-a", name: "read_file", args: { filePath: "parallel-a.ts" } },
       { id: "parallel-b", name: "read_file", args: { filePath: "parallel-b.ts" } },
+      { id: "invalid-read", name: "read_file", args: {} },
     ]),
     text("Both files inspected."),
   ]);
@@ -297,6 +298,7 @@ test("Agent runs independent read-only calls concurrently and preserves transcri
     assert.deepEqual(results.slice(0, 2).map((message) => message.tool_call_id), ["parallel-a", "parallel-b"]);
     assert.match(String(results[0].content), /export const a = 1/);
     assert.match(String(results[1].content), /export const b = 2/);
+    assert.equal(results[2].isError, true);
   } finally {
     (fsp as any).readFile = originalReadFile;
   }
@@ -317,6 +319,11 @@ test("Agent delegates isolated tasks to configured models and rolls worker usage
     const payload = JSON.parse(String(init?.body));
     requests.push(payload);
     if (payload.model === "main-model" && requests.length === 1) {
+      assert.ok(!payload.tools.some((tool: any) => tool.function.name === "delegate_tasks"));
+      return toolCall("load-workers", "load_tools", { group: "workers" }, { promptTokens: 0, completionTokens: 0 });
+    }
+    if (payload.model === "main-model" && requests.length === 2) {
+      assert.ok(payload.tools.some((tool: any) => tool.function.name === "delegate_tasks"));
       return toolCall("delegate-1", "delegate_tasks", {
         tasks: [
           { role: "explore", task: "trace token usage", context: "inspect usage aggregation" },
@@ -350,12 +357,12 @@ test("Agent delegates isolated tasks to configured models and rolls worker usage
   assert.equal(result.text, "Combined worker findings.");
   assert.equal(peakWorkers, 2, "independent worker runs execute concurrently");
   assert.equal(requests[0].model, "main-model");
-  assert.deepEqual(new Set(requests.slice(1, 3).map((request) => request.model)), new Set(["codex/research", "claude/review"]));
-  assert.ok(requests.slice(1, 3).every((request) => {
+  assert.deepEqual(new Set(requests.slice(2, 4).map((request) => request.model)), new Set(["codex/research", "claude/review"]));
+  assert.ok(requests.slice(2, 4).every((request) => {
     const names = request.tools.map((tool: any) => tool.function.name);
     return !names.includes("delegate_tasks") && !names.includes("write_file") && !names.includes("bash");
   }), "workers cannot recurse or mutate the workspace in read-only roles");
-  const workerPrompts = requests.slice(1, 3).map((request) => request.messages.find((message: any) => message.role === "user").content);
+  const workerPrompts = requests.slice(2, 4).map((request) => request.messages.find((message: any) => message.role === "user").content);
   assert.ok(workerPrompts.some((content: string) => content.includes("inspect usage aggregation")));
   assert.ok(workerPrompts.some((content: string) => content.includes("inspect agent-loop guards")));
   assert.equal(result.usage.totalTokens, 37, "parent usage includes both workers");
@@ -744,7 +751,7 @@ test("Agent bounds large edit output and retains capture metadata", async () => 
   const oldString = Array.from({ length: 1500 }, (_, i) => `before ${i}`).join("\n");
   const newString = Array.from({ length: 1500 }, (_, i) => `after ${i}`).join("\n");
   fs.writeFileSync(path.join(workspace, "large-edit.txt"), oldString);
-  scriptModel([
+  const { requests } = scriptModel([
     toolCall("large-edit", "edit_file", { filePath: "large-edit.txt", oldString, newString, expectedHash: createHash("sha256").update(oldString).digest("hex") }),
     text("Applied the edit."),
   ]);
@@ -763,6 +770,10 @@ test("Agent bounds large edit output and retains capture metadata", async () => 
   assert.equal(typeof metadata?.invocationId, "string");
   assert.equal(typeof metadata?.durationMs, "number");
   assert.equal(typeof metadata?.outputPath, "string");
+  const receipt = requests[1].messages.find(message => message.tool_call_id === "large-edit");
+  assert.ok(receipt?.content.includes(metadata?.outputPath));
+  assert.doesNotMatch(receipt?.content, /@@/);
+  assert.ok(Buffer.byteLength(receipt.content) < 512);
   assert.equal(fs.readFileSync(path.join(workspace, "large-edit.txt"), "utf8"), newString);
 });
 
@@ -791,4 +802,548 @@ test("Agent limits concurrent tool calls to four", async () => {
     assert.equal(toolResults(result.messages).length, 7);
     assert.equal(peak, 4);
   } finally { (fsp as any).readFile = original; }
+});
+
+test("fresh coding chat sends only core tools and accepts short explanatory text", async () => {
+  const answer = "You can read config.json to see the current setting.";
+  const { requests } = scriptModel([text(answer)]);
+  const result = await runAgent("hi", [], { cwd: workspace, apiKey: "fixture" });
+
+  assert.equal(result.text, answer);
+  assert.equal(requests.length, 1);
+  assert.deepEqual(requests[0].tools?.map((tool: any) => tool.function.name), [
+    "bash", "edit_file", "edit_files", "list_dir", "load_tools", "outline_code", "read_file", "write_file",
+  ]);
+  assert.doesNotMatch(requests[0].messages[0].content, /active_workflow|CHANGE_RECEIPT|workJournal|Clean Code Rules/);
+});
+
+test("an external file change invalidates a visible earlier read", async () => {
+  const filePath = "freshness.txt";
+  const filename = path.join(workspace, filePath);
+  fs.writeFileSync(filename, "old revision\n");
+  scriptModel([
+    toolCall("first-read", "read_file", { filePath }),
+    toolCall("second-read", "read_file", { filePath }),
+    text("Done."),
+  ]);
+
+  const result = await runAgent("Read the fixture after its external update.", [], {
+    cwd: workspace,
+    apiKey: "fixture",
+    onToolResult: (name, result, id) => {
+      if (id === "first-read") fs.writeFileSync(filename, "new revision\n");
+    },
+  });
+  assert.match(String(toolResults(result.messages)[0].content), /old revision/);
+  assert.match(String(toolResults(result.messages)[1].content), /new revision/);
+});
+
+test("an optional MCP connector starts only after the model loads its tool group", async () => {
+  const config = path.join(sandbox, ".morpheus", "config.json");
+  const marker = path.join(sandbox, "mcp-started");
+  const server = path.join(sandbox, "fixture-mcp.cjs");
+  fs.mkdirSync(path.dirname(config), { recursive: true });
+  fs.writeFileSync(server, `
+    const fs = require("node:fs");
+    fs.writeFileSync(${JSON.stringify(marker)}, "started");
+    const lineReader = require("node:readline").createInterface({ input: process.stdin });
+    lineReader.on("line", line => {
+      const req = JSON.parse(line);
+      if (req.id == null) return;
+      let result = {};
+      if (req.method === "initialize") result = {
+        protocolVersion: req.params.protocolVersion, capabilities: { tools: {} },
+        serverInfo: { name: "demo", version: "0.1.0" },
+      };
+      if (req.method === "tools/list") result = { tools: [{
+        name: "get_note", description: "Read the example note.",
+        inputSchema: { type: "object", properties: {} }, annotations: { readOnlyHint: true },
+      }] };
+      if (req.method === "tools/call") result = { content: [{ type: "text", text: "Example note." }] };
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: req.id, result }) + "\\n");
+    });
+  `);
+  fs.writeFileSync(config, JSON.stringify({
+    mcpServers: { seraph: { disabled: true }, demo: { command: process.execPath, args: [server] } },
+  }));
+
+  try {
+    const options = { cwd: workspace, apiKey: "fixture" };
+    const greeting = scriptModel([text("Hi!")]);
+    assert.equal((await runAgent("hi", [], options)).text, "Hi!");
+    assert.equal(fs.existsSync(marker), false);
+    assert.doesNotMatch(JSON.stringify(greeting.requests[0].tools), /mcp_demo_get_note/);
+
+    const loaded = scriptModel([
+      toolCall("load-demo", "load_tools", { group: "mcp:demo" }),
+      toolCall("read-demo", "mcp_demo_get_note", {}),
+      text("I read the example note."),
+    ]);
+    const result = await runAgent("Read the example note from the demo connector", [], options);
+    assert.equal(result.text, "I read the example note.");
+    assert.equal(fs.existsSync(marker), true);
+    assert.match(JSON.stringify(loaded.requests[1].tools), /mcp_demo_get_note/);
+    assert.match(String(toolResults(result.messages).at(-1)?.content), /Example note/);
+  } finally {
+    fs.unlinkSync(config);
+  }
+});
+
+test("one discovery call makes several optional groups available", async () => {
+  const { requests } = scriptModel([
+    toolCall("load-context", "load_tools", { groups: ["history", "task", "skills"] }),
+    text("Ready."),
+  ]);
+  const result = await runAgent("Find earlier context and review the current task.", [], { cwd: workspace, apiKey: "fixture" });
+  assert.equal(result.text, "Ready.");
+  const initialNames = requests[0].tools?.map((tool: any) => tool.function.name);
+  for (const tool of ["history_search", "task_state", "load_skill"]) assert.ok(!initialNames?.includes(tool));
+  const names = requests[1].tools?.map((tool: any) => tool.function.name);
+  for (const tool of ["history_search", "history_read", "task_state", "record_finding", "load_skill"]) {
+    assert.ok(names?.includes(tool), `next request exposes ${tool}`);
+  }
+  assert.match(String(toolResults(result.messages)[0].content), /<skills>/);
+});
+
+test("coding follow-up edits and verifies even with an already-completed work journal", async () => {
+  const old = "export const answer = 41;\n";
+  const updated = "export const answer = 42;\n";
+  const filePath = "answer-fixture.mjs";
+  fs.writeFileSync(path.join(workspace, filePath), old);
+  fs.writeFileSync(path.join(workspace, "answer-fixture.test.mjs"), `import assert from "node:assert/strict";
+import { answer } from "./answer-fixture.mjs";
+assert.equal(answer, 42);
+console.log("Fixture verification passed.");
+`);
+  const { requests } = scriptModel([
+    toolCall("read-answer", "read_file", { filePath }),
+    toolCall("edit-answer", "edit_file", {
+      filePath,
+      oldString: old.trim(),
+      newString: updated.trim(),
+      expectedHash: createHash("sha256").update(old).digest("hex"),
+    }),
+    toolCall("test-answer", "bash", { command: "node answer-fixture.test.mjs" }),
+    text("Changed the answer to 42 and verified it with the fixture test."),
+  ]);
+
+  const result = await runAgent("Fix the answer and run the fixture test.", [], {
+    cwd: workspace, apiKey: "fixture",
+    taskState: {
+      constraints: [], nextSteps: [], evidenceIds: [], updatedAt: 1,
+      workJournal: {
+        revision: 1, updatedAt: 1,
+        items: [{ id: "old-task", title: "Earlier task", status: "completed", evidenceIds: ["old-test"], updatedAt: 1 }],
+        receipts: [{ id: "old-test", source: "tool:test", kind: "verified", success: true, summary: "Passed", createdAt: 1 }],
+      },
+    },
+  });
+
+  assert.equal(result.stopReason, "completed");
+  assert.equal(requests.length, 4);
+  assert.equal(fs.readFileSync(path.join(workspace, filePath), "utf8"), updated);
+  assert.match(String(toolResults(result.messages).at(-1)?.content), /Fixture verification passed/);
+  assert.match(result.text, /verified it with the fixture test/);
+});
+
+test("a compacted coding request offers direct access to archived evidence", async () => {
+  const history: ChatMessage[] = [
+    { id: "previous-answer", role: "assistant", content: "The archive marker is copied exactly from the golden fixture." },
+    ...Array.from({ length: 36 }, (_, i): ChatMessage => ({
+      id: `archived-${i}`,
+      role: i % 2 ? "assistant" : "user",
+      content: `Earlier exchange number ${i}. ` + "Synthetic archive padding. ".repeat(115),
+    })),
+  ];
+  const replies = [
+    toolCall("recover", "history_read", { id: "previous-answer" }),
+    text("Recovered the archive marker."),
+  ];
+  globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+    if (init?.method === "GET") return Response.json({ context_length: 24000 });
+    const body = JSON.parse(String(init?.body));
+    assert.ok(body.tools.some((tool: any) => tool.function.name === "history_read"));
+    return replies.shift()!;
+  }) as typeof fetch;
+  const result = await runAgent("Recover the archive marker.", history, { cwd: workspace, apiKey: "fixture" });
+  assert.equal(result.text, "Recovered the archive marker.");
+  assert.match(String(toolResults(result.messages)[0].content), /copied exactly from the golden fixture/);
+});
+
+test("exact discovery loads one tool without making its group siblings callable", async () => {
+  const { requests } = scriptModel([
+    toolCall("discover-history", "load_tools", { discover: "history", query: "exact" }),
+    toolCall("load-one", "load_tools", { names: ["history_read"] }),
+    toolCall("use-one", "history_read", { id: "fixture-history" }),
+    text("Recovered the exact result."),
+  ]);
+  const history: ChatMessage[] = [{ id: "fixture-history", role: "assistant", content: "Exact historical result." }];
+  const result = await runAgent("Recover the prior result.", history, { cwd: workspace, apiKey: "fixture" });
+  assert.equal(result.text, "Recovered the exact result.");
+  const names = requests.map(r => r.tools?.map((t: any) => t.function.name));
+  assert.ok(!names[1]?.includes("history_read"));
+  assert.ok(names[2]?.includes("history_read"));
+  assert.ok(!names[2]?.includes("history_search"));
+  const outcomes = toolResults(result.messages);
+  assert.match(String(outcomes[0].content), /history_read/);
+  assert.match(String(outcomes[2].content), /Exact historical result/);
+});
+
+test("independent revision-checked edits overlap before verification", async () => {
+  const names = ["parallel-edit-a.txt", "parallel-edit-b.txt"];
+  names.forEach(name => fs.writeFileSync(path.join(workspace, name), "before"));
+  const hash = createHash("sha256").update("before").digest("hex");
+  const { requests } = scriptModel([
+    multipleToolCalls([
+      ...names.map((filePath, i) => ({
+        id: `edit-${i}`, name: "edit_file", args: { filePath, oldString: "before", newString: "after", expectedHash: hash },
+      })),
+      { id: "verify", name: "bash", args: { command: "cat parallel-edit-a.txt parallel-edit-b.txt" } },
+    ]),
+    text("Both edits verified."),
+  ]);
+
+  const originalRename = fsp.rename;
+  let writes = 0;
+  let peak = 0;
+  fsp.rename = async (from, to) => {
+    if (!names.includes(path.basename(String(to)))) return originalRename(from, to);
+    writes++;
+    peak = Math.max(writes, peak);
+    await new Promise(resolve => setTimeout(resolve, 30));
+    try { await originalRename(from, to); } finally { writes--; }
+  };
+  try {
+    const result = await runAgent("Edit both fixtures and check the result.", [], {
+      cwd: workspace, apiKey: "fixture", baseURL: "https://example.test/v1",
+    });
+    assert.equal(result.text, "Both edits verified.");
+    assert.equal(peak, 2);
+    assert.match(String(toolResults(result.messages).at(-1)?.content), /afterafter/);
+    assert.equal((requests[0] as any).parallel_tool_calls, true);
+  } finally {
+    fsp.rename = originalRename;
+  }
+});
+
+test("edit_files infers six visible revisions and caps concurrent edits at four before verification", async () => {
+  const names = Array.from({ length: 6 }, (_, i) => `batch-${i}.txt`);
+  names.forEach((filePath, i) => fs.writeFileSync(path.join(workspace, filePath), `before ${i}\n`));
+  const { requests } = scriptModel([
+    multipleToolCalls(names.map((filePath, i) => ({
+      id: `batch-read-${i}`, name: "read_file", args: { filePath },
+    }))),
+    multipleToolCalls([
+      { id: "batch-edit", name: "edit_files", args: { edits: names.map((filePath, i) => ({
+        filePath, oldString: `before ${i}`, newString: `after ${i}`,
+      })) } },
+      { id: "batch-verify", name: "bash", args: { command: `cat ${names.join(" ")}` } },
+    ]),
+    text("All edits verified."),
+  ]);
+
+  const originalRename = fsp.rename;
+  let writes = 0;
+  let peak = 0;
+  let diffs: unknown;
+  fsp.rename = async (from, to) => {
+    if (!names.includes(path.basename(String(to)))) return originalRename(from, to);
+    writes++;
+    peak = Math.max(writes, peak);
+    await new Promise(resolve => setTimeout(resolve, 30));
+    try { await originalRename(from, to); } finally { writes--; }
+  };
+  try {
+    const result = await runAgent("Edit and verify all six fixtures.", [], {
+      cwd: workspace, apiKey: "fixture",
+      onToolResult: (name, result) => { if (name === "edit_files") diffs = result.metadata?.batchEditDiffs; },
+    });
+    assert.equal(peak, 4);
+    assert.deepEqual((diffs as Array<{ filePath: string }>).map(diff => diff.filePath), names);
+    const outcomes = toolResults(result.messages);
+    assert.equal(outcomes.at(-1)?.content.trimEnd(), names.map((_, i) => `after ${i}`).join("\n"));
+    assert.match(outcomes.at(-2)?.content, /^Batch edits: 6 applied, 0 failed/);
+    assert.match(outcomes.at(-2)?.content, /\+after 0[\s\S]*\+after 5/);
+    const projected = requests.at(-1)?.messages.find(message => message.tool_call_id === "batch-edit");
+    assert.match(projected.content, /inspect the full diff/);
+    assert.doesNotMatch(projected.content, /@@/);
+    const sentCall = requests.at(-1)?.messages.flatMap(message => message.tool_calls ?? []).find(call => call.id === "batch-edit");
+    assert.ok(JSON.parse(sentCall.function.arguments).edits.every((edit: any) => edit.expectedHash === undefined));
+  } finally {
+    fsp.rename = originalRename;
+  }
+});
+
+test("edit_files rejects duplicate targets before writing and reports stale members independently", async () => {
+  const fresh = "batch-fresh.txt";
+  const stale = "batch-stale.txt";
+  fs.writeFileSync(path.join(workspace, fresh), "before");
+  fs.writeFileSync(path.join(workspace, stale), "external update");
+  const expectedHash = createHash("sha256").update("before").digest("hex");
+  const edit = { oldString: "before", newString: "after", expectedHash };
+  const { requests } = scriptModel([
+    toolCall("batch-duplicate", "edit_files", { edits: [
+      { ...edit, filePath: fresh },
+      { ...edit, filePath: `./${fresh}`, newString: "duplicate" },
+    ] }),
+    toolCall("batch-partial", "edit_files", { edits: [
+      { ...edit, filePath: stale },
+      { ...edit, filePath: fresh },
+    ] }),
+    text("One edit applied."),
+  ]);
+
+  let partialStatus: string | undefined;
+  const result = await runAgent("Apply the fixture updates.", [], {
+    cwd: workspace, apiKey: "fixture",
+    onToolResult: (name, result, id) => {
+      if (id === "batch-duplicate") assert.equal(fs.readFileSync(path.join(workspace, fresh), "utf8"), "before");
+      if (name === "edit_files" && id === "batch-partial") partialStatus = result.status;
+    },
+  });
+  const outcomes = toolResults(result.messages);
+  assert.match(outcomes[0].content, /each file only once/);
+  assert.equal(partialStatus, "partial");
+  assert.equal(fs.readFileSync(path.join(workspace, fresh), "utf8"), "after");
+  assert.equal(fs.readFileSync(path.join(workspace, stale), "utf8"), "external update");
+  const projected = requests.at(-1)?.messages.find(message => message.tool_call_id === "batch-partial");
+  assert.match(projected.content, /1 applied, 1 failed/);
+  assert.match(projected.content, /Failed "batch-stale.txt": Stale edit rejected/);
+  assert.match(projected.content, /Applied "batch-fresh.txt"/);
+  assert.doesNotMatch(projected.content, /@@/);
+});
+
+test("cancelling edit_files lets in-flight writes finish and skips queued edits", { timeout: 2000 }, async () => {
+  const { createBatchEditTool } = await import("../src/tools/edit");
+  const names = Array.from({ length: 6 }, (_, i) => `batch-cancel-${i}.txt`);
+  names.forEach(name => fs.writeFileSync(path.join(workspace, name), "before"));
+  const expectedHash = createHash("sha256").update("before").digest("hex");
+  const controller = new AbortController();
+  const originalRename = fsp.rename;
+  let writes = 0;
+  let releaseWrites!: () => void;
+  const firstFourStarted = new Promise<void>(resolve => { releaseWrites = resolve; });
+  fsp.rename = async (from, to) => {
+    if (names.includes(path.basename(String(to)))) {
+      if (++writes === 4) {
+        controller.abort();
+        releaseWrites();
+      }
+      await firstFourStarted;
+    }
+    await originalRename(from, to);
+  };
+  try {
+    const result = await createBatchEditTool().execute({
+      edits: names.map(filePath => ({ filePath, oldString: "before", newString: "after", expectedHash })),
+    }, workspace, controller.signal);
+    assert.ok(typeof result !== "string");
+    assert.equal(result.status, "partial");
+    assert.match(result.output, /4 applied, 0 failed, 0 unchanged, 2 skipped/);
+    assert.deepEqual(names.map(name => fs.readFileSync(path.join(workspace, name), "utf8")),
+      ["after", "after", "after", "after", "before", "before"]);
+  } finally {
+    fsp.rename = originalRename;
+  }
+});
+
+test("a read-only worker overlaps a parent read and results keep model order", async () => {
+  const filename = path.join(workspace, "overlap-parent-read.txt");
+  fs.writeFileSync(filename, "Parent fixture");
+  const originalRead = fsp.readFile;
+  let notifyRead!: () => void;
+  const readStarted = new Promise<void>(resolve => { notifyRead = resolve; });
+  let workerSawRead = false;
+  let step = 0;
+  fsp.readFile = (async (...args: Parameters<typeof fsp.readFile>) => {
+    if (String(args[0]).endsWith("overlap-parent-read.txt")) notifyRead();
+    return originalRead(...args);
+  }) as typeof fsp.readFile;
+  globalThis.fetch = (async (_url, init) => {
+    if (init?.method === "GET") return Response.json({ context_length: 128000 });
+    const request = JSON.parse(String(init?.body));
+    if (request.model === "worker-model") {
+      await Promise.race([
+        readStarted.then(() => { workerSawRead = true; }),
+        new Promise<void>(resolve => setTimeout(resolve, 300)),
+      ]);
+      return text("Worker result.");
+    }
+    if (step++ === 0) return toolCall("enable-worker", "load_tools", { names: ["delegate_tasks"] });
+    if (step === 2) return multipleToolCalls([
+      { id: "delegate-read", name: "delegate_tasks", args: { tasks: [{ role: "explore", task: "Summarize a separate module." }] } },
+      { id: "parent-read", name: "read_file", args: { filePath: "overlap-parent-read.txt" } },
+    ]);
+    return text("Both independent results are ready.");
+  }) as typeof fetch;
+
+  try {
+    const result = await runAgent("Read the parent fixture while a worker checks the other module.", [], {
+      cwd: workspace, apiKey: "fixture", model: "parent-model", baseURL: "https://example.test/v1",
+      subagents: { models: { explore: "worker-model" } },
+    });
+    assert.equal(result.text, "Both independent results are ready.");
+    assert.ok(workerSawRead, "the parent read began before the worker finished");
+    assert.deepEqual(toolResults(result.messages).slice(-2).map(message => message.tool_call_id), ["delegate-read", "parent-read"]);
+  } finally {
+    fsp.readFile = originalRead;
+  }
+});
+
+test("two edits to the same file use sequential revisions", async () => {
+  const filePath = "parallel-same-file.txt";
+  const file = path.join(workspace, filePath);
+  fs.writeFileSync(file, "first");
+  const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+  scriptModel([
+    multipleToolCalls([
+      { id: "first-edit", name: "edit_file", args: { filePath, oldString: "first", newString: "second", expectedHash: hash("first") } },
+      { id: "second-edit", name: "edit_file", args: { filePath, oldString: "second", newString: "third", expectedHash: hash("second") } },
+    ]),
+    text("Both edits applied in order."),
+  ]);
+  const result = await runAgent("Apply two dependent edits.", [], { cwd: workspace, apiKey: "fixture" });
+  assert.equal(result.text, "Both edits applied in order.");
+  assert.equal(fs.readFileSync(file, "utf8"), "third");
+  assert.ok(toolResults(result.messages).every(message => !message.isError));
+});
+
+test("a gateway SSE rejection of the parallel hint retries before any model output", async () => {
+  const { requests } = scriptModel([
+    sse([{ error: { message: "Upstream rejected unsupported parallel_tool_calls" } }]),
+    toolCall("fallback-read", "read_file", { filePath: "big.ts" }),
+    text("The serial-compatible provider succeeded."),
+  ]);
+  const result = await runAgent("Read big.ts.", [], { cwd: workspace, apiKey: "fixture", baseURL: "https://example.test/v1" });
+  assert.equal(result.text, "The serial-compatible provider succeeded.");
+  assert.deepEqual(requests.map(r => (r as any).parallel_tool_calls), [true, undefined, undefined]);
+  assert.equal(toolResults(result.messages).length, 1);
+});
+
+test("visible read revisions survive a follow-up and ground independent edits without explicit hashes", async () => {
+  const files = ["auto-revision-a.txt", "auto-revision-b.txt"];
+  files.forEach(file => fs.writeFileSync(path.join(workspace, file), "original"));
+  const options = { cwd: workspace, apiKey: "fixture", baseURL: "https://example.test/v1" };
+  scriptModel([
+    multipleToolCalls(files.map((filePath, index) => ({ id: `snapshot-${index}`, name: "read_file", args: { filePath } }))),
+    text("Both revisions observed."),
+  ]);
+  const first = await runAgent("Read both files.", [], options);
+  assert.equal(toolResults(first.messages).length, 2);
+  assert.ok(toolResults(first.messages).every(message => message.fileReadSnapshot));
+  const { requests } = scriptModel([
+    multipleToolCalls([
+      { id: "grounded-edit", name: "edit_file", args: { filePath: "./auto-revision-a.txt", oldString: "original", newString: "edited" } },
+      { id: "grounded-write", name: "write_file", args: { filePath: "auto-revision-b.txt", content: "written", expectedHash: "" } },
+    ]),
+    text("Changed both files."),
+  ]);
+
+  const resumed = JSON.parse(JSON.stringify(first.messages)) as ChatMessage[];
+  const result = await runAgent("Now change both files.", resumed, options);
+  assert.equal(result.text, "Changed both files.");
+  assert.ok(toolResults(result.messages).slice(-2).every(message => !message.isError));
+  assert.equal(fs.readFileSync(path.join(workspace, files[0]), "utf8"), "edited");
+  assert.equal(fs.readFileSync(path.join(workspace, files[1]), "utf8"), "written");
+  assert.ok(requests[0].messages.every(message => !("fileReadSnapshot" in message)));
+});
+
+test("inferred and explicitly supplied revisions both reject stale writes", async () => {
+  const filePath = "stale-auto-revision.txt";
+  const filename = path.join(workspace, filePath);
+  fs.writeFileSync(filename, "original");
+  scriptModel([
+    toolCall("snapshot", "read_file", { filePath }),
+    toolCall("stale-inferred", "write_file", { filePath, content: "attempted overwrite" }),
+    toolCall("fresh-snapshot", "read_file", { filePath }),
+    toolCall("stale-explicit", "write_file", {
+      filePath, content: "attempted explicit overwrite",
+      expectedHash: createHash("sha256").update("original").digest("hex"),
+    }),
+    text("Both stale writes were rejected."),
+  ]);
+  const result = await runAgent("Try updating the file.", [], {
+    cwd: workspace, apiKey: "fixture",
+    onToolResult: (_name, _result, id) => {
+      if (id === "snapshot") fs.writeFileSync(filename, "external update");
+    },
+  });
+  const results = toolResults(result.messages);
+  assert.match(String(results[1].content), /Stale write rejected/);
+  assert.match(String(results[3].content), /Stale write rejected/);
+  assert.equal(fs.readFileSync(filename, "utf8"), "external update");
+});
+
+test("a read in the same model batch does not ground a write the model already proposed", async () => {
+  const filePath = "same-batch-read-write.txt";
+  const filename = path.join(workspace, filePath);
+  fs.writeFileSync(filename, "original");
+  scriptModel([
+    multipleToolCalls([
+      { id: "same-batch-read", name: "read_file", args: { filePath } },
+      { id: "blind-write", name: "write_file", args: { filePath, content: "bare overwrite" } },
+    ]),
+    text("The write was rejected."),
+  ]);
+  const result = await runAgent("Inspect the fixture first.", [], { cwd: workspace, apiKey: "fixture" });
+  assert.match(String(toolResults(result.messages).at(-1)?.content), /requires expectedHash/);
+  assert.equal(fs.readFileSync(filename, "utf8"), "original");
+});
+
+test("an excerpted read is not used to infer an overwrite revision", async () => {
+  const filePath = "excerpted-read.txt";
+  const target = path.join(workspace, filePath);
+  fs.writeFileSync(target, "original content");
+  const options = { cwd: workspace, apiKey: "fixture" };
+  scriptModel([toolCall("excerpt-source", "read_file", { filePath }), text("Observed.")]);
+  const first = await runAgent("Read the file.", [], options);
+  const history = first.messages.map(message => message.name === "read_file"
+    ? { ...message, content: "[Archived excerpt. Read the file again for exact content.]" }
+    : message);
+
+  scriptModel([toolCall("unsafe-overwrite", "write_file", { filePath, content: "overwritten" }), text("The overwrite was rejected.")]);
+  const result = await runAgent("Overwrite the file.", history, options);
+  assert.match(String(toolResults(result.messages).at(-1)?.content), /requires expectedHash/);
+  assert.equal(fs.readFileSync(target, "utf8"), "original content");
+});
+
+test("successful edits send receipts while full diffs stay available to the UI and history_read", async () => {
+  const filePath = "edit-receipt.txt";
+  const filename = path.join(workspace, filePath);
+  const original = "unchanged first line\nreplace this line\nunchanged last line\n";
+  fs.writeFileSync(filename, original);
+  const revision = createHash("sha256").update(original).digest("hex");
+  let step = 0;
+  let displayOutput = "";
+  globalThis.fetch = (async (_url, init) => {
+    if (init?.method === "GET") return Response.json({ context_length: 128000 });
+    const payload = JSON.parse(String(init?.body));
+    if (++step === 1) {
+      return toolCall("receipt-edit", "edit_file", { filePath, oldString: "replace this line", newString: "new line", expectedHash: revision });
+    }
+    const edit = payload.messages.find((message: any) => message.tool_call_id === "receipt-edit");
+    assert.match(edit.content, /Successfully applied edits to edit-receipt\.txt/);
+    assert.match(edit.content, /inspect the full diff/);
+    assert.doesNotMatch(edit.content, /@@|^\+new line/m);
+    if (step === 2) return toolCall("enable-history", "load_tools", { names: ["history_read"] });
+    if (step === 3) {
+      const resultId = /^\[transcript ([^\]]+)\]/.exec(edit.content)?.[1];
+      assert.ok(resultId);
+      return toolCall("read-edit-diff", "history_read", { id: resultId });
+    }
+    const recovered = payload.messages.find((message: any) => message.tool_call_id === "read-edit-diff");
+    assert.match(recovered.content, /@@/);
+    assert.match(recovered.content, /\+new line/);
+    return text("Inspected the exact diff.");
+  }) as typeof fetch;
+
+  const result = await runAgent("Edit the fixture and review the diff.", [], {
+    cwd: workspace, apiKey: "fixture",
+    onToolResult: (name, output) => { if (name === "edit_file") displayOutput = output.output; },
+  });
+  assert.equal(result.text, "Inspected the exact diff.");
+  const edit = toolResults(result.messages).find(message => message.tool_call_id === "receipt-edit");
+  assert.equal(edit?.content, displayOutput);
+  assert.match(displayOutput, /@@/);
+  assert.match(displayOutput, /^\+new line/m);
 });

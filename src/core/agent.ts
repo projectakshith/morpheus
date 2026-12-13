@@ -2,10 +2,13 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { createTools } from "../tools/index";
+import { createBatchEditTool } from "../tools/edit";
 import { truncateOutput } from "../tools/construct";
-import { createMcpTools } from "../tools/mcp";
-import { Operator } from "../provider/operator";
+import { createMcpTools, listConfiguredMcpServers } from "../tools/mcp";
+import { isParallelToolOptionError, Operator } from "../provider/operator";
 import { gatherContext, buildSystemPrompt } from "./context";
+import { createCodingToolCatalog } from "./codingTools";
+import { recordFileRead, visibleReadRevisions, withReadRevision } from "./fileReadSnapshot";
 import { classifyRefusal, shouldRecover } from "./refusal";
 import { getSecuritySession } from "./securitySession";
 import { loadRefusalSystemPrompt } from "./refusalPrompt";
@@ -19,8 +22,8 @@ import { isToolError, formatError } from "../utils/errors";
 import { tryExtractTextToolCalls } from "../utils/toolExtraction";
 import { isConversationalStall } from "./stallGuard";
 import { ToolCallGuard, isVerificationCommand } from "./callGuard";
-import { matchSkills } from "./skills";
-import { createDelegateTasksTool, createSubagentRunnerOptions, resolveSubagentOptions } from "./subagents";
+import { formatSkillsManifest, matchSkills } from "./skills";
+import { createDelegateTasksTool, createSubagentRunnerOptions, isReadOnlyDelegation, resolveSubagentOptions } from "./subagents";
 import { createWorkerRoute } from "../provider/workerRouting";
 import { createResearchTool } from "../research/tool";
 import { classifyTaskArchetype, getWorkflow, formatWorkflowPrompt } from "./workflows";
@@ -103,10 +106,10 @@ function isHistorySizeError(error: unknown): boolean {
     /context_length_exceeded|maximum context length|context (?:window|length) (?:exceeded|is too small)|(?:request|payload|prompt|input) (?:body |is )?too (?:large|long)/i.test(match[2]);
 }
 
+const FILE_MUTATION_TOOLS = new Set(["write_file", "edit_file", "edit_files"]);
 const WORKSPACE_TOOLS = new Set([
   "read_file",
-  "write_file",
-  "edit_file",
+  ...FILE_MUTATION_TOOLS,
   "list_dir",
   "grep_code",
   "outline_code",
@@ -304,13 +307,15 @@ export async function runAgent(
   };
   for (const finding of options.findings ?? []) rememberFinding(finding);
   const securityMode = Boolean(options.security);
+  const compactCoding = !securityMode && !options.toolAccess && !options.refusalMode &&
+    !options.refusalPrompt && !getSecuritySession().active && !getSecuritySession().refusalMode;
   let securityEngagement = options.security?.engagement ?? null;
   let currentSecurityState = securityEngagement
     ? await loadSecurityState(securityEngagement.id, cwd).catch(() => null)
     : null;
-  const workflow = getWorkflow(classifyTaskArchetype(prompt));
-  let baseContext = gatherContext(cwd);
-  const matchedSkills = matchSkills(prompt, baseContext.skills ?? []);
+  const workflow = compactCoding ? undefined : getWorkflow(classifyTaskArchetype(prompt));
+  let baseContext = gatherContext(cwd, compactCoding);
+  const matchedSkills = compactCoding ? [] : matchSkills(prompt, baseContext.skills ?? []);
   const activeSkills: Skill[] = withSecurityRouter(
     baseContext.skills ?? [],
     matchedSkills,
@@ -433,7 +438,7 @@ export async function runAgent(
     rememberFinding,
     baseContext.skills,
     (skill) => {
-      if (!activeSkills.some((s) => s.name === skill.name)) {
+      if (!compactCoding && !activeSkills.some((s) => s.name === skill.name)) {
         activeSkills.push(skill);
       }
     },
@@ -456,6 +461,7 @@ export async function runAgent(
     }
   );
   const tools = makeLocalTools();
+  if (compactCoding) tools.edit_files = createBatchEditTool();
   if (!securityMode && !options.toolAccess) {
     tools.research_public_web = createResearchTool(operator, () =>
       explorationTokenBudget - promptTokens - completionTokens - reservedWorkerTokens, options);
@@ -466,23 +472,25 @@ export async function runAgent(
     update: state => { taskState = state; options.onTaskState?.(state); },
     changeWorkspace: securityMode || options.toolAccess ? undefined : directory => {
       cwd = directory;
-      baseContext = gatherContext(cwd);
+      baseContext = gatherContext(cwd, compactCoding);
       Object.assign(tools, makeLocalTools());
-      callGuard = new ToolCallGuard(cwd);
+      callGuard = new ToolCallGuard(cwd, compactCoding);
     },
   }));
-  const mcp = await createMcpTools({ persistent: options.persistentMcp });
+  const connectMcp = () => createMcpTools({ persistent: options.persistentMcp });
+  const mcp = compactCoding ? undefined : await connectMcp();
+  let deferredMcp: ReturnType<typeof createMcpTools> | undefined;
   if (options.toolAccess === "readOnly" || options.toolAccess === "scopedWrite") {
     // Remote tool names and readOnlyHint annotations do not enforce effects.
     // Restricted workers receive connection status only; external capabilities
     // need an explicit, enforceable grant before they can be delegated.
-    if (mcp.tools.mcp_status) tools.mcp_status = mcp.tools.mcp_status;
+    if (mcp?.tools.mcp_status) tools.mcp_status = mcp.tools.mcp_status;
   } else {
-    Object.assign(tools, mcp.tools);
+    Object.assign(tools, mcp?.tools);
   }
   /* Cua tool schemas stay out of the prompt until computer use is actually needed. */
   const computerUseSkill = baseContext.skills?.find((skill) => skill.name === "computer_use");
-  const hasCuaTools = Object.keys(mcp.tools).some((name) => name.startsWith("mcp_cua_"));
+  const hasCuaTools = Object.keys(mcp?.tools ?? {}).some((name) => name.startsWith("mcp_cua_"));
   const historyUsedCua = history.some((msg) =>
     (msg as ChatMessage).tool_calls?.some((call) => call.function.name.startsWith("mcp_cua_"))
   );
@@ -498,9 +506,28 @@ export async function runAgent(
     }
     return Object.fromEntries(Object.entries(tools).filter(([name]) => !name.startsWith("mcp_cua_")));
   };
+  const codingCatalog = compactCoding
+    ? createCodingToolCatalog(
+      tools,
+      activateComputerUse,
+      () => formatSkillsManifest(baseContext.skills ?? []),
+      await listConfiguredMcpServers(),
+      async () => {
+        deferredMcp ??= connectMcp();
+        try {
+          const registry = await deferredMcp;
+          Object.assign(tools, registry.tools);
+          return registry.tools;
+        } catch {
+          deferredMcp = undefined;
+          return {};
+        }
+      },
+    )
+    : undefined;
   const suppressedInvalidTools = new Set<string>();
   const visibleTools = (): Record<string, ToolDefinition> => {
-    return Object.fromEntries(Object.entries(baseVisibleTools()).filter(([name]) => !suppressedInvalidTools.has(name)));
+    return Object.fromEntries(Object.entries(codingCatalog?.visible() ?? baseVisibleTools()).filter(([name]) => !suppressedInvalidTools.has(name)));
   };
   const buildRunSystemPrompt = () => {
     const systemPrompt = buildSystemPrompt({
@@ -509,7 +536,9 @@ export async function runAgent(
       findings: [...findings],
       activeSkills: [...activeSkills],
     });
-    const notes: string[] = [formatTaskState(taskState)];
+    const taskNote = formatTaskState(taskState, compactCoding);
+    if (compactCoding) return taskNote ? `${systemPrompt}\n\n${taskNote}` : systemPrompt;
+    const notes: string[] = [taskNote];
     if (tools.research_public_web) {
       notes.push("When the user asks for public web research, a comparison backed by external sources, or an evidence-based report, invoke research_public_web. Preserve all source and coverage requirements in the question. Use quick for narrow requests, deep when the user asks for extensive research, and standard otherwise. Send only information the user wants researched publicly. Report citation gaps and do not present unverified claims as findings.");
     }
@@ -527,10 +556,10 @@ export async function runAgent(
             : "<security-state>unreadable; call security_state read and repair the ledger before continuing.</security-state>"
         );
       }
-    } else {
+    } else if (workflow) {
       notes.push(formatWorkflowPrompt(workflow));
     }
-    if (Object.keys(mcp.tools).length > 0) {
+    if (Object.keys(mcp?.tools ?? {}).length > 0) {
       notes.push("For MCP calls, follow each tool's input schema and provide every required field using the user's request, schema defaults, or prior tool results. Batch independent read-only calls together in one response so Morpheus can run them concurrently. Sequence calls when one result is needed for the next, or when a tool changes external state (especially desktop/UI actions). Do not guess fields that lack evidence; skip a tool when a required value cannot be grounded.");
     }
     notes.push("Tool execution: batch independent fetch, search, and read operations together in one assistant response so Morpheus can run them concurrently. You may also batch edits to distinct existing files when they do not depend on each other. Reuse results already in context instead of repeating probes. Keep overlapping edits, new-file writes, dependent operations, and state-changing external actions sequential.");
@@ -595,18 +624,39 @@ export async function runAgent(
     if (throughIndex >= 0) fallbackHistoryWorkingIndex = throughIndex + 1;
     else fallbackHistoryBase = undefined;
   }
-  const prepareRequest = (system: string, requestTools: Record<string, ToolDefinition>, extra: ChatMessage[] = []) => {
+  const prepareRequest = (
+    system: string,
+    requestTools: Record<string, ToolDefinition>,
+    extra: ChatMessage[] = [],
+    offerHistoryRecovery = false,
+  ) => {
     persistTranscript();
-    const overhead = Math.ceil(Buffer.byteLength(system + JSON.stringify(requestTools), "utf8") / 3);
     const requestArchive = fallbackHistoryBase
       ? [...fallbackHistoryBase, ...identifyMessages(workingMessages.slice(fallbackHistoryWorkingIndex)), ...identifyMessages(extra)]
       : [...workingMessages, ...identifyMessages(extra)];
-    const prepared = prepareHistoryContext(requestArchive, {
-      contextLimit: operator.getNumCtx(), overheadTokens: overhead + Math.max(0, currentPromptTokens - lastEstimatedInputTokens), query: prompt,
-    });
-    lastEstimatedInputTokens = prepared.estimatedTokens + overhead;
-    if (prepared.checkpoint) options.onHistoryCheckpoint?.(prepared.checkpoint);
-    return prepared;
+    const priorEstimateError = Math.max(0, currentPromptTokens - lastEstimatedInputTokens);
+    const project = (definitions: Record<string, ToolDefinition>) => {
+      const overhead = Math.ceil(Buffer.byteLength(system + JSON.stringify(definitions), "utf8") / 3);
+      return {
+        definitions,
+        overhead,
+        prepared: prepareHistoryContext(requestArchive, {
+          contextLimit: operator.getNumCtx(), overheadTokens: overhead + priorEstimateError, query: prompt, editReceipts: compactCoding,
+        }),
+      };
+    };
+    let projected = project(requestTools);
+    if (offerHistoryRecovery && projected.prepared.checkpoint && !requestTools.history_read) {
+      const withHistory = project({
+        ...requestTools,
+        history_search: tools.history_search,
+        history_read: tools.history_read,
+      });
+      if (withHistory.prepared.fits) projected = withHistory;
+    }
+    lastEstimatedInputTokens = projected.prepared.estimatedTokens + projected.overhead;
+    if (projected.prepared.checkpoint) options.onHistoryCheckpoint?.(projected.prepared.checkpoint);
+    return { ...projected.prepared, tools: projected.definitions };
   };
 
   let consecutiveErrors = 0;
@@ -633,7 +683,9 @@ export async function runAgent(
   });
   const hardMaxSteps = userSpecifiedMaxSteps ?? limits.hardMaxSteps;
   const tokenSafetyCeiling = operator.getContextSafetyLimit();
-  let callGuard = new ToolCallGuard(cwd);
+  let parallelToolCalls: boolean | null =
+    compactCoding && !operator.getIsLocal() && process.env.MORPHEUS_PARALLEL_TOOL_CALLS !== "false";
+  let callGuard = new ToolCallGuard(cwd, compactCoding);
   let consecutiveNoProgressSteps = 0;
   const usefulResultFingerprints = new Set<string>();
   let conversationalNudges = 0;
@@ -681,8 +733,8 @@ export async function runAgent(
     let requestUsage: TokenUsage | undefined;
 
     const currentSystemPrompt = buildRunSystemPrompt();
-    const stepTools = visibleTools();
-    const prepared = prepareRequest(currentSystemPrompt, stepTools);
+    const prepared = prepareRequest(currentSystemPrompt, visibleTools(), [], compactCoding);
+    const stepTools = prepared.tools;
     if (!prepared.fits) {
       loopStopReason = "The model context cannot fit the current exchange and required instructions. Original results remain saved in the session.";
       stopReason = "context_limit";
@@ -701,6 +753,7 @@ export async function runAgent(
             system: currentSystemPrompt,
             messages: requestMessages,
             tools: stepTools,
+            parallelToolCalls,
             abortSignal: options.abortSignal,
           });
 
@@ -768,6 +821,12 @@ export async function runAgent(
             leadingFilterDone = true;
           }
         } catch (err: unknown) {
+          // Some gateways acknowledge HTTP before returning the provider's error in SSE.
+          if (parallelToolCalls === true && !receivedProviderEvent && err instanceof Error &&
+              err.message.startsWith("[Upstream Error]") && isParallelToolOptionError(err.message)) {
+            parallelToolCalls = null;
+            continue;
+          }
           const reduced = reduceHistoryAfterBadRequest(compactedMessages);
           const canRetry = !retriedWithoutOldHistory && !receivedProviderEvent && isHistorySizeError(err) &&
             Buffer.byteLength(JSON.stringify(reduced), "utf8") < Buffer.byteLength(JSON.stringify(compactedMessages), "utf8");
@@ -925,7 +984,7 @@ export async function runAgent(
         break;
       }
 
-      if (isConversationalStall(assistantContent, stepCount, maxSteps, conversationalNudges)) {
+      if (!compactCoding && isConversationalStall(assistantContent, stepCount, maxSteps, conversationalNudges)) {
         conversationalNudges++;
         options.onNarration?.(accumulatedResponse + assistantContent);
         accumulatedResponse = "";
@@ -958,6 +1017,9 @@ export async function runAgent(
       tool_calls: toolCalls.map((call) => ({ ...call })),
     });
 
+    const hasFileWrite = toolCalls.some(call => FILE_MUTATION_TOOLS.has(call.function.name));
+    const visibleRevisions = compactCoding && hasFileWrite ? visibleReadRevisions(requestMessages) : undefined;
+
     /* Start consecutive independent reads/fetches and non-conflicting file edits
      * together. Results are appended in model order for a valid transcript. */
     const parallelResults = new Map<string, ReturnType<typeof executeToolSafely>>();
@@ -966,6 +1028,7 @@ export async function runAgent(
     const parallelReadTools = new Set(["read_file", "list_dir", "grep_code", "outline_code"]);
     const parallelKind = (name: string, args: Record<string, unknown>): "read" | "write" | null => {
       if (parallelReadTools.has(name) || name === "uplink_search" || tools[name]?.parallelSafe === true) return "read";
+      if (compactCoding && name === "delegate_tasks" && isReadOnlyDelegation(args.tasks)) return "read";
       if (name === "http_request" && ["GET", "HEAD"].includes(String(args.method ?? "GET").toUpperCase())) return "read";
       if (name === "write_file" || name === "edit_file") return "write";
       return null;
@@ -997,14 +1060,18 @@ export async function runAgent(
       const batchKeys = new Set<string>();
       const writeTargets: string[] = [];
       let canRunTogether = true;
+      let hasDelegation = false;
       for (const call of batch) {
         let args: Record<string, unknown>;
         try { args = parseToolArguments(call.function.arguments); }
         catch { canRunTogether = false; break; }
         const name = call.function.name;
-        const tool = tools[name];
+        args = withReadRevision(name, args, cwd, visibleRevisions);
+        const tool = compactCoding ? stepTools[name] : tools[name];
         const key = `${name}:${JSON.stringify(args)}`;
-        if (!tool || invalidToolArguments(tool, args).length || batchKeys.has(key) || callGuard.check(name, args, stepCount, compactedMessages).skip) {
+        if (!tool || invalidToolArguments(tool, args).length || batchKeys.has(key) ||
+            (hasDelegation && name === "delegate_tasks") ||
+            callGuard.check(name, args, stepCount, compactedMessages).skip) {
           canRunTogether = false;
           break;
         }
@@ -1016,17 +1083,20 @@ export async function runAgent(
         let writeTarget: string | undefined;
         if (kind === "write") {
           writeTarget = await existingParallelWriteTarget(cwd, args.filePath) ?? undefined;
-          // Keep new-file creation ordered; only verified existing targets may overlap.
-          if (!writeTarget || writeTargets.some((target) => targetsOverlap(target, writeTarget!))) {
+          // Keep new-file creation ordered and require distinct existing targets.
+          if (!writeTarget || (compactCoding && typeof args.expectedHash !== "string") ||
+              writeTargets.some((target) => targetsOverlap(target, writeTarget!))) {
             canRunTogether = false;
             break;
           }
           writeTargets.push(writeTarget);
         }
+        if (name === "delegate_tasks") hasDelegation = true;
         prepared.push({ call, name, args, tool });
       }
-      if (canRunTogether && prepared.length === batch.length) {
-        if (kind === "read") activeReadOutputBudgetBytes = Math.max(1024, Math.floor(readOutputBytes / batch.length));
+      if (options.abortSignal?.aborted) return;
+      if (compactCoding ? prepared.length >= 2 : canRunTogether && prepared.length === batch.length) {
+        if (kind === "read") activeReadOutputBudgetBytes = Math.max(1024, Math.floor(readOutputBytes / prepared.length));
         for (const item of prepared) {
           const startedAt = Date.now();
           parallelResults.set(
@@ -1063,9 +1133,10 @@ export async function runAgent(
         argumentError = "Error: Tool arguments must be a valid JSON object.";
       }
 
-      const targetTool = tools[toolName];
+      const targetTool = compactCoding ? stepTools[toolName] : tools[toolName];
       if (targetTool && !argumentError) {
         parsedArgs = completeGroundedMcpArguments(targetTool, parsedArgs, prompt, baseContext.isGit ? cwd : undefined);
+        parsedArgs = withReadRevision(toolName, parsedArgs, cwd, visibleRevisions);
         const invalid = invalidToolArguments(targetTool, parsedArgs);
         // Keep the existing, more specific missing-argument diagnostic.
         if (invalid.length && !missingRequiredArguments(targetTool, parsedArgs).length) {
@@ -1084,7 +1155,7 @@ export async function runAgent(
       let toolChanged = true;
       let resultMetadata: Record<string, unknown> = {};
       let toolImages: { mimeType: string; data: string }[] = [];
-      if (toolName.startsWith("mcp_cua_")) activateComputerUse();
+      if (targetTool && toolName.startsWith("mcp_cua_")) activateComputerUse();
       const missingArguments = targetTool ? missingRequiredArguments(targetTool, parsedArgs) : [];
 
       if (loopStopReason) {
@@ -1096,7 +1167,7 @@ export async function runAgent(
         outputStr = argumentError;
         isError = true;
       } else if (targetTool && missingArguments.length > 0) {
-        if (!WORKSPACE_TOOLS.has(toolName)) {
+        if (!compactCoding && !WORKSPACE_TOOLS.has(toolName)) {
           outputStr = `${missingArgumentMessage(targetTool, missingArguments)} Those values could not be grounded, so this tool is temporarily withheld while other work continues.`;
           suppressedInvalidTools.add(toolName);
         } else {
@@ -1104,7 +1175,9 @@ export async function runAgent(
         }
         isError = true;
       } else if (!targetTool) {
-        outputStr = `Error: Tool '${toolName}' not found. Available tools: ${Object.keys(tools).join(", ")}`;
+        outputStr = compactCoding && tools[toolName]
+          ? `Error: Tool '${toolName}' is deferred. Use load_tools before calling it.`
+          : `Error: Tool '${toolName}' not found. Available tools: ${Object.keys(compactCoding ? stepTools : tools).join(", ")}`;
         isError = true;
       } else {
         const verdict = callGuard.check(toolName, parsedArgs, stepCount, compactedMessages);
@@ -1190,7 +1263,8 @@ export async function runAgent(
             );
           }
           const toolDurationMs = parallelDurations.get(toolCall.id) ?? (Date.now() - toolStartedAt);
-          callGuard.record(toolName, parsedArgs, stepCount, toolCall.id, outputStr, isError);
+          callGuard.record(toolName, parsedArgs, stepCount, toolCall.id, outputStr, isError,
+            typeof resultMetadata.revision === "string" ? resultMetadata.revision : undefined);
           const requestedPath =
             parsedArgs.filePath ?? parsedArgs.dirPath ?? parsedArgs.searchPath ?? parsedArgs.path;
           const candidatePath = typeof requestedPath === "string" ? path.resolve(cwd, requestedPath) : cwd;
@@ -1198,7 +1272,7 @@ export async function runAgent(
           const isInsideWorkspace =
             relativePath !== ".." && !relativePath.startsWith(`..${path.sep}`) && !path.isAbsolute(relativePath);
           const inScope = !WORKSPACE_TOOLS.has(toolName) || isInsideWorkspace;
-          const isNoOpMutation = (toolName === "write_file" || toolName === "edit_file") && !toolChanged;
+          const isNoOpMutation = FILE_MUTATION_TOOLS.has(toolName) && !toolChanged;
           const usefulOutput =
             (!isError || (toolName === "bash" && isVerificationCommand(String(parsedArgs.command ?? "")))) &&
             !isNoOpMutation &&
@@ -1258,12 +1332,16 @@ export async function runAgent(
         consecutiveErrors = 0;
       }
 
+      const fileReadSnapshot = toolName === "read_file" && !isError
+        ? recordFileRead(parsedArgs.filePath, resultMetadata.revision, outputStr, cwd)
+        : undefined;
       workingMessages.push({
         role: "tool",
         tool_call_id: toolCall.id,
         name: toolName,
         content: outputStr,
         isError,
+        ...(fileReadSnapshot ? { fileReadSnapshot } : {}),
       });
       if (toolImages.length > 0) {
         stepVisuals.push({
@@ -1286,7 +1364,7 @@ export async function runAgent(
     }
     workingMessages.push(...stepVisuals);
 
-    if (taskState.workJournal && workJournalAccepted(normalizeWorkJournal(taskState.workJournal))) {
+    if (!compactCoding && taskState.workJournal && workJournalAccepted(normalizeWorkJournal(taskState.workJournal))) {
       completedCleanly = true;
       fullResponse = "All explicitly tracked work items have successful verified receipts. The task is accepted.";
       workingMessages.push({ role: "assistant", content: fullResponse });
@@ -1442,13 +1520,14 @@ export async function runAgent(
   }
   persistTranscript();
   options.onUsage?.(usage);
-  await mcp.close();
+  await mcp?.close();
+  if (deferredMcp) await deferredMcp.then(registry => registry.close(), () => undefined);
   await logger.logAssistantResponse(fullResponse);
   await logger.logStopReason(stopReason, finalError);
   await logger.logFinish(usage, wasAborted);
 
   let artifactPath: string | undefined;
-  if (fullResponse.trim().length > 100 && stopReason === "completed" && !wasAborted) {
+  if (workflow && fullResponse.trim().length > 100 && stopReason === "completed" && !wasAborted) {
     try {
       const saved = await saveWorkflowArtifact(cwd, workflow.artifactFilename, fullResponse, workflow.archetype);
       artifactPath = saved.workspacePath ?? saved.globalPath;
@@ -1465,7 +1544,7 @@ export async function runAgent(
     stopReason,
     findings,
     refusals,
-    archetype: workflow.archetype,
+    archetype: workflow?.archetype,
     artifactPath,
     aborted: wasAborted,
     error: finalError,
