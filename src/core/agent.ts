@@ -447,6 +447,7 @@ export async function runAgent(
       access: options.toolAccess,
       allowedWritePaths: options.allowedWritePaths,
       readOutputBudgetBytes: () => activeReadOutputBudgetBytes,
+      useRipgrep: compactCoding,
       onSecurityState: (state) => {
         currentSecurityState = state;
       },

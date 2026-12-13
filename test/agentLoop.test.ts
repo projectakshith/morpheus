@@ -5,6 +5,7 @@ import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
+import { spawnSync } from "node:child_process";
 import type { ChatMessage } from "../src/core/types";
 
 /* The session logger writes under $HOME, so point it at a temp dir before loading the agent. */
@@ -255,7 +256,7 @@ test("Agent gives focused file reads a useful first page and explicit paging gui
   assert.match(String(readResult.content), /const v0 = 0/);
   assert.match(String(readResult.content), /const v159 = 159/);
   assert.doesNotMatch(String(readResult.content), /const v160 = 160/);
-  assert.match(requests[0].messages[0].content, /make a focused rg command your first tool call.*read the relevant implementation files together/);
+  assert.match(requests[0].messages[0].content, /make a focused grep_code search with ripgrep your first tool call.*read the relevant implementation files together/);
   assert.match(JSON.stringify(requests[0].tools), /Defaults to 160 lines/);
 });
 
@@ -302,6 +303,41 @@ test("Agent runs independent read-only calls concurrently and preserves transcri
   } finally {
     (fsp as any).readFile = originalReadFile;
   }
+});
+
+test("coding agent starts independent rg searches, a read, and a listing in one batch", async (t) => {
+  if (spawnSync("rg", ["--version"]).status !== 0) {
+    t.skip("ripgrep is unavailable");
+    return;
+  }
+
+  const searchPath = "mixed-read-batch";
+  const directory = path.join(workspace, searchPath);
+  fs.mkdirSync(directory);
+  fs.writeFileSync(path.join(directory, "a.ts"), "export const alpha = 1;\n");
+  fs.writeFileSync(path.join(directory, "b.ts"), "export const beta = '$(echo not a shell command)';\n");
+  const calls = [
+    { id: "search-alpha", name: "grep_code", args: { pattern: "alpha", searchPath, globs: ["a.ts"] } },
+    { id: "read-alpha", name: "read_file", args: { filePath: `${searchPath}/a.ts` } },
+    { id: "list-both", name: "list_dir", args: { dirPath: searchPath, depth: 1 } },
+    { id: "search-literal", name: "grep_code", args: { pattern: "\\$\\(echo not a shell command\\)", searchPath } },
+  ];
+  scriptModel([multipleToolCalls(calls), text("Inspected the fixtures.")]);
+
+  const events: string[] = [];
+  const result = await runAgent("Inspect the independent fixtures.", [], {
+    cwd: workspace, apiKey: "fixture",
+    onToolCall: (_name, _args, id) => events.push(`call:${id}`),
+    onToolResult: (_name, _result, id) => events.push(`result:${id}`),
+  });
+  const ids = calls.map(call => call.id);
+  assert.deepEqual(events, [...ids.map(id => `call:${id}`), ...ids.map(id => `result:${id}`)]);
+  const outcomes = toolResults(result.messages);
+  assert.ok(outcomes.every(message => !message.isError));
+  assert.match(outcomes[0].content, /a\.ts:\n  1:.*alpha/);
+  assert.match(outcomes[1].content, /export const alpha/);
+  assert.match(outcomes[2].content, /b\.ts/);
+  assert.match(outcomes[3].content, /b\.ts:\n  1:.*\$\(echo not a shell command\)/);
 });
 
 test("Agent marks provider usage unavailable instead of reporting zero as measured", async () => {
@@ -812,7 +848,7 @@ test("fresh coding chat sends only core tools and accepts short explanatory text
   assert.equal(result.text, answer);
   assert.equal(requests.length, 1);
   assert.deepEqual(requests[0].tools?.map((tool: any) => tool.function.name), [
-    "bash", "edit_file", "edit_files", "list_dir", "load_tools", "outline_code", "read_file", "write_file",
+    "bash", "edit_file", "edit_files", "grep_code", "list_dir", "load_tools", "outline_code", "read_file", "write_file",
   ]);
   assert.doesNotMatch(requests[0].messages[0].content, /active_workflow|CHANGE_RECEIPT|workJournal|Clean Code Rules/);
 });

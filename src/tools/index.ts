@@ -6,7 +6,7 @@ import { createWriteTool } from "./write";
 import { createEditTool } from "./edit";
 import { createBashTool } from "./bash";
 import { createListTool } from "./list";
-import { createGrepTool } from "./grep";
+import { createGrepTool, createRipgrepTool } from "./grep";
 import { createOutlineTool } from "./outline";
 import { createHttpTool, createSecurityHttpTool } from "./http";
 import { createFindingTool } from "./finding";
@@ -67,6 +67,7 @@ export function createTools(
     access?: "readOnly" | "scopedWrite";
     allowedWritePaths?: string[];
     readOutputBudgetBytes?: () => number;
+    useRipgrep?: boolean;
     onSecurityState?: (state: SecurityState) => void;
     operatorMessages?: string[];
     onEngagementArmed?: (engagement: Engagement) => Promise<void> | void;
@@ -83,7 +84,7 @@ export function createTools(
     edit_file: createEditTool(cwd),
     bash: createBashTool(cwd),
     list_dir: createListTool(cwd),
-    grep_code: createGrepTool(cwd),
+    grep_code: options.useRipgrep ? createRipgrepTool(cwd) : createGrepTool(cwd),
     outline_code: createOutlineTool(cwd),
     record_finding: createFindingTool(onRecordFinding),
     ask_questions: createAskQuestionsTool(options.askQuestions),

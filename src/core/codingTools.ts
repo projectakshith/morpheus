@@ -1,6 +1,6 @@
 import type { ToolDefinition } from "./types";
 
-const CORE_TOOLS = new Set(["bash", "read_file", "edit_file", "edit_files", "write_file", "list_dir", "outline_code"]);
+const CORE_TOOLS = new Set(["bash", "read_file", "edit_file", "edit_files", "write_file", "list_dir", "outline_code", "grep_code"]);
 const TOOL_GROUPS: Record<string, string[]> = {
   web: ["http_request", "uplink_search", "uplink_browse", "research_public_web"],
   history: ["history_search", "history_read"],
@@ -102,8 +102,7 @@ export function createCodingToolCatalog(
       if (selected.read_file) {
         const read = selected.read_file;
         selected.read_file = { ...read, description: read.description
-          .replace("pass it as expectedHash to write_file or edit_file.", "Morpheus uses a visible read revision when a later edit omits expectedHash.")
-          .replace("or grep_code", "or rg through bash") };
+          .replace("pass it as expectedHash to write_file or edit_file.", "Morpheus uses a visible read revision when a later edit omits expectedHash.") };
       }
       for (const name of ["edit_file", "write_file"]) {
         const write = selected[name];
