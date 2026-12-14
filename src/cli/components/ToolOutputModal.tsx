@@ -58,12 +58,26 @@ export function ToolOutputModal({
     ? step.args.filePath
     : typeof step.args?.path === "string" ? step.args.path : "";
   let language = filePath ? getLangFromPath(filePath) : "";
+  if (!language && typeof step.args?.command === "string") {
+    const tokens = step.args.command.match(/[^\s"'`;|&<>]+/g) ?? [];
+    for (let i = tokens.length - 1; i >= 0; i--) {
+      const detected = getLangFromPath(tokens[i]);
+      if (detected) {
+        language = detected;
+        break;
+      }
+    }
+  }
   if (!language) {
     try {
       JSON.parse(output);
       language = "json";
     } catch {
-      // Most command output is plain text; only apply syntax colors when it is clearly code or JSON.
+      if (/\b(?:import|export|const|let|function|class|interface|type|public|private|return)\b/.test(output)) {
+        language = "typescript";
+      } else if (/\b(?:def|elif|except|lambda)\b/.test(output)) {
+        language = "python";
+      }
     }
   }
 

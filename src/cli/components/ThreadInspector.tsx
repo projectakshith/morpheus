@@ -108,11 +108,11 @@ function buildActivityRows(
     const isQuiet = described.kind === "quiet";
     const running = isQuiet ? described.item.running : described.card.running;
     const failed = isQuiet ? described.item.failed : described.card.failed;
-    const rawVerb = (isQuiet ? described.item.verb : described.card.verb).slice(0, 5);
+    const rawVerb = (isQuiet ? described.item.verb : described.card.verb).slice(0, 6);
     const rawTarget = isQuiet ? described.item.target : described.card.target;
     const stepDot = running ? "●" : failed ? "×" : "✓";
     const stepColor = running ? theme.accentBright : failed ? theme.error : theme.success;
-    const verb = rawVerb.padEnd(5);
+    const verb = rawVerb.padEnd(6);
     const durStr = formatDuration(step.durationMs);
     const statsStr = !isQuiet && described.card.verb === "edit" && !failed && described.card.added !== undefined
       ? `+${described.card.added} -${described.card.removed ?? 0}`
@@ -186,33 +186,37 @@ function buildActivityRows(
           </Text>
         );
       },
-      renderDetail: (dw, dh) => (
-        <Lines height={dh}>
-          <Text wrap="truncate-end">
-            <Text color={stepColor} bold>{stepDot} {rawVerb}</Text>
-            {durStr ? <Text color={theme.muted}>{`  ·  ${durStr}`}</Text> : null}
-            {failed ? <Text color={theme.error} bold>{"  ·  failed"}</Text> : null}
-          </Text>
-          {wrapWords(cleanedTarget || step.name || "", dw).map((line, idx) => (
-            <Text key={`tgt_${idx}`} color={theme.text} bold>{line}</Text>
-          ))}
-          <Blank />
-          {previewLines.length === 0 ? (
-            <Text color={theme.muted}>(no output recorded)</Text>
-          ) : (
-            previewLines.flatMap((pl, idx) =>
-              wrapWords(pl.text, dw).map((wl, wIdx) => (
-                <Text
-                  key={`out_${idx}_${wIdx}`}
-                  color={failed ? theme.error : pl.kind === "add" ? theme.diffAdd : pl.kind === "del" ? theme.diffRemove : theme.muted}
-                >
-                  {wl}
-                </Text>
-              ))
-            )
-          )}
-        </Lines>
-      ),
+      renderDetail: (dw, dh) => {
+        const contentW = Math.max(16, dw - 2);
+        return (
+          <Lines height={dh}>
+            <Text wrap="truncate-end">
+              <Text color={stepColor} bold>{stepDot} {rawVerb}</Text>
+              {durStr ? <Text color={theme.muted}>{`  ·  ${durStr}`}</Text> : null}
+              {failed ? <Text color={theme.error} bold>{"  ·  failed"}</Text> : null}
+            </Text>
+            <Text color={theme.borderSubtle}>{"─".repeat(contentW)}</Text>
+            {wrapWords(cleanedTarget || step.name || "", contentW).map((line, idx) => (
+              <Text key={`tgt_${idx}`} color={theme.text} bold>{line}</Text>
+            ))}
+            <Blank />
+            {previewLines.length === 0 ? (
+              <Text color={theme.muted}>(no output recorded)</Text>
+            ) : (
+              previewLines.flatMap((pl, idx) =>
+                wrapWords(pl.text, contentW).map((wl, wIdx) => (
+                  <Text
+                    key={`out_${idx}_${wIdx}`}
+                    color={failed ? theme.error : pl.kind === "add" ? theme.diffAdd : pl.kind === "del" ? theme.diffRemove : theme.muted}
+                  >
+                    {wl}
+                  </Text>
+                ))
+              )
+            )}
+          </Lines>
+        );
+      },
     });
   };
 
@@ -289,20 +293,38 @@ function buildActivityRows(
 
     rows.push(blankRow(`turn_top_gap_${t.id}`, t.id));
 
-    // Render all steps in exact chronological sequence, segmented by each thought -> tools block
+    // Build segmented blocks chronologically (step 1..N), then place current/latest step on top
+    const blocks: InspectorRow[][] = [];
+    let currentBlock: InspectorRow[] | null = null;
+    const pushToBlock = (row: InspectorRow) => {
+      if (!currentBlock) {
+        currentBlock = [];
+        blocks.push(currentBlock);
+      }
+      currentBlock.push(row);
+    };
+
+    const collectToolRow = (
+      step: ThreadStep,
+      rowIdPrefix: string,
+      indent: string,
+    ) => {
+      const prevLen = rows.length;
+      renderToolRow(step, t, rowIdPrefix, indent);
+      const added = rows.splice(prevLen);
+      for (const r of added) pushToBlock(r);
+    };
+
     let stepBlockIndex = 0;
-    let hasSeenStepInTurn = false;
     for (let sIdx = 0; sIdx < orderedSteps.length; sIdx++) {
       const step = orderedSteps[sIdx];
 
       if (step.type === "thinking") {
-        if (hasSeenStepInTurn) {
-          rows.push(blankRow(`seg_gap_${t.id}_${sIdx}`, t.id));
-        }
-        hasSeenStepInTurn = true;
+        currentBlock = [];
+        blocks.push(currentBlock);
         stepBlockIndex += 1;
-        const rawLines = (step.content || "").split(/\r?\n/).map((l) => l.trimEnd()).filter((l) => l.trim().length > 0);
-        const firstLine = rawLines[0]?.trim() || "(empty thought)";
+        const rawLines = (step.content || "").trim().split(/\r?\n/).map((l) => l.trimEnd());
+        const firstLine = rawLines.find((l) => l.trim().length > 0)?.trim() || "(empty thought)";
         const thinkDur = formatDuration(step.durationMs);
         const stepLabel = `step ${stepBlockIndex}`;
 
@@ -313,7 +335,7 @@ function buildActivityRows(
           if (nt) stepNotes.push(nt);
         }
 
-        rows.push({
+        pushToBlock({
           id: `think_${step.id}`,
           turnId: t.id,
           isSelectable: true,
@@ -335,47 +357,50 @@ function buildActivityRows(
               </Text>
             );
           },
-          renderDetail: (dw, dh) => (
-            <Lines height={dh}>
-              <Text wrap="truncate-end">
-                <Text color={theme.secondary} bold>◇ {stepLabel}</Text>
-                {thinkDur ? <Text color={theme.muted}>{`  ·  ${thinkDur}`}</Text> : null}
-              </Text>
-              <Blank />
-              {rawLines.length === 0 ? (
-                <Text color={theme.muted}>(empty thought)</Text>
-              ) : (
-                rawLines.flatMap((line, idx) =>
-                  wrapWords(line, dw).map((wl, wIdx) => (
-                    <Text key={`tb_${idx}_${wIdx}`} color={theme.text}>{wl}</Text>
-                  ))
-                )
-              )}
-              {stepNotes.length > 0 ? (
-                <>
-                  <Blank />
-                  <Text color={theme.muted} bold>note</Text>
-                  {stepNotes.flatMap((nt, nIdx) =>
-                    wrapWords(nt, dw).map((wl, wIdx) => (
-                      <Text key={`sn_${nIdx}_${wIdx}`} color={theme.muted}>{wl}</Text>
-                    ))
-                  )}
-                </>
-              ) : null}
-            </Lines>
-          ),
+          renderDetail: (dw, dh) => {
+            const contentW = Math.max(16, dw - 2);
+            return (
+              <Lines height={dh}>
+                <Text wrap="truncate-end">
+                  <Text color={theme.secondary} bold>◇ {stepLabel}</Text>
+                  {thinkDur ? <Text color={theme.muted}>{`  ·  ${thinkDur}`}</Text> : null}
+                </Text>
+                <Text color={theme.borderSubtle}>{"─".repeat(contentW)}</Text>
+                {rawLines.length === 0 || (rawLines.length === 1 && !rawLines[0]) ? (
+                  <Text color={theme.muted}>(empty thought)</Text>
+                ) : (
+                  rawLines.flatMap((line, idx) =>
+                    !line.trim()
+                      ? [<Blank key={`tb_sp_${idx}`} />]
+                      : wrapWords(line, contentW).map((wl, wIdx) => (
+                          <Text key={`tb_${idx}_${wIdx}`} color={theme.text}>{wl}</Text>
+                        ))
+                  )
+                )}
+                {stepNotes.length > 0 ? (
+                  <>
+                    <Blank />
+                    <Text color={theme.secondary} bold>note</Text>
+                    {stepNotes.flatMap((nt, nIdx) =>
+                      wrapWords(nt, contentW).map((wl, wIdx) => (
+                        <Text key={`sn_${nIdx}_${wIdx}`} color={theme.muted}>{wl}</Text>
+                      ))
+                    )}
+                  </>
+                ) : null}
+              </Lines>
+            );
+          },
         });
         continue;
       }
 
       if (step.type === "note") {
-        // Notes immediately after a thought are already shown in that thought's detail pane
         const prev = sIdx > 0 ? orderedSteps[sIdx - 1] : undefined;
         if (prev?.type === "thinking" || prev?.type === "note") continue;
         const noteText = (step.content || "").replace(/\s+/g, " ").trim();
         if (!noteText) continue;
-        hasSeenStepInTurn = true;
-        rows.push({
+        pushToBlock({
           id: `note_${step.id}`,
           turnId: t.id,
           isSelectable: true,
@@ -385,23 +410,32 @@ function buildActivityRows(
               <Text color={theme.muted}>  · {truncateCells(noteText, Math.max(10, rowWidth - 6))}</Text>
             </Text>
           ),
-          renderDetail: (dw, dh) => (
-            <Lines height={dh}>
-              <Text color={theme.muted} bold>note</Text>
-              <Blank />
-              {wrapWords(step.content || "", dw).map((wl, wIdx) => (
-                <Text key={`nt_${wIdx}`} color={theme.text}>{wl}</Text>
-              ))}
-            </Lines>
-          ),
+          renderDetail: (dw, dh) => {
+            const contentW = Math.max(16, dw - 2);
+            return (
+              <Lines height={dh}>
+                <Text color={theme.secondary} bold>note</Text>
+                <Text color={theme.borderSubtle}>{"─".repeat(contentW)}</Text>
+                {wrapWords(step.content || "", contentW).map((wl, wIdx) => (
+                  <Text key={`nt_${wIdx}`} color={theme.text}>{wl}</Text>
+                ))}
+              </Lines>
+            );
+          },
         });
         continue;
       }
 
       if (step.type === "tool") {
-        hasSeenStepInTurn = true;
-        renderToolRow(step, t, "step", "  ");
+        collectToolRow(step, "step", "  ");
       }
+    }
+
+    for (let bIdx = blocks.length - 1; bIdx >= 0; bIdx--) {
+      if (bIdx < blocks.length - 1) {
+        rows.push(blankRow(`seg_gap_${t.id}_${bIdx}`, t.id));
+      }
+      rows.push(...blocks[bIdx]);
     }
 
     rows.push(blankRow(`turn_sp_${t.id}`));

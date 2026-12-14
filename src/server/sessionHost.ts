@@ -795,13 +795,10 @@ export class SessionHost {
   private shouldAutoContinue(stopReason: string | undefined): boolean {
     if (!stopReason) return false;
     const engaged = this.securityMode.active || Boolean(this.state.autopilot);
-    // A stuck loop in plain coding work is real information; a repeated probe on a
-    // uniform target is not. Engagements get the extra allowance.
-    const eligible = ["token_budget", "step_limit"] as const;
-    if (!engaged && !(eligible as readonly string[]).includes(stopReason)) return false;
-    if (engaged && ![...eligible, "loop_guard"].includes(stopReason)) return false;
-    const ceiling = engaged ? SessionHost.MAX_AUTO_CONTINUATIONS : SessionHost.MAX_GENERAL_AUTO_CONTINUATIONS;
-    return this.autoContinuations < ceiling;
+    if (!engaged) return false;
+    const eligible = ["token_budget", "step_limit", "loop_guard"] as const;
+    if (!(eligible as readonly string[]).includes(stopReason)) return false;
+    return this.autoContinuations < SessionHost.MAX_AUTO_CONTINUATIONS;
   }
 
   resolveQuestions(requestId: string, answers: Record<string, string> | null): boolean {

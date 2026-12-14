@@ -387,24 +387,7 @@ export function buildThreadFeedLines({
 
         if (step.content) {
           const rawThinkLines = step.content.trim().split("\n");
-          const cappedLines = rawThinkLines.slice(-10);
-          const hiddenCount = rawThinkLines.length - cappedLines.length;
-          if (hiddenCount > 0) {
-            const hidText = `  │ ... [${hiddenCount} earlier lines · click or /thinking for full]`;
-            lines.push({
-              id: `${step.id}_think_hidden`,
-              threadId: thread.id,
-              stepId: step.id,
-              thinkingThreadId: thread.id,
-              node: (
-                <Text wrap="truncate-end">
-                  <Text color={theme.borderSubtle}>{hidText}</Text>
-                  {" ".repeat(Math.max(0, leftWidth - visibleLength(hidText)))}
-                </Text>
-              ),
-            });
-          }
-          cappedLines.forEach((rLine) => {
+          rawThinkLines.forEach((rLine) => {
             const wrapped = wrapLine(rLine, Math.max(10, maxLineWidth - 4));
             wrapped.forEach((wLine) => {
               const leftGutter = "  │ ";
