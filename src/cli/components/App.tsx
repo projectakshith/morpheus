@@ -706,6 +706,9 @@ export function App({
               }
               const eff = selectedEffort || currentEffort;
               setCurrentModel(selectedId);
+              void import("../../core/userSettings").then(({ savePreferredModel }) =>
+                savePreferredModel(selectedId).catch(() => {})
+              );
               if (selectedEffort) {
                 setCurrentEffort(selectedEffort);
                 void savePreferredReasoningEffort(selectedEffort).catch(() => {});

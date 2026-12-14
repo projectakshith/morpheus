@@ -1,5 +1,6 @@
 import type { CommandHandler, CommandContext } from "./types";
 import type { Thread } from "../core/thread";
+import { savePreferredModel, savePreferredReasoningEffort } from "../core/userSettings";
 
 export class ModelCommand implements CommandHandler {
   public readonly name = "model";
@@ -24,8 +25,10 @@ export class ModelCommand implements CommandHandler {
         }
       }
       ctx.setCurrentModel(targetModel);
+      void savePreferredModel(targetModel).catch(() => {});
       if (targetEffort && ctx.setCurrentEffort) {
         ctx.setCurrentEffort(targetEffort);
+        void savePreferredReasoningEffort(targetEffort).catch(() => {});
       }
       const effortSuffix = targetEffort ? ` (effort: \`${targetEffort}\`)` : "";
       const switchThread: Thread = {
