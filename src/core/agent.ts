@@ -452,7 +452,9 @@ export async function runAgent(
         accumulateModelUsage(input.model, result.usage);
       }
       return result;
-    }, () => Math.max(0, explorationTokenBudget - promptTokens - completionTokens - reservedWorkerTokens),
+    }, () => options.maxTotalTokens !== undefined
+      ? Math.max(0, explorationTokenBudget - promptTokens - completionTokens - reservedWorkerTokens)
+      : Number.MAX_SAFE_INTEGER,
       securityMode ? undefined : createWorkerRoute(operator.getBaseURL(), operator.getModel(), prompt))
     : undefined;
 
@@ -488,7 +490,9 @@ export async function runAgent(
   if (compactCoding) tools.edit_files = createBatchEditTool();
   if (!securityMode && !options.toolAccess) {
     tools.research_public_web = createResearchTool(operator, () =>
-      explorationTokenBudget - promptTokens - completionTokens - reservedWorkerTokens, options);
+      options.maxTotalTokens !== undefined
+        ? explorationTokenBudget - promptTokens - completionTokens - reservedWorkerTokens
+        : Number.MAX_SAFE_INTEGER, options);
   }
   Object.assign(tools, createHistoryTools({
     history: () => { persistTranscript(); return workingMessages; },
