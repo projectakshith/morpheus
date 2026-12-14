@@ -7,6 +7,13 @@ import type {
 } from "../core/types";
 import { resolveModelContext as lookupModelContext } from "./modelContext";
 import { EndpointPool, loadEndpointPool, shouldRotate, type EndpointEntry } from "./pool";
+import {
+  OPENCODE_GO_BASE_URL,
+  buildOpenCodeHeaders,
+  getOpenCodeApiKey,
+  isOpenCodeGoModel,
+  stripOpenCodeGoPrefix,
+} from "./opencodeGo";
 
 export interface OperatorConfig {
   apiKey?: string;
@@ -213,6 +220,7 @@ export class Operator {
   private reasoningEffort?: string;
   private defaultHeaders: Record<string, string>;
   private isLocal: boolean;
+  private isOpenCodeGo: boolean;
   private numCtx: number;
   private contextLimitExplicit: boolean;
   private maxRetries: number;
@@ -255,6 +263,7 @@ export class Operator {
         ));
 
     this.isLocal = isLocalConfig;
+    this.isOpenCodeGo = !this.isLocal && isOpenCodeGoModel(config.model);
 
     if (this.isLocal) {
       this.baseURL =
@@ -274,6 +283,11 @@ export class Operator {
         "qwen2.5-coder:7b";
 
       this.numCtx = resolveContextSize(config.numCtx, 32768);
+    } else if (this.isOpenCodeGo) {
+      this.baseURL = OPENCODE_GO_BASE_URL;
+      this.apiKey = getOpenCodeApiKey() || config.apiKey || "";
+      this.model = config.model!;
+      this.numCtx = resolveContextSize(config.numCtx, 1_000_000);
     } else {
       this.baseURL =
         config.baseURL ||
@@ -296,7 +310,7 @@ export class Operator {
     }
 
     this.defaultHeaders = config.defaultHeaders || {};
-    this.pool = config.pool?.length ? new EndpointPool(config.pool) : loadEndpointPool();
+    this.pool = this.isOpenCodeGo ? null : (config.pool?.length ? new EndpointPool(config.pool) : loadEndpointPool());
   }
 
   /** Endpoint actually used for a request: pooled round-robin, else the configured single endpoint. */
@@ -415,10 +429,16 @@ export class Operator {
   private async *chatStreamInner(options: ChatStreamOptions, requestId: string, metrics: Pick<RequestDiagnostic, "httpStatus" | "retryCount" | "servedRoute" | "gatewayRequestId" | "bodyBytes" | "systemBytes" | "toolSchemaBytes">): AsyncGenerator<StreamEvent> {
     const rawMessages = formatMessagesForPayload(options.messages, options.system);
 
+    if (this.isOpenCodeGo && !this.apiKey) {
+      throw new Error(
+        "No OPENCODE_API_KEY configured. Set OPENCODE_API_KEY in ~/.morpheus/.env to use OpenCode Go directly."
+      );
+    }
+
     const effort = options.reasoningEffort ?? this.reasoningEffort;
 
     const payload: Record<string, unknown> = {
-      model: this.model,
+      model: this.isOpenCodeGo ? stripOpenCodeGoPrefix(this.model) : this.model,
       messages: rawMessages,
       stream: true,
       max_tokens: Math.min(options.maxTokens ?? Infinity, this.getCompletionTokenLimit()),
@@ -445,7 +465,7 @@ export class Operator {
     let errorText = "";
     for (let attempt = 0; attempt < maxRotations; attempt++) {
       const target = this.requestTarget();
-      const isNeoProxy = /(?:localhost|127\.0\.0\.1):8787(?:\/|$)/.test(target.baseURL);
+      const isNeoProxy = !this.isOpenCodeGo && /(?:localhost|127\.0\.0\.1):8787(?:\/|$)/.test(target.baseURL);
       if (promptCacheKey && isNeoProxy) payload.prompt_cache_key = promptCacheKey;
       else delete payload.prompt_cache_key;
       if (formattedTools && options.parallelToolCalls !== null && !this.withoutParallelToolFlag.has(target.baseURL)) {
@@ -464,6 +484,7 @@ export class Operator {
             "HTTP-Referer": "https://github.com/morpheus",
             "X-Title": "Morpheus",
             ...this.defaultHeaders,
+            ...(this.isOpenCodeGo ? buildOpenCodeHeaders(promptCacheKey || requestId) : {}),
             ...(isNeoProxy ? { "X-Request-ID": requestId } : {}),
             ...(effort ? { "X-Reasoning-Effort": effort } : {}),
           },

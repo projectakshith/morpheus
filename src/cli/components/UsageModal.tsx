@@ -5,6 +5,7 @@ import type { TokenUsage } from "../../core/types";
 import { truncateCells } from "../../display/cells";
 import type { Thread, FileEditRecord } from "../types";
 import { PROVIDERS, providerLabel, type ProviderKey } from "../providers";
+import { fetchOpenCodeGoUsage, type OpenCodeGoUsage } from "../../provider/opencodeGo";
 import { sessionStats, formatWorkTime, usageTotals } from "../../core/stats";
 import { listSessions, sessionTokenTotal, type SessionSummary } from "../../core/session";
 import {
@@ -24,7 +25,7 @@ import {
 export interface ModelUsageSpec {
   id: string;
   name: string;
-  category: "claude" | "codex" | "antigravity" | "local" | "cloud" | "nvidia" | "orcarouter";
+  category: "claude" | "codex" | "antigravity" | "local" | "cloud" | "nvidia" | "orcarouter" | "opencode";
   provider: string;
   contextLimit: string;
   contextTokens: number;
@@ -436,16 +437,21 @@ export function UsageModal({
     weeklyResetsAt?: string;
     subscriptionType?: string;
   } | null>(null);
+  const [openCodeGoUsage, setOpenCodeGoUsage] = useState<OpenCodeGoUsage | null>(null);
 
   useEffect(() => {
     let isMounted = true;
     const fetchUsage = async () => {
       const rootBase = baseURL.endsWith("/v1") ? baseURL.slice(0, -3) : baseURL;
       try {
-        const res = await fetch(`${rootBase}/v1/auth/status`, {
-          signal: AbortSignal.timeout(4000),
-        });
-        if (res.ok) {
+        const [res, goUsage] = await Promise.all([
+          fetch(`${rootBase}/v1/auth/status`, {
+            signal: AbortSignal.timeout(4000),
+          }).catch(() => null),
+          fetchOpenCodeGoUsage().catch(() => undefined),
+        ]);
+        if (goUsage && isMounted) setOpenCodeGoUsage(goUsage);
+        if (res && res.ok) {
           const data = (await res.json()) as {
             providers?: Array<{
               provider: string;
@@ -545,6 +551,14 @@ export function UsageModal({
       if (claudeStatus.fiveHour) lines.push({ label: "5h window", pct: percent(claudeStatus.fiveHour), text: resetText(claudeStatus.fiveHourResetsAt) });
       if (claudeStatus.weekly) lines.push({ label: "weekly", pct: percent(claudeStatus.weekly), text: resetText(claudeStatus.weeklyResetsAt) });
       return lines.length > 0 ? lines : [{ label: "quota", text: `${claudeStatus.subscriptionType ?? "pro"} plan · usage not reported` }];
+    }
+    if (category === "opencode") {
+      if (!openCodeGoUsage) return [{ label: "quota", text: "checking…" }];
+      return [
+        { label: "5h window", pct: openCodeGoUsage.rolling?.percent, text: resetText(openCodeGoUsage.rolling?.resetsAt) },
+        { label: "weekly", pct: openCodeGoUsage.weekly?.percent, text: resetText(openCodeGoUsage.weekly?.resetsAt) },
+        { label: "monthly", pct: openCodeGoUsage.monthly?.percent, text: resetText(openCodeGoUsage.monthly?.resetsAt) },
+      ];
     }
     if (category === "cloud") return [{ label: "openrouter", text: openRouterUsage ?? "free models" }];
     if (category === "nvidia") return [{ label: "NVIDIA NIM", text: "account limits apply" }];

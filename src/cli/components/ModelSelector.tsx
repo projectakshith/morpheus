@@ -20,6 +20,7 @@ import { loadFavoriteModels, saveFavoriteModels, favoriteModels } from "../../co
 import { loadPreferredReasoningEffort, savePreferredReasoningEffort } from "../../core/userSettings";
 import type { TokenUsage } from "../../core/types";
 import { modelApiHeaders } from "../../provider/modelApiAuth";
+import { fetchOpenCodeGoModels } from "../../provider/opencodeGo";
 import type { ProviderKey } from "../providers";
 
 export interface ModelOption {
@@ -574,7 +575,7 @@ export function ModelSelector({
   useEffect(() => {
     let isMounted = true;
     const fetchLiveModels = async () => {
-      const [remoteResult, localResult] = await Promise.allSettled([
+      const [remoteResult, localResult, openCodeGoResult] = await Promise.allSettled([
         fetch(`${rootBase}/v1/models`, {
           headers: modelApiHeaders(),
           signal: AbortSignal.timeout(20_000),
@@ -604,21 +605,27 @@ export function ModelSelector({
               speed: "gpu / metal",
             }));
         }),
+        fetchOpenCodeGoModels(),
       ]);
 
       if (!isMounted) return;
       const remoteModels = remoteResult.status === "fulfilled" ? remoteResult.value : null;
       const liveLocalModels = localResult.status === "fulfilled" ? localResult.value : null;
+      const liveOpenCodeGoModels = openCodeGoResult.status === "fulfilled" ? openCodeGoResult.value : [];
       const localModels = liveLocalModels && liveLocalModels.length > 0 ? liveLocalModels : [];
 
       if (remoteModels) {
-        const nonLocal = remoteModels.filter((m) => m.category !== "local");
-        const combined = [...nonLocal, ...localModels];
+        const nonLocal = remoteModels.filter(
+          (m) => m.category !== "local" && (liveOpenCodeGoModels.length === 0 || !m.id.startsWith("opencode-go/"))
+        );
+        const combined = [...nonLocal, ...liveOpenCodeGoModels, ...localModels];
         liveModelsCache.set(rootBase, combined);
         setModels(combined);
-      } else if (localModels.length > 0) {
-        const fallbackNonLocal = (liveModelsCache.get(rootBase) ?? AVAILABLE_MODELS).filter((m) => m.category !== "local");
-        setModels([...fallbackNonLocal, ...localModels]);
+      } else if (localModels.length > 0 || liveOpenCodeGoModels.length > 0) {
+        const fallbackNonLocal = (liveModelsCache.get(rootBase) ?? AVAILABLE_MODELS).filter(
+          (m) => m.category !== "local" && (liveOpenCodeGoModels.length === 0 || !m.id.startsWith("opencode-go/"))
+        );
+        setModels([...fallbackNonLocal, ...liveOpenCodeGoModels, ...localModels]);
       } else if (!liveModelsCache.has(rootBase)) {
         setModels(AVAILABLE_MODELS);
       }

@@ -6,6 +6,7 @@ import { providerOf } from "../providers";
 import { theme } from "../theme";
 import { formatTokens } from "./ui/kit";
 import { AVAILABLE_MODELS } from "./ModelSelector";
+import { fetchOpenCodeGoUsage, getOpenCodeApiKey, isOpenCodeGoModel } from "../../provider/opencodeGo";
 
 export function contextUsageText(model: string, usage?: TokenUsage): string {
   const spec = AVAILABLE_MODELS.find(entry => entry.id === model || entry.id === `local/${model}`);
@@ -61,6 +62,7 @@ export function quotaWindowValues(
   const windows = [
     { label: "5h", used: details.fiveHourUsedPercent, reset: details.fiveHourResetsAt },
     { label: "weekly", used: details.weeklyUsedPercent, reset: details.weeklyResetsAt },
+    { label: "monthly", used: details.monthlyUsedPercent, reset: details.monthlyResetsAt },
   ];
   return windows.flatMap(({ label, used, reset }) => {
     const remaining = remainingValue(used);
@@ -76,11 +78,14 @@ export function quotaSummary(provider: string, details?: Record<string, unknown>
   if (provider === "local") return "quota: local";
   const fiveHourValue = remainingValue(details?.fiveHourUsedPercent);
   const weeklyValue = remainingValue(details?.weeklyUsedPercent);
+  const monthlyValue = remainingValue(details?.monthlyUsedPercent);
   const fiveHour = fiveHourValue === null ? null : formatRemaining(fiveHourValue);
   const weekly = weeklyValue === null ? null : formatRemaining(weeklyValue);
+  const monthly = monthlyValue === null ? null : formatRemaining(monthlyValue);
   const parts: string[] = [];
   if (fiveHour !== null) parts.push(`5h ${fiveHour} left`);
   if (weekly !== null) parts.push(`weekly ${weekly} left`);
+  if (monthly !== null) parts.push(`monthly ${monthly} left`);
   if (provider === "openrouter" && details) {
     const used = details.usage;
     const limit = details.limit;
@@ -142,15 +147,32 @@ export function UsageFooter({
       let text = "quota: status service unavailable";
       let details: Record<string, unknown> | undefined;
       try {
-        const endpoint = `${(baseURL ?? "http://127.0.0.1:8787/v1").replace(/\/$/, "").replace(/\/v1$/, "")}/v1/auth/status`;
-        const response = await fetch(endpoint, { signal: request.signal });
-        if (response.ok) {
-          const data = await response.json() as { providers?: Array<{ provider: string; authenticated: boolean; details?: Record<string, unknown> }> };
-          const entry = data.providers?.find((entry) => entry.provider === provider);
-          details = entry?.details;
-          text = entry?.authenticated
-            ? quotaSummary(provider, entry.details)
-            : entry ? "quota: provider sign in required" : "quota: provider not configured";
+        if (isOpenCodeGoModel(model) || (provider === "opencode" && getOpenCodeApiKey())) {
+          const goUsage = await fetchOpenCodeGoUsage(request.signal);
+          if (goUsage) {
+            details = {
+              fiveHourUsedPercent: goUsage.rolling?.percent,
+              fiveHourResetsAt: goUsage.rolling?.resetsAt,
+              weeklyUsedPercent: goUsage.weekly?.percent,
+              weeklyResetsAt: goUsage.weekly?.resetsAt,
+              monthlyUsedPercent: goUsage.monthly?.percent,
+              monthlyResetsAt: goUsage.monthly?.resetsAt,
+            };
+            text = quotaSummary(provider, details);
+          } else {
+            text = getOpenCodeApiKey() ? "quota: unavailable" : "quota: OPENCODE_API_KEY required";
+          }
+        } else {
+          const endpoint = `${(baseURL ?? "http://127.0.0.1:8787/v1").replace(/\/$/, "").replace(/\/v1$/, "")}/v1/auth/status`;
+          const response = await fetch(endpoint, { signal: request.signal });
+          if (response.ok) {
+            const data = await response.json() as { providers?: Array<{ provider: string; authenticated: boolean; details?: Record<string, unknown> }> };
+            const entry = data.providers?.find((entry) => entry.provider === provider);
+            details = entry?.details;
+            text = entry?.authenticated
+              ? quotaSummary(provider, entry.details)
+              : entry ? "quota: provider sign in required" : "quota: provider not configured";
+          }
         }
       } catch {} finally {
         clearTimeout(timeout);

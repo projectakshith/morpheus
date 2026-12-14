@@ -1,3 +1,5 @@
+import { isOpenCodeGoModel, resolveOpenCodeGoContext } from "./opencodeGo";
+
 /** Resolve the selected model's context from the endpoint used for inference. */
 export async function resolveModelContext(
   baseURL: string | undefined,
@@ -5,7 +7,11 @@ export async function resolveModelContext(
   signal?: AbortSignal,
   headers?: Record<string, string>,
 ): Promise<number | undefined> {
-  if (process.env.MORPHEUS_NUM_CTX || !baseURL || !model) return undefined;
+  if (process.env.MORPHEUS_NUM_CTX || !model) return undefined;
+  if (isOpenCodeGoModel(model)) {
+    return resolveOpenCodeGoContext(model, signal);
+  }
+  if (!baseURL) return undefined;
 
   try {
     const endpoint = new URL(baseURL);
