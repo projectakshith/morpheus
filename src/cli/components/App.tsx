@@ -13,7 +13,7 @@ import { ThreadInspector, type InspectorTab } from "./ThreadInspector";
 import { buildActivityLines } from "./activity/buildActivityLines";
 import { greetingName } from "../intro/greeting";
 import { InputBox } from "./InputBox";
-import { ModelSelector, AVAILABLE_MODELS } from "./ModelSelector";
+import { ModelSelector, AVAILABLE_MODELS, cacheLiveModels, type ModelOption } from "./ModelSelector";
 import { SessionSelector } from "./SessionSelector";
 import { SettingsSelector } from "./SettingsSelector";
 import { NeoModal } from "./NeoModal";
@@ -23,6 +23,7 @@ import { DiagramModal } from "./DiagramModal";
 import { DiffModal } from "./DiffModal";
 import { ToolOutputModal } from "./ToolOutputModal";
 import { readMarkdownArtifact } from "../markdownArtifacts";
+import { ThinkingModal } from "./ThinkingModal";
 import { ProgramsModal } from "./ProgramsModal";
 import { QuestionFlow } from "./questions/QuestionFlow";
 import { gatherContext } from "../../core/context";
@@ -35,7 +36,8 @@ import type { Thread, ThreadStep, AppProps, FeedLine, RightLine } from "../types
 import { MATRIX_QUOTES, buildFullScreenIntro, type HeroParallax } from "./MatrixIntro";
 import { buildThreadFeedLines } from "./ThreadFeed";
 import { useTerminalLayout } from "../hooks/useTerminalLayout";
-import { useMouseEvents } from "../hooks/useMouseEvents";
+import { useMouseEvents, type TextSelectionRange } from "../hooks/useMouseEvents";
+import { renderLineWithSelection } from "../utils/text";
 import { useAgentRunner } from "../hooks/useAgentRunner";
 import { useStreamReveal, REDUCED_MOTION } from "../hooks/useStreamReveal";
 import { truncateCells } from "../../display/cells";
@@ -64,7 +66,7 @@ export function App({
   const [permissionModeSaveError, setPermissionModeSaveError] = useState(false);
   const [workerModelSaveError, setWorkerModelSaveError] = useState(false);
   const [workerModelRole, setWorkerModelRole] = useState<SubagentRole | null>(null);
-  const [activeModal, setActiveModal] = useState<"none" | "model" | "session" | "settings" | "diff" | "neo" | "usage" | "programs" | "diagram" | "tool-output" | "questions">("none");
+  const [activeModal, setActiveModal] = useState<"none" | "model" | "session" | "settings" | "diff" | "neo" | "usage" | "programs" | "diagram" | "tool-output" | "thinking" | "questions">("none");
   const [viewMode, setViewMode] = useState<"chat" | "inspector">("chat");
   const [inspectorThreadId, setInspectorThreadId] = useState<string | null>(null);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("activity");
@@ -73,6 +75,7 @@ export function App({
   const [inspectorExpandedFiles, setInspectorExpandedFiles] = useState<Set<string>>(() => new Set());
   const [inspectorCursorIndex, setInspectorCursorIndex] = useState(0);
   const [selectedToolOutputId, setSelectedToolOutputId] = useState<string | null>(null);
+  const [selectedThinkingThreadId, setSelectedThinkingThreadId] = useState<string | null>(null);
   const [selectedFeedToolId, setSelectedFeedToolId] = useState<string | null>(null);
   const [escArmed, setEscArmed] = useState(false);
   const escTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -109,7 +112,14 @@ export function App({
 
   const isModelSelectorOpen = activeModal === "model";
   const setIsModelSelectorOpen = (open: boolean) => setActiveModal(open ? "model" : "none");
-  const openModal = (m: "model" | "session" | "settings" | "diff" | "neo" | "usage" | "programs" | "diagram") => setActiveModal(m);
+  const openModal = (m: "model" | "session" | "settings" | "diff" | "neo" | "usage" | "programs" | "diagram" | "thinking") => {
+    if (m === "thinking") {
+      const latestWithThinking = [...threads].reverse().find((t) => t.steps.some((s) => s.type === "thinking" && s.content?.trim()));
+      setSelectedThinkingThreadId(latestWithThinking?.id ?? threads[threads.length - 1]?.id ?? null);
+      setThinkingScroll(0);
+    }
+    setActiveModal(m);
+  };
   const closeModal = () => {
     setActiveModal("none");
     setSelectedDiffFile(null);
@@ -128,11 +138,13 @@ export function App({
     void fetch(`${rootBase}/v1/models`, { headers: modelApiHeaders(), signal: AbortSignal.timeout(20_000) })
       .then(async (response) => {
         if (!response.ok) return;
-        const payload = await response.json() as { data?: Array<{ id?: unknown }> };
-        const ids = Array.isArray(payload.data)
-          ? payload.data.map((entry) => entry.id).filter((id): id is string => typeof id === "string")
-          : [];
-        if (mounted && ids.length > 0) setAvailableModelIds(ids);
+        const payload = await response.json() as { data?: ModelOption[] };
+        const items = Array.isArray(payload.data) ? payload.data : [];
+        const ids = items.map((entry) => entry.id).filter((id): id is string => typeof id === "string");
+        if (mounted && items.length > 0) {
+          cacheLiveModels(endpoint, items);
+          setAvailableModelIds(ids);
+        }
       })
       .catch(() => {});
     return () => {
@@ -235,6 +247,15 @@ export function App({
   const [toolOutputScroll, setToolOutputScroll] = useState(0);
   const [markdownPreview, setMarkdownPreview] = useState<ThreadStep | null>(null);
   const markdownPreviewSerial = useRef(0);
+  const [thinkingScroll, setThinkingScroll] = useState(0);
+  const [copyToast, setCopyToast] = useState<string | null>(null);
+  const [textSelection, setTextSelection] = useState<TextSelectionRange | null>(null);
+  const copyToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showCopyToast = useCallback((text: string) => {
+    if (copyToastTimerRef.current) clearTimeout(copyToastTimerRef.current);
+    setCopyToast(`copied ${text.length} chars`);
+    copyToastTimerRef.current = setTimeout(() => setCopyToast(null), 2000);
+  }, []);
   const [diagramSource, setDiagramSource] = useState("");
   const [diagramScroll, setDiagramScroll] = useState(0);
   const [diagramScrollX, setDiagramScrollX] = useState(0);
@@ -264,6 +285,15 @@ export function App({
   const selectedToolOutput = markdownPreview ?? (selectedToolOutputId
     ? threads.flatMap((thread) => thread.steps).find((candidate) => candidate.id === selectedToolOutputId) ?? null
     : null);
+
+  const openThinkingModal = useCallback((threadId: string) => {
+    setSelectedThinkingThreadId(threadId);
+    setThinkingScroll(0);
+    setActiveModal("thinking");
+  }, []);
+  const selectedThinkingThread = selectedThinkingThreadId
+    ? threads.find((t) => t.id === selectedThinkingThreadId) ?? null
+    : [...threads].reverse().find((t) => t.steps.some((s) => s.type === "thinking" && s.content?.trim())) ?? threads[threads.length - 1] ?? null;
 
   const {
     frameWidth,
@@ -366,6 +396,10 @@ export function App({
       const ny = Math.max(-1, Math.min(1, ((row - 2) / Math.max(1, effectiveFeedHeight)) * 2 - 1));
       targetMouseRef.current = { nx, ny, active: true };
     },
+    onOpenThinking: openThinkingModal,
+    onScrollThinking: (delta) => setThinkingScroll((prev) => Math.max(0, prev + delta)),
+    onCopyText: showCopyToast,
+    onSelectionChange: setTextSelection,
     themeVersion,
   });
 
@@ -554,7 +588,7 @@ export function App({
 
   visibleLinesRef.current = visibleLines;
 
-  const rightContentWidth = Math.max(16, rightWidth - 3);
+  const rightContentWidth = Math.max(16, rightWidth - 5);
 
   const rightColumnScrollableHeight = Math.max(1, effectiveWorkspaceHeight - RIGHT_FOOTER_HEIGHT);
 
@@ -639,6 +673,7 @@ export function App({
         width={contentWidth}
         viewMode={viewMode}
         toolCount={totalToolCount}
+        toast={copyToast}
       />
 
       <Box flexDirection="row" width={contentWidth} height={activeModal === "none" && viewMode === "inspector" && !visibleQuestions ? effectiveWorkspaceHeight + inputBoxHeight + usageFooterHeight : effectiveWorkspaceHeight} overflow="hidden">
@@ -781,6 +816,18 @@ export function App({
             height={effectiveWorkspaceHeight}
             onClose={closeModal}
           />
+        ) : activeModal === "thinking" && selectedThinkingThread ? (
+          <ThinkingModal
+            thread={selectedThinkingThread}
+            width={terminalWidth}
+            height={effectiveWorkspaceHeight}
+            externalOffset={thinkingScroll}
+            onScrollChange={setThinkingScroll}
+            onClose={() => {
+              setSelectedThinkingThreadId(null);
+              closeModal();
+            }}
+          />
         ) : activeModal === "tool-output" && selectedToolOutput ? (
           <ToolOutputModal
             step={selectedToolOutput}
@@ -835,9 +882,9 @@ export function App({
               height={effectiveWorkspaceHeight}
             >
               <Box flexDirection="column" height={effectiveFeedHeight} overflow="hidden">
-                {visibleLines.map((line) => (
+                {visibleLines.map((line, idx) => (
                   <Box key={line.id} height={1} overflow="hidden">
-                    {line.node}
+                    {renderLineWithSelection(line.node, idx, "left", textSelection)}
                   </Box>
                 ))}
                 {Array.from({ length: Math.max(0, effectiveFeedHeight - visibleLines.length) }).map((_, idx) => (

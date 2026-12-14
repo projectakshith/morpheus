@@ -26,7 +26,9 @@ export function useTerminalLayout(_isThinking: boolean = false): TerminalLayout 
   const { columns, rows } = useWindowSize();
 
   const frameWidth = columns || process.stdout.columns || 80;
-  const frameHeight = rows || process.stdout.rows || 24;
+  const rawRows = rows || process.stdout.rows || 24;
+  // Ink 7 unconditionally clears the entire terminal on win32 when outputHeight >= rows.
+  const frameHeight = process.platform === "win32" ? Math.max(12, rawRows - 1) : rawRows;
   const paddingX = frameWidth >= 60 ? 2 : frameWidth >= 40 ? 1 : 0;
   const paddingTop = frameHeight >= 16 ? 1 : 0;
   const paddingBottom = paddingTop;

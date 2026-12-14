@@ -1,4 +1,28 @@
-export type ProviderKey = "claude" | "codex" | "antigravity" | "local" | "cloud" | "opencode" | "nvidia" | "orcarouter" | "electronhub" | "numes" | "zro";
+export type ProviderKey =
+  | "claude"
+  | "codex"
+  | "antigravity"
+  | "local"
+  | "cloud"
+  | "opencode"
+  | "nvidia"
+  | "orcarouter"
+  | "electronhub"
+  | "numes"
+  | "zro"
+  | "auto"
+  | "bazaarlink"
+  | "fortytwo"
+  | "packet"
+  | "oneai"
+  | "sandbase"
+  | "openference"
+  | "unorouter"
+  | "tokenrouter"
+  | "experientiallabs"
+  | "tokenharbor"
+  | "milionseek"
+  | (string & {});
 
 export const PROVIDERS: Array<{ key: ProviderKey; label: string }> = [
   { key: "claude", label: "claude" },

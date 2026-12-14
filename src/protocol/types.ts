@@ -45,6 +45,8 @@ export type EventBody =
   | { type: "status"; status: SessionStatus; queued: number }
   | { type: "turn.queued"; threadId: string; index: number; prompt: string }
   | { type: "turn.started"; threadId: string; index: number; prompt: string; model: string }
+  | { type: "turn.retry"; threadId: string; retryState: { attempt: number; retryAt: number; error: string } | null }
+  | { type: "turn.route"; threadId: string; route: string; failoverFrom?: string[] }
   | { type: "step.started"; threadId: string; step: number }
   | { type: "thinking.started"; threadId: string; stepId: string }
   | { type: "reasoning.delta"; threadId: string; stepId: string; delta: string }

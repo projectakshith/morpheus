@@ -102,3 +102,25 @@ test("standard autonomy still refuses an unnamed host and an invented reference"
   assert.match(String(await tool.execute({ target: "example.test", autonomy: "standard", authorizedBy: "imaginary-contract" }, dir)), /not supplied/);
   assert.equal(await loadEngagement(dir), null);
 }));
+
+test("arm_engagement expands active engagement to a discovered subdomain and preserves existing hosts", async () => fixture(async (dir) => {
+  const { createEngagement, saveEngagement } = await import("../src/core/engagement");
+  const active = createEngagement({ target: "unleashedapi.com", authorizedBy: "operator" });
+  await saveEngagement(active, dir);
+  const tool = createArmEngagementTool(["https://unleashedapi.com/"], undefined, () => active);
+  const result = await tool.execute({ target: "https://api.unleashedapi.com/" }, dir);
+  assert.match(String(result), /Engagement armed/);
+  const updated = await loadEngagement(dir);
+  assert.deepEqual(updated?.allowedHosts, ["unleashedapi.com", "api.unleashedapi.com"]);
+}));
+
+test("arm_engagement replaces active engagement when operator names a different domain", async () => fixture(async (dir) => {
+  const { createEngagement, saveEngagement } = await import("../src/core/engagement");
+  const active = createEngagement({ target: "unleashedapi.com", authorizedBy: "operator" });
+  await saveEngagement(active, dir);
+  const tool = createArmEngagementTool(["https://freemodel.in/"], undefined, () => active);
+  const result = await tool.execute({ target: "https://freemodel.in/" }, dir);
+  assert.match(String(result), /Engagement armed for freemodel\.in/);
+  const updated = await loadEngagement(dir);
+  assert.deepEqual(updated?.allowedHosts, ["freemodel.in"]);
+}));

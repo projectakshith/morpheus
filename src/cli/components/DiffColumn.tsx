@@ -2,12 +2,13 @@ import React from "react";
 import { Box, Text } from "ink";
 import { theme } from "../theme";
 import type { RightLine, DiffColumnProps, FileEditRecord, ToolStepRecord } from "../types";
+import { renderLineWithSelection } from "../utils/text";
 
 export type { RightLine, DiffColumnProps, FileEditRecord, ToolStepRecord };
 
 export const RIGHT_FOOTER_HEIGHT = 2;
 
-export function DiffColumn({ width, height, lines, statusInfo }: DiffColumnProps) {
+export function DiffColumn({ width, height, lines, statusInfo, selection }: DiffColumnProps) {
   const hasFooter = Boolean(statusInfo);
   const contentHeight = Math.max(1, height - (hasFooter ? RIGHT_FOOTER_HEIGHT : 0));
 
@@ -42,10 +43,10 @@ export function DiffColumn({ width, height, lines, statusInfo }: DiffColumnProps
       borderColor={theme.border}
       paddingLeft={0}
     >
-      {visible.map((line) => (
+      {visible.map((line, idx) => (
         <Box key={line.id} height={1} overflow="hidden">
           <Text> </Text>
-          {line.node}
+          {renderLineWithSelection(line.node, idx, "right", selection)}
           <Text> </Text>
         </Box>
       ))}

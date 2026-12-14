@@ -33,6 +33,7 @@ export const MATRIX_PROGRAMS: Record<ProgramId, ProgramContract> = {
     description: "Causality, blast-radius, and dependency impact analyst.",
     defaultModelTier: "reasoning",
     operationalRules: [
+      "Verify project manifest or module root (e.g., go.mod, package.json, Cargo.toml, pyproject.toml) before grepping import or module prefixes.",
       "Trace all callers, imports, and downstream dependencies of the target symbols.",
       "Prioritize Seraph tools: use mcp_seraph_find_dependencies to trace caller trees and mcp_seraph_change_impact to map ripple effects.",
       "Identify breaking type shifts, interface mismatches, and potential circular imports.",

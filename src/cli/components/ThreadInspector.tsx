@@ -7,6 +7,7 @@ import { glyphs } from "../glyphs";
 import { cellWidth, truncateCells } from "../../display/cells";
 import { describeStep } from "../../display/describeStep";
 import { groupEditsByFile, parseDiffLines } from "./DiffModal";
+import { Split, Lines, Blank, wrapWords } from "./ui/kit";
 
 export type InspectorTab = "activity" | "diffs";
 
@@ -49,12 +50,26 @@ interface InspectorRow {
   editFilePath?: string;
   isSelectable: boolean;
   render: (selected: boolean, rowWidth: number) => React.ReactNode;
+  renderDetail?: (detailWidth: number, detailHeight: number) => React.ReactNode;
 }
 
 function formatDuration(ms?: number): string {
   if (!ms || ms <= 0) return "";
   if (ms < 1000) return `${Math.round(ms)}ms`;
   return `${(ms / 1000).toFixed(1)}s`;
+}
+
+function compactInspectorTarget(raw: string, cwd: string): string {
+  let out = raw.trim();
+  // Strip redundant leading `cd /mnt/c/... && ` or `cd C:\... && ` shell prefixes
+  out = out.replace(/^cd\s+(?:"[^"]+"|'[^']+'|\S+)\s*&&\s*/i, "");
+  // Relativize local workspace paths for readability
+  const normCwd = cwd.replace(/\\/g, "/").replace(/\/+$/, "");
+  const normOut = out.replace(/\\/g, "/");
+  if (normCwd && normOut.toLowerCase().startsWith(`${normCwd.toLowerCase()}/`)) {
+    out = normOut.slice(normCwd.length + 1);
+  }
+  return out.replace(/\s+/g, " ").trim();
 }
 
 function buildActivityRows(
@@ -76,24 +91,150 @@ function buildActivityRows(
   const rows: InspectorRow[] = [];
   const cwd = process.cwd();
 
+  const blankRow = (id: string, turnId?: string): InspectorRow => ({
+    id,
+    turnId,
+    isSelectable: false,
+    render: () => <Text>{" "}</Text>,
+  });
+
+  const renderToolRow = (
+    step: ThreadStep,
+    t: Thread,
+    rowIdPrefix: string,
+    indent: string,
+  ) => {
+    const described = describeStep(step, cwd);
+    const isQuiet = described.kind === "quiet";
+    const running = isQuiet ? described.item.running : described.card.running;
+    const failed = isQuiet ? described.item.failed : described.card.failed;
+    const rawVerb = (isQuiet ? described.item.verb : described.card.verb).slice(0, 5);
+    const rawTarget = isQuiet ? described.item.target : described.card.target;
+    const stepDot = running ? "●" : failed ? "×" : "✓";
+    const stepColor = running ? theme.accentBright : failed ? theme.error : theme.success;
+    const verb = rawVerb.padEnd(5);
+    const durStr = formatDuration(step.durationMs);
+    const statsStr = !isQuiet && described.card.verb === "edit" && !failed && described.card.added !== undefined
+      ? `+${described.card.added} -${described.card.removed ?? 0}`
+      : isQuiet && described.item.result
+      ? described.item.result
+      : failed
+      ? "failed"
+      : durStr;
+    const rightCol = statsStr.padStart(8);
+    const cleanedTarget = compactInspectorTarget(rawTarget || step.name || "", cwd);
+
+    const previewLines: Array<{ text: string; kind: "add" | "del" | "norm" }> = [];
+    if (isQuiet) {
+      for (const l of described.item.output.slice(0, 24)) {
+        previewLines.push({ text: l, kind: "norm" });
+      }
+    } else {
+      const body = described.card.body as {
+        kind?: string;
+        lines?: Array<string | { text: string }>;
+        hunks?: Array<{ rows: Array<{ kind: string; text: string }> }>;
+      } | undefined;
+      if ((body?.kind === "text" || body?.kind === "code") && body.lines) {
+        for (const l of body.lines.slice(0, 24)) {
+          previewLines.push({ text: typeof l === "string" ? l : l.text, kind: "norm" });
+        }
+      } else if (body?.kind === "diff" && body.hunks) {
+        for (const h of body.hunks.slice(0, 4)) {
+          for (const dl of h.rows.slice(0, 12)) {
+            const p = dl.kind === "add" ? "+ " : dl.kind === "del" ? "- " : "  ";
+            previewLines.push({
+              text: `${p}${dl.text}`,
+              kind: dl.kind === "add" ? "add" : dl.kind === "del" ? "del" : "norm",
+            });
+          }
+        }
+      }
+    }
+    if (previewLines.length === 0 && step.output) {
+      for (const l of step.output.split(/\r?\n/).slice(0, 30)) {
+        previewLines.push({ text: l, kind: "norm" });
+      }
+    } else if (previewLines.length === 0 && step.outputSummary) {
+      previewLines.push({ text: step.outputSummary, kind: "norm" });
+    } else if (previewLines.length === 0 && step.outputPreview?.length) {
+      for (const l of step.outputPreview.slice(0, 20)) {
+        previewLines.push({ text: l, kind: "norm" });
+      }
+    }
+
+    rows.push({
+      id: `${rowIdPrefix}_${step.id}`,
+      turnId: t.id,
+      toolModalId: step.id,
+      isSelectable: true,
+      render: (selected, rowWidth) => {
+        const prefix = selected ? "› " : "  ";
+        const lead = `${prefix}${indent}${stepDot} ${verb}  `;
+        const targetBudget = Math.max(8, rowWidth - cellWidth(lead) - cellWidth(rightCol) - 2);
+        const targetText = truncateCells(cleanedTarget, targetBudget);
+        const pad = Math.max(2, rowWidth - cellWidth(lead) - cellWidth(targetText) - cellWidth(rightCol));
+        return (
+          <Text wrap="truncate-end" backgroundColor={selected ? theme.bgUser : undefined}>
+            <Text color={selected ? theme.accentBright : theme.muted}>{prefix}</Text>
+            <Text color={theme.borderSubtle}>{indent}</Text>
+            <Text color={stepColor} bold={failed}>{stepDot} </Text>
+            <Text color={failed ? theme.error : theme.secondary} bold={selected}>{verb}  </Text>
+            <Text color={selected || failed ? theme.text : theme.muted}>{targetText}</Text>
+            {" ".repeat(pad)}
+            <Text color={failed ? theme.error : theme.muted}>{rightCol}</Text>
+          </Text>
+        );
+      },
+      renderDetail: (dw, dh) => (
+        <Lines height={dh}>
+          <Text wrap="truncate-end">
+            <Text color={stepColor} bold>{stepDot} {rawVerb}</Text>
+            {durStr ? <Text color={theme.muted}>{`  ·  ${durStr}`}</Text> : null}
+            {failed ? <Text color={theme.error} bold>{"  ·  failed"}</Text> : null}
+          </Text>
+          {wrapWords(cleanedTarget || step.name || "", dw).map((line, idx) => (
+            <Text key={`tgt_${idx}`} color={theme.text} bold>{line}</Text>
+          ))}
+          <Blank />
+          {previewLines.length === 0 ? (
+            <Text color={theme.muted}>(no output recorded)</Text>
+          ) : (
+            previewLines.flatMap((pl, idx) =>
+              wrapWords(pl.text, dw).map((wl, wIdx) => (
+                <Text
+                  key={`out_${idx}_${wIdx}`}
+                  color={failed ? theme.error : pl.kind === "add" ? theme.diffAdd : pl.kind === "del" ? theme.diffRemove : theme.muted}
+                >
+                  {wl}
+                </Text>
+              ))
+            )
+          )}
+        </Lines>
+      ),
+    });
+  };
+
   for (let i = threads.length - 1; i >= 0; i--) {
     const t = threads[i];
     const isLatest = i === threads.length - 1;
     const isOpen = expandedTurns.has(t.id) || (expandedTurns.size === 0 && isLatest);
-    const toolSteps = t.steps.filter((s) => s.type === "tool");
-    const thinkSteps = t.steps.filter((s) => s.type === "thinking");
+    const orderedSteps = t.steps.filter((s) => s.name !== "task_state");
+    const toolSteps = orderedSteps.filter((s) => s.type === "tool");
     const failedCount = toolSteps.filter((s) => s.isError).length;
     const isRunning = t.status === "running";
     const isErr = t.status === "error" || t.status === "aborted";
 
-    const dot = isRunning ? glyphs.running : isErr ? glyphs.error : glyphs.success;
+    const dot = isRunning ? "●" : isErr ? "×" : "✓";
     const dotColor = isRunning ? theme.accentBright : isErr ? theme.error : theme.success;
+    const statusText = isRunning ? "running" : t.status === "aborted" ? "aborted" : isErr ? "error" : "done";
     const chevron = isOpen ? "▾" : "▸";
-    const summaryParts = [`${toolSteps.length} ${toolSteps.length === 1 ? "tool" : "tools"}`];
+    const summaryParts = [statusText, `${toolSteps.length} ${toolSteps.length === 1 ? "tool" : "tools"}`];
     if (failedCount > 0) summaryParts.push(`${failedCount} failed`);
     const dur = formatDuration(t.durationMs);
     if (dur) summaryParts.push(dur);
-    const rightMeta = summaryParts.join(" · ");
+    const rightMeta = `${toolSteps.length}t${failedCount > 0 ? ` · ${failedCount}f` : ""}${dur ? ` · ${dur}` : ""}`;
 
     rows.push({
       id: `turn_${t.id}`,
@@ -103,7 +244,7 @@ function buildActivityRows(
       render: (selected, rowWidth) => {
         const prefix = selected ? "› " : "  ";
         const leftHead = `${prefix}${chevron} ${dot} `;
-        const titleBudget = Math.max(12, rowWidth - cellWidth(leftHead) - cellWidth(rightMeta) - 4);
+        const titleBudget = Math.max(10, rowWidth - cellWidth(leftHead) - cellWidth(rightMeta) - 2);
         const promptPreview = truncateCells(t.prompt.replace(/\s+/g, " ").trim(), titleBudget);
         const used = cellWidth(leftHead) + cellWidth(promptPreview) + cellWidth(rightMeta);
         const pad = Math.max(1, rowWidth - used);
@@ -111,183 +252,159 @@ function buildActivityRows(
           <Text wrap="truncate-end" backgroundColor={selected ? theme.bgUser : undefined}>
             <Text color={selected ? theme.accentBright : theme.muted}>{prefix}</Text>
             <Text color={theme.muted}>{chevron} </Text>
-            <Text color={dotColor}>{dot} </Text>
+            <Text color={dotColor} bold>{dot} </Text>
             <Text color={selected ? theme.accentBright : theme.text} bold>{promptPreview}</Text>
             {" ".repeat(pad)}
-            <Text color={failedCount > 0 ? theme.error : theme.muted}>{rightMeta}</Text>
+            <Text color={failedCount > 0 || isErr ? theme.error : theme.muted}>{rightMeta}</Text>
           </Text>
         );
       },
+      renderDetail: (dw, dh) => (
+        <Lines height={dh}>
+          <Text wrap="truncate-end">
+            <Text color={dotColor} bold>{dot} {statusText}</Text>
+            <Text color={theme.muted}>{`  ·  ${toolSteps.length} tools`}</Text>
+            {failedCount > 0 ? <Text color={theme.error}>{`  ·  ${failedCount} failed`}</Text> : null}
+            {dur ? <Text color={theme.muted}>{`  ·  ${dur}`}</Text> : null}
+          </Text>
+          <Blank />
+          <Text color={theme.muted} bold>prompt</Text>
+          {wrapWords(t.prompt.trim(), dw).map((line, idx) => (
+            <Text key={`p_${idx}`} color={theme.text}>{line}</Text>
+          ))}
+          {t.response?.trim() ? (
+            <>
+              <Blank />
+              <Text color={theme.muted} bold>response</Text>
+              {wrapWords(t.response.trim(), dw).slice(0, 12).map((line, idx) => (
+                <Text key={`r_${idx}`} color={theme.muted}>{line}</Text>
+              ))}
+            </>
+          ) : null}
+        </Lines>
+      ),
     });
 
     if (!isOpen) continue;
 
-    // Thinking summary row (expandable)
-    if (thinkSteps.length > 0) {
-      const thinkKey = `think:${t.id}`;
-      const isThinkOpen = expandedSteps.has(thinkKey);
-      const totalThinkMs = thinkSteps.reduce((sum, s) => sum + (s.durationMs || 0), 0);
-      const thinkMeta = formatDuration(totalThinkMs);
+    rows.push(blankRow(`turn_top_gap_${t.id}`, t.id));
 
-      rows.push({
-        id: `think_hdr_${t.id}`,
-        turnId: t.id,
-        toggleKey: thinkKey,
-        isSelectable: true,
-        render: (selected, rowWidth) => {
-          const prefix = selected ? "› " : "  ";
-          const body = `│ ${isThinkOpen ? "▾" : "▸"} ◇ ${thinkSteps.length} ${thinkSteps.length === 1 ? "thought" : "thoughts"}`;
-          const pad = Math.max(1, rowWidth - cellWidth(prefix) - cellWidth(body) - cellWidth(thinkMeta));
-          return (
-            <Text wrap="truncate-end" backgroundColor={selected ? theme.bgUser : undefined}>
-              <Text color={selected ? theme.accentBright : theme.muted}>{prefix}</Text>
-              <Text color={theme.borderSubtle}>│ </Text>
-              <Text color={theme.muted}>{isThinkOpen ? "▾" : "▸"} ◇ {thinkSteps.length} {thinkSteps.length === 1 ? "thought" : "thoughts"}</Text>
-              {" ".repeat(pad)}
-              <Text color={theme.muted}>{thinkMeta}</Text>
-            </Text>
-          );
-        },
-      });
+    // Render all steps in exact chronological sequence, segmented by each thought -> tools block
+    let stepBlockIndex = 0;
+    let hasSeenStepInTurn = false;
+    for (let sIdx = 0; sIdx < orderedSteps.length; sIdx++) {
+      const step = orderedSteps[sIdx];
 
-      if (isThinkOpen) {
-        for (let sIdx = 0; sIdx < thinkSteps.length; sIdx++) {
-          const ts = thinkSteps[sIdx];
-          const snippet = (ts.content || "").trim().split("\n")[0] || "(empty)";
-          rows.push({
-            id: `think_line_${ts.id}_${sIdx}`,
-            turnId: t.id,
-            isSelectable: false,
-            render: (_sel, rowWidth) => (
-              <Text wrap="truncate-end">
-                <Text color={theme.borderSubtle}>  │   </Text>
-                <Text color={theme.muted} italic>{truncateCells(snippet, Math.max(10, rowWidth - 6))}</Text>
-              </Text>
-            ),
-          });
+      if (step.type === "thinking") {
+        if (hasSeenStepInTurn) {
+          rows.push(blankRow(`seg_gap_${t.id}_${sIdx}`, t.id));
         }
-      }
-    }
+        hasSeenStepInTurn = true;
+        stepBlockIndex += 1;
+        const rawLines = (step.content || "").split(/\r?\n/).map((l) => l.trimEnd()).filter((l) => l.trim().length > 0);
+        const firstLine = rawLines[0]?.trim() || "(empty thought)";
+        const thinkDur = formatDuration(step.durationMs);
+        const stepLabel = `step ${stepBlockIndex}`;
 
-    // Tool rows — clean Vercel-style table rows (filtering raw task_state JSON noise)
-    for (const step of toolSteps) {
-      if (step.name === "task_state") {
+        // Collect immediate assistant note(s) following this thought so the right pane shows them together
+        const stepNotes: string[] = [];
+        for (let nIdx = sIdx + 1; nIdx < orderedSteps.length && orderedSteps[nIdx].type === "note"; nIdx++) {
+          const nt = (orderedSteps[nIdx].content || "").trim();
+          if (nt) stepNotes.push(nt);
+        }
+
         rows.push({
-          id: `step_${step.id}`,
+          id: `think_${step.id}`,
           turnId: t.id,
-          isSelectable: false,
-          render: () => (
-            <Text wrap="truncate-end">
-              <Text color={theme.borderSubtle}>  │ </Text>
-              <Text color={theme.muted}>· state checkpoint</Text>
-            </Text>
+          isSelectable: true,
+          render: (selected, rowWidth) => {
+            const prefix = selected ? "› " : "  ";
+            const lead = `${prefix}◇ ${stepLabel}  `;
+            const rightCol = thinkDur.padStart(6);
+            const titleBudget = Math.max(8, rowWidth - cellWidth(lead) - cellWidth(rightCol) - 2);
+            const preview = truncateCells(firstLine, titleBudget);
+            const pad = Math.max(1, rowWidth - cellWidth(lead) - cellWidth(preview) - cellWidth(rightCol));
+            return (
+              <Text wrap="truncate-end" backgroundColor={selected ? theme.bgUser : undefined}>
+                <Text color={selected ? theme.accentBright : theme.muted}>{prefix}</Text>
+                <Text color={theme.secondary}>◇ </Text>
+                <Text color={selected ? theme.accentBright : theme.text} bold>{stepLabel}  </Text>
+                <Text color={selected ? theme.text : theme.muted}>{preview}</Text>
+                {" ".repeat(pad)}
+                <Text color={theme.muted}>{rightCol}</Text>
+              </Text>
+            );
+          },
+          renderDetail: (dw, dh) => (
+            <Lines height={dh}>
+              <Text wrap="truncate-end">
+                <Text color={theme.secondary} bold>◇ {stepLabel}</Text>
+                {thinkDur ? <Text color={theme.muted}>{`  ·  ${thinkDur}`}</Text> : null}
+              </Text>
+              <Blank />
+              {rawLines.length === 0 ? (
+                <Text color={theme.muted}>(empty thought)</Text>
+              ) : (
+                rawLines.flatMap((line, idx) =>
+                  wrapWords(line, dw).map((wl, wIdx) => (
+                    <Text key={`tb_${idx}_${wIdx}`} color={theme.text}>{wl}</Text>
+                  ))
+                )
+              )}
+              {stepNotes.length > 0 ? (
+                <>
+                  <Blank />
+                  <Text color={theme.muted} bold>note</Text>
+                  {stepNotes.flatMap((nt, nIdx) =>
+                    wrapWords(nt, dw).map((wl, wIdx) => (
+                      <Text key={`sn_${nIdx}_${wIdx}`} color={theme.muted}>{wl}</Text>
+                    ))
+                  )}
+                </>
+              ) : null}
+            </Lines>
           ),
         });
         continue;
       }
 
-      const described = describeStep(step, cwd);
-      const isQuiet = described.kind === "quiet";
-      const running = isQuiet ? described.item.running : described.card.running;
-      const failed = isQuiet ? described.item.failed : described.card.failed;
-      const rawVerb = isQuiet ? described.item.verb : described.card.verb;
-      const rawTarget = isQuiet ? described.item.target : described.card.target;
-      const isStepOpen = expandedSteps.has(step.id);
-      const stepDot = running ? glyphs.running : failed ? glyphs.error : glyphs.success;
-      const stepColor = running ? theme.accentBright : failed ? theme.error : theme.success;
-      const verb = rawVerb.padEnd(7);
-      const durStr = formatDuration(step.durationMs);
-      const statsStr = !isQuiet && described.card.verb === "edit" && !failed && described.card.added !== undefined
-        ? `+${described.card.added} −${described.card.removed ?? 0}`
-        : isQuiet && described.item.result
-        ? described.item.result
-        : failed
-        ? "failed"
-        : durStr;
-
-      rows.push({
-        id: `step_${step.id}`,
-        turnId: t.id,
-        toggleKey: step.id,
-        toolModalId: step.id,
-        isSelectable: true,
-        render: (selected, rowWidth) => {
-          const prefix = selected ? "› " : "  ";
-          const lead = `${prefix}│ ${isStepOpen ? "▾" : "▸"} ${stepDot} ${verb} `;
-          const targetBudget = Math.max(10, rowWidth - cellWidth(lead) - cellWidth(statsStr) - 2);
-          const targetText = truncateCells(rawTarget || step.name || "", targetBudget);
-          const pad = Math.max(1, rowWidth - cellWidth(lead) - cellWidth(targetText) - cellWidth(statsStr));
-          return (
+      if (step.type === "note") {
+        // Notes immediately after a thought are already shown in that thought's detail pane
+        const prev = sIdx > 0 ? orderedSteps[sIdx - 1] : undefined;
+        if (prev?.type === "thinking" || prev?.type === "note") continue;
+        const noteText = (step.content || "").replace(/\s+/g, " ").trim();
+        if (!noteText) continue;
+        hasSeenStepInTurn = true;
+        rows.push({
+          id: `note_${step.id}`,
+          turnId: t.id,
+          isSelectable: true,
+          render: (selected, rowWidth) => (
             <Text wrap="truncate-end" backgroundColor={selected ? theme.bgUser : undefined}>
-              <Text color={selected ? theme.accentBright : theme.muted}>{prefix}</Text>
-              <Text color={theme.borderSubtle}>│ </Text>
-              <Text color={theme.muted}>{isStepOpen ? "▾" : "▸"} </Text>
-              <Text color={stepColor}>{stepDot} </Text>
-              <Text color={theme.secondary} bold={selected}>{verb} </Text>
-              <Text color={selected ? theme.text : theme.muted}>{targetText}</Text>
-              {" ".repeat(pad)}
-              <Text color={failed ? theme.error : theme.muted}>{statsStr}</Text>
+              <Text color={selected ? theme.accentBright : theme.muted}>{selected ? "› " : "  "}</Text>
+              <Text color={theme.muted}>  · {truncateCells(noteText, Math.max(10, rowWidth - 6))}</Text>
             </Text>
-          );
-        },
-      });
+          ),
+          renderDetail: (dw, dh) => (
+            <Lines height={dh}>
+              <Text color={theme.muted} bold>note</Text>
+              <Blank />
+              {wrapWords(step.content || "", dw).map((wl, wIdx) => (
+                <Text key={`nt_${wIdx}`} color={theme.text}>{wl}</Text>
+              ))}
+            </Lines>
+          ),
+        });
+        continue;
+      }
 
-      if (isStepOpen) {
-        const previewLines: string[] = [];
-        if (isQuiet) {
-          previewLines.push(...described.item.output.slice(0, 8));
-        } else {
-          const body = described.card.body as {
-            kind?: string;
-            lines?: Array<string | { text: string }>;
-            hunks?: Array<{ rows: Array<{ kind: string; text: string }> }>;
-          } | undefined;
-          if (body?.kind === "text" && body.lines) {
-            previewLines.push(...body.lines.slice(0, 8).map((l) => (typeof l === "string" ? l : l.text)));
-          } else if (body?.kind === "code" && body.lines) {
-            previewLines.push(...body.lines.slice(0, 8).map((l) => (typeof l === "string" ? l : l.text)));
-          } else if (body?.kind === "diff" && body.hunks) {
-            for (const h of body.hunks.slice(0, 2)) {
-              for (const dl of h.rows.slice(0, 6)) {
-                previewLines.push(`${dl.kind === "add" ? "+" : dl.kind === "del" ? "-" : " "} ${dl.text}`);
-              }
-            }
-          }
-        }
-        if (previewLines.length === 0 && step.outputSummary) {
-          previewLines.push(step.outputSummary);
-        } else if (previewLines.length === 0 && step.outputPreview?.length) {
-          previewLines.push(...step.outputPreview.slice(0, 6));
-        }
-
-        if (previewLines.length === 0) {
-          previewLines.push("(no output)");
-        }
-
-        for (let pIdx = 0; pIdx < previewLines.length; pIdx++) {
-          const pLine = previewLines[pIdx];
-          rows.push({
-            id: `step_body_${step.id}_${pIdx}`,
-            turnId: t.id,
-            isSelectable: false,
-            render: (_sel, rowWidth) => (
-              <Text wrap="truncate-end">
-                <Text color={theme.borderSubtle}>  │   </Text>
-                <Text color={failed ? theme.error : theme.muted}>
-                  {truncateCells(pLine, Math.max(10, rowWidth - 6))}
-                </Text>
-              </Text>
-            ),
-          });
-        }
+      if (step.type === "tool") {
+        hasSeenStepInTurn = true;
+        renderToolRow(step, t, "step", "  ");
       }
     }
 
-    rows.push({
-      id: `turn_sp_${t.id}`,
-      isSelectable: false,
-      render: () => <Text>{" "}</Text>,
-    });
+    rows.push(blankRow(`turn_sp_${t.id}`));
   }
 
   return rows;
@@ -622,25 +739,67 @@ export function ThreadInspector({
         <Text>{" ".repeat(width)}</Text>
       </Box>
 
-      <Box flexDirection="column" width={width} height={bodyHeight} overflow="hidden">
-        {visible.map((row, idx) => {
-          const globalIdx = clampedScroll + idx;
-          const isSelected = globalIdx === clampedCursor;
-          return (
-            <Box key={row.id} height={1} width={width} overflow="hidden">
-              {row.render(isSelected, innerWidth)}
+      {activeTab === "activity" ? (
+        <Split
+          width={width}
+          height={bodyHeight}
+          ratio={0.44}
+          minLeft={34}
+          left={(lw) => (
+            <Box flexDirection="column" width={lw} height={bodyHeight} overflow="hidden">
+              {visible.map((row, idx) => {
+                const globalIdx = clampedScroll + idx;
+                const isSelected = globalIdx === clampedCursor;
+                return (
+                  <Box key={row.id} height={1} width={lw} overflow="hidden">
+                    {row.render(isSelected, lw)}
+                  </Box>
+                );
+              })}
+              {Array.from({ length: padCount }).map((_, idx) => (
+                <Box key={`insp_pad_${idx}`} height={1} width={lw} overflow="hidden">
+                  <Text>{" ".repeat(lw)}</Text>
+                </Box>
+              ))}
             </Box>
-          );
-        })}
-        {Array.from({ length: padCount }).map((_, idx) => (
-          <Box key={`insp_pad_${idx}`} height={1} width={width} overflow="hidden">
-            <Text>{" ".repeat(width)}</Text>
-          </Box>
-        ))}
-      </Box>
+          )}
+          right={(rw, rh) => {
+            const activeRow = clampedCursor >= 0 ? rows[clampedCursor] : undefined;
+            if (activeRow?.renderDetail) {
+              return activeRow.renderDetail(rw, rh);
+            }
+            return (
+              <Lines height={rh}>
+                <Text color={theme.muted}>Select a step or tool on the left to inspect its details.</Text>
+              </Lines>
+            );
+          }}
+        />
+      ) : (
+        <Box flexDirection="column" width={width} height={bodyHeight} overflow="hidden">
+          {visible.map((row, idx) => {
+            const globalIdx = clampedScroll + idx;
+            const isSelected = globalIdx === clampedCursor;
+            return (
+              <Box key={row.id} height={1} width={width} overflow="hidden">
+                {row.render(isSelected, innerWidth)}
+              </Box>
+            );
+          })}
+          {Array.from({ length: padCount }).map((_, idx) => (
+            <Box key={`insp_pad_${idx}`} height={1} width={width} overflow="hidden">
+              <Text>{" ".repeat(width)}</Text>
+            </Box>
+          ))}
+        </Box>
+      )}
 
       <Box height={1} width={width} justifyContent="space-between" overflow="hidden">
-        <Text color={theme.muted}>1-2 tabs  ·  ↑/↓ move  ·  space inline  ·  enter full page  ·  c collapse  ·  ← back</Text>
+        <Text color={theme.muted}>
+          {activeTab === "activity"
+            ? "1-2 tabs  ·  ↑/↓ move  ·  enter full output  ·  c collapse  ·  ← back"
+            : "1-2 tabs  ·  ↑/↓ move  ·  space inline  ·  enter full page  ·  c collapse  ·  ← back"}
+        </Text>
         <Text color={theme.muted}>
           {maxScroll > 0 ? `${clampedScroll + 1}/${maxScroll + 1}` : ""}
         </Text>

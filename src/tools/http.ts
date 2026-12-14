@@ -95,9 +95,12 @@ export async function executeHttpRequest(
     const rawBody = await response.text();
     const contentType = response.headers.get("content-type");
     const responseKind = classifyHttpResponse(contentType, rawBody);
-    let formattedBody = rawBody;
+    const looksBinary = responseKind === "binary" || rawBody.includes("\u0000");
+    let formattedBody = looksBinary
+      ? `[binary payload omitted (${Buffer.byteLength(rawBody, "utf8")} bytes, ${contentType ?? "unknown"})]`
+      : rawBody;
 
-    if (responseKind === "json") {
+    if (!looksBinary && responseKind === "json") {
       try {
         formattedBody = JSON.stringify(JSON.parse(rawBody), null, 2);
       } catch {

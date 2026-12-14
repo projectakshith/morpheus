@@ -86,6 +86,47 @@ function extractBalancedJsonObject(
  * 4. <tool_name>\n{ ... } (Model emitting tool name line followed by JSON args)
  * 5. Raw JSON { "name": "...", "arguments": ... }
  */
+const DSML_CONTAINER_RE = /<[｜|]DSML[｜|]\s*(?:calls|function_calls)>([\s\S]*?)<\/[｜|]DSML[｜|]\s*(?:calls|function_calls)>/g;
+const DSML_INVOKE_RE = /<[｜|]DSML[｜|]\s*invoke\s+name="([^"]+)">([\s\S]*?)<\/[｜|]DSML[｜|]\s*invoke>/g;
+const DSML_PARAM_RE = /<[｜|]DSML[｜|]\s*parameter\s+name="([^"]+)"(?:\s+string="(true|false)")?>([\s\S]*?)<\/[｜|]DSML[｜|]\s*parameter>/g;
+
+export function parseDsmlToolCalls(text: string, validTools?: Set<string>): ToolCall[] {
+  const out: ToolCall[] = [];
+  for (const inv of text.matchAll(DSML_INVOKE_RE)) {
+    const toolName = inv[1]?.trim();
+    const body = inv[2] ?? "";
+    if (!toolName || (validTools && !validTools.has(toolName))) continue;
+    const argsObj: Record<string, unknown> = {};
+    for (const param of body.matchAll(DSML_PARAM_RE)) {
+      const key = param[1];
+      const isStringAttr = param[2];
+      const rawVal = param[3] ?? "";
+      if (isStringAttr === "false") {
+        try {
+          argsObj[key] = JSON.parse(rawVal.trim());
+        } catch {
+          argsObj[key] = rawVal;
+        }
+      } else {
+        argsObj[key] = rawVal;
+      }
+    }
+    out.push({
+      id: `call_${Math.random().toString(36).slice(2, 9)}`,
+      type: "function",
+      function: { name: toolName, arguments: JSON.stringify(argsObj) },
+    });
+  }
+  return out;
+}
+
+export function stripDsmlBlocks(text: string): string {
+  return text
+    .replace(DSML_CONTAINER_RE, "")
+    .replace(DSML_INVOKE_RE, "")
+    .trim();
+}
+
 export function tryExtractTextToolCalls(
   text: string,
   tools: Record<string, ToolDefinition>
@@ -97,6 +138,13 @@ export function tryExtractTextToolCalls(
   const validTools = new Set(Object.keys(tools));
   const toolCalls: ToolCall[] = [];
   let remaining = text;
+
+  /* 0. Extract DeepSeek DSML <｜DSML｜ calls> / <｜DSML｜ invoke> blocks */
+  const dsmlCalls = parseDsmlToolCalls(remaining, validTools);
+  if (dsmlCalls.length > 0) {
+    toolCalls.push(...dsmlCalls);
+    remaining = stripDsmlBlocks(remaining);
+  }
 
   /* 1. Extract <tool_call> ... </tool_call> XML blocks */
   const xmlRegex = /<tool_call>([\s\S]*?)<\/tool_call>/g;

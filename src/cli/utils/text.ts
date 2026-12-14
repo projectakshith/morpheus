@@ -1,6 +1,8 @@
 /* Text formatting and word wrapping utilities for CLI output */
 
-import { cellWidth } from "../../display/cells";
+import React from "react";
+import { Text } from "ink";
+import { cellWidth, stripControlChars, truncateCells, wrapCells } from "../../display/cells";
 import { glyphs, getGlyphMode } from "../glyphs";
 import { theme } from "../theme";
 
@@ -87,7 +89,54 @@ function getHangingIndent(firstLine: string): string {
 /**
  * ANSI-aware word wrapping with automatic hanging indentation for structured CLI text.
  */
+export interface TextSelectionRange {
+  pane: "left" | "right";
+  startRow: number;
+  startCol: number;
+  endRow: number;
+  endCol: number;
+}
+
+export function extractPlainText(node: React.ReactNode): string {
+  if (node === null || node === undefined || typeof node === "boolean") return "";
+  if (typeof node === "string" || typeof node === "number") return stripAnsi(String(node));
+  if (Array.isArray(node)) return node.map(extractPlainText).join("");
+  if (React.isValidElement(node)) {
+    const props = node.props as { children?: React.ReactNode } | undefined;
+    return props?.children !== undefined ? extractPlainText(props.children) : "";
+  }
+  return "";
+}
+
+export function renderLineWithSelection(
+  node: React.ReactNode,
+  rowIdx: number,
+  pane: "left" | "right",
+  selection: TextSelectionRange | null | undefined,
+): React.ReactNode {
+  if (!selection || selection.pane !== pane || rowIdx < selection.startRow || rowIdx > selection.endRow) {
+    return node;
+  }
+  const raw = extractPlainText(node).trimEnd();
+  if (!raw) return node;
+  const start = rowIdx === selection.startRow ? Math.min(raw.length, Math.max(0, selection.startCol)) : 0;
+  const end = rowIdx === selection.endRow ? Math.min(raw.length, Math.max(start, selection.endCol + 1)) : raw.length;
+  if (start >= end) return node;
+  return React.createElement(
+    Text,
+    { wrap: "truncate-end" },
+    raw.slice(0, start),
+    React.createElement(
+      Text,
+      { backgroundColor: theme.accent, color: theme.bg },
+      raw.slice(start, end)
+    ),
+    raw.slice(end)
+  );
+}
+
 export function wrapLine(text: string, maxWidth: number, customIndent?: string): string[] {
+  text = stripControlChars(text);
   if (visibleLength(text) <= maxWidth) return [text];
 
   const hangingIndent = customIndent !== undefined ? customIndent : getHangingIndent(text);
@@ -105,6 +154,30 @@ export function wrapLine(text: string, maxWidth: number, customIndent?: string):
 
   for (const word of words) {
     const wordVisLen = visibleLength(word);
+
+    if (wordVisLen > maxWidth && maxWidth >= 4) {
+      if (!isFirstWordOnLine && current && current !== leading) {
+        const activeAnsi = extractActiveAnsi(current);
+        lines.push(activeAnsi ? current + "\x1b[0m" : current);
+        current = hangingIndent + activeAnsi;
+        currentVisLen = hangingIndentVisLen;
+        isFirstWordOnLine = true;
+      }
+      const chunkWidth = Math.max(4, maxWidth - (isFirstWordOnLine ? currentVisLen : hangingIndentVisLen));
+      const parts = wrapCells(stripAnsi(word), chunkWidth);
+      const activeAnsi = extractActiveAnsi(current);
+      for (let pi = 0; pi < parts.length; pi++) {
+        const part = activeAnsi ? `${activeAnsi}${parts[pi]}\x1b[0m` : parts[pi];
+        if (pi < parts.length - 1) {
+          lines.push((pi === 0 ? current : hangingIndent) + part);
+        } else {
+          current = (pi === 0 ? current : hangingIndent) + part;
+          currentVisLen = visibleLength(current);
+          isFirstWordOnLine = false;
+        }
+      }
+      continue;
+    }
 
     if (isFirstWordOnLine) {
       current += word;

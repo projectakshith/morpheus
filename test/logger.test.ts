@@ -39,11 +39,15 @@ test("SessionLogger records complete session history", async () => {
   const logger = new SessionLogger();
   await logger.init("test task", "/test/cwd", "test-model");
   await logger.logStep(1);
+  await logger.logSteering(1, "focus on tests password=SYNTHETIC_AUDIT_SECRET");
+  await logger.logRetry(1, { attempt: 1, delayMs: 2500, error: "429 rate limited" });
+  await logger.logReasoning(1, "thinking about src/index.ts with token=SYNTHETIC_AUDIT_SECRET");
+  await logger.logAssistantStepText(1, "Let me read src/index.ts first.");
   await logger.logToolCall(1, "read_file", { filePath: "src/index.ts" });
   await logger.logToolCall(1, "http_request", { headers: { Authorization: "Bearer SYNTHETIC_AUDIT_SECRET" } });
   await logger.logToolResult(1, "read_file", "console.log('hello');", false);
   await logger.logToolResult(1, "http_request", "password=SYNTHETIC_AUDIT_SECRET", false);
-  await logger.logAssistantResponse("task finished");
+  await logger.logAssistantResponse("task finished " + "x".repeat(2500));
   await logger.logFinish({ promptTokens: 100, completionTokens: 50, totalTokens: 150 });
 
   const logPath = logger.getLogPath();
@@ -54,8 +58,13 @@ test("SessionLogger records complete session history", async () => {
 
   assert.match(sessionContent, /MORPHEUS SESSION LOG/);
   assert.match(sessionContent, /Task: test task/);
+  assert.match(sessionContent, /\[STEERING\] Step 1: focus on tests/);
+  assert.match(sessionContent, /\[RETRY\] Step 1: attempt 1, delay 2500ms \| 429 rate limited/);
+  assert.match(sessionContent, /\[REASONING\] Step 1:\nthinking about src\/index\.ts/);
+  assert.match(sessionContent, /\[ASSISTANT STEP TEXT\] Step 1:\nLet me read src\/index\.ts first\./);
   assert.match(sessionContent, /\[TOOL CALL\] read_file/);
   assert.match(sessionContent, /\[TOOL RESULT\] read_file \(SUCCESS\)/);
+  assert.match(sessionContent, /x{2500}/);
   assert.equal(sessionContent.includes("SYNTHETIC_AUDIT_SECRET"), false);
   assert.match(sessionContent, /Token Usage: 100 in \| 50 out \| 150 total/);
   assert.equal(sessionContent, latestContent);

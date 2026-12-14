@@ -16,6 +16,7 @@ export interface HeaderProps {
   closedLidReady?: boolean;
   viewMode?: "chat" | "inspector";
   toolCount?: number;
+  toast?: string | null;
 }
 
 export function Header({
@@ -30,17 +31,18 @@ export function Header({
   closedLidReady = false,
   viewMode = "chat",
   toolCount = 0,
+  toast = null,
 }: HeaderProps) {
   const width = customWidth ?? Math.max(40, process.stdout.columns ? process.stdout.columns - 2 : 76);
 
   const contextLabel = mode === "security" ? target : branch;
   const contextStatus = mode === "security" ? undefined : gitStatus;
-
   const inspectHint = viewMode === "inspector"
     ? "← chat"
     : toolCount > 0
     ? `→ ${toolCount} tools`
     : "→ inspect";
+  const rightBadgeText = toast ? `${glyphs.success} ${toast}` : inspectHint;
 
   return (
     <Box flexDirection="row" width={width} height={1} overflow="hidden" justifyContent="space-between">
@@ -63,6 +65,7 @@ export function Header({
               ) : null}
             </Text>
           ) : null}
+          {toast ? <Text color={theme.accentBright} bold>{`  ${rightBadgeText}`}</Text> : null}
         </Text>
       </Box>
 

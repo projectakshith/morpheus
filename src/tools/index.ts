@@ -5,6 +5,7 @@ import { createReadTool } from "./read";
 import { createWriteTool } from "./write";
 import { createEditTool } from "./edit";
 import { createBashTool } from "./bash";
+import { createManageTaskTool } from "./taskTools";
 import { createListTool } from "./list";
 import { createGrepTool, createRipgrepTool } from "./grep";
 import { createOutlineTool } from "./outline";
@@ -75,6 +76,7 @@ export function createTools(
     askQuestions?: (questions: QuestionSpec[], signal?: AbortSignal) => Promise<Record<string, string>>;
     /** Attack mode: expose the scoped security surface for this run. */
     securityMode?: boolean;
+    sessionId?: string;
   } = {}
 ): Record<string, ToolDefinition> {
   const uplink = createUplinkTools();
@@ -82,7 +84,8 @@ export function createTools(
     read_file: createReadTool(cwd, options.readOutputBudgetBytes),
     write_file: createWriteTool(cwd),
     edit_file: createEditTool(cwd),
-    bash: createBashTool(cwd),
+    bash: createBashTool(cwd, options.sessionId),
+    manage_task: createManageTaskTool(options.sessionId),
     list_dir: createListTool(cwd),
     grep_code: options.useRipgrep ? createRipgrepTool(cwd) : createGrepTool(cwd),
     outline_code: createOutlineTool(cwd),
@@ -141,16 +144,23 @@ export function createTools(
         execute: async (args, toolCwd, signal) => {
           const target = typeof args.filePath === "string" ? path.resolve(cwd, args.filePath) : "";
           if (!allowed.has(target)) return `Error: worker may not modify '${String(args.filePath ?? "")}'.`;
-          let current = path.resolve(cwd);
-          for (const component of path.relative(current, target).split(path.sep)) {
-            current = path.join(current, component);
-            try {
-              if ((await fs.lstat(current)).isSymbolicLink()) {
-                return `Error: worker may not modify a path that traverses a symbolic link: '${String(args.filePath)}'.`;
+          const relativeToCwd = path.relative(path.resolve(cwd), target);
+          const insideCwd =
+            relativeToCwd !== ".." &&
+            !relativeToCwd.startsWith(`..${path.sep}`) &&
+            !path.isAbsolute(relativeToCwd);
+          if (insideCwd) {
+            let current = path.resolve(cwd);
+            for (const component of relativeToCwd.split(path.sep)) {
+              current = path.join(current, component);
+              try {
+                if ((await fs.lstat(current)).isSymbolicLink()) {
+                  return `Error: worker may not modify a path that traverses a symbolic link: '${String(args.filePath)}'.`;
+                }
+              } catch (error) {
+                if ((error as NodeJS.ErrnoException).code === "ENOENT") break;
+                return `Error: cannot verify worker write path '${String(args.filePath)}'.`;
               }
-            } catch (error) {
-              if ((error as NodeJS.ErrnoException).code === "ENOENT") break;
-              return `Error: cannot verify worker write path '${String(args.filePath)}'.`;
             }
           }
           return execute(args, toolCwd, signal);
@@ -169,14 +179,15 @@ export function createTools(
   if (options.access === "readOnly" || options.access === "scopedWrite") {
     const readable = new Set([
       "read_file", "list_dir", "grep_code", "outline_code", "uplink_search",
-      "field_guide", "query_cve",
+      "field_guide", "query_cve", "mcp_status",
     ]);
     if (options.access === "scopedWrite") {
       readable.add("write_file");
       readable.add("edit_file");
     }
     for (const name of Object.keys(tools)) {
-      if (!readable.has(name)) delete tools[name];
+      const isReadOnlySeraph = name.startsWith("mcp_seraph_") && tools[name]?.parallelSafe === true;
+      if (!readable.has(name) && !isReadOnlySeraph) delete tools[name];
     }
   }
 
