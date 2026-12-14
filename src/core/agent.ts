@@ -736,12 +736,12 @@ export async function runAgent(
 
     const tokensUsed = Math.round(explorationSpent + reservedWorkerTokens);
     const billedCap = runTokenBudget * (unrestricted ? 4 : 2);
-    if (tokensUsed >= explorationTokenBudget) {
+    if (options.maxTotalTokens !== undefined && tokensUsed >= explorationTokenBudget) {
       loopStopReason = `Exploration consumed ${tokensUsed.toLocaleString()} tokens of new information against a ${runTokenBudget.toLocaleString()} token budget. Summarizing what was established.`;
       stopReason = "token_budget";
       break;
     }
-    if (billedTokens >= billedCap) {
+    if (options.maxTotalTokens !== undefined && billedTokens >= billedCap) {
       loopStopReason = `Provider billing reached ${billedTokens.toLocaleString()} tokens (cap ${billedCap.toLocaleString()}). Summarizing what was established.`;
       stopReason = "token_budget";
       break;

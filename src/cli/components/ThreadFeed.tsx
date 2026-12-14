@@ -848,11 +848,20 @@ export function buildThreadFeedLines({
 
     if (useMarginTools && visibleTools.length > 0) {
       const marginW = Math.min(42, Math.max(24, leftWidth - maxLineWidth - 4));
+      const compactMarginTarget = (raw: string): string => {
+        const cleaned = raw.trim();
+        if (/^[a-zA-Z]:[\\/]|^\//.test(cleaned)) {
+          const parts = cleaned.replace(/\\/g, "/").split("/").filter(Boolean);
+          if (parts.length > 2) return parts.slice(-2).join("/");
+        }
+        return cleaned;
+      };
       const recent = visibleTools.slice(-8);
       const notes: Array<{ text: string; color: string; stepId?: string }> = recent.map((step) => {
         const described = describeStep(step, process.cwd());
         const verb = described.kind === "quiet" ? described.item.verb : described.card.verb;
-        const target = described.kind === "quiet" ? described.item.target : described.card.target;
+        const rawTarget = described.kind === "quiet" ? described.item.target : described.card.target;
+        const target = compactMarginTarget(rawTarget);
         const result = described.kind === "quiet"
           ? described.item.result
           : described.card.failed
@@ -887,13 +896,14 @@ export function buildThreadFeedLines({
           node: <Text>{" ".repeat(leftWidth)}</Text>,
         });
       }
+      const noteColumnW = Math.min(marginW + 2, Math.max(18, ...notes.map((n) => cellWidth(n.text) + 3)));
       for (let k = 0; k < notes.length; k++) {
         const rowIdx = turnStartIdx + k;
         const note = notes[k];
         if (rowIdx < lines.length) {
           const orig = lines[rowIdx];
-          const noteText = `${truncateCells(note.text, marginW - 1)} `;
-          const noteWidth = Math.min(marginW + 2, cellWidth(noteText) + 2);
+          const noteText = truncateCells(note.text, noteColumnW - 3);
+          const paddedNote = noteText + " ".repeat(Math.max(0, noteColumnW - 2 - cellWidth(noteText)));
           lines[rowIdx] = {
             ...orig,
             inspectThreadId: orig.inspectThreadId ?? thread.id,
@@ -903,8 +913,8 @@ export function buildThreadFeedLines({
                 <Box width={leftWidth} height={1} overflow="hidden">
                   {orig.node}
                 </Box>
-                <Box position="absolute" right={0} width={noteWidth} height={1} backgroundColor={theme.bg} paddingLeft={2} overflow="hidden">
-                  <Text color={note.color} wrap="truncate-start">{noteText}</Text>
+                <Box position="absolute" right={0} width={noteColumnW} height={1} backgroundColor={theme.bg} paddingLeft={2} overflow="hidden">
+                  <Text color={note.color} wrap="truncate-end">{paddedNote}</Text>
                 </Box>
               </Box>
             ),
