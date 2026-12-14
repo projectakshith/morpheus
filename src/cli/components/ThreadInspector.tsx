@@ -74,6 +74,31 @@ function compactInspectorTarget(raw: string, cwd: string): string {
   return out.replace(/\s+/g, " ").trim();
 }
 
+function renderStyledLine(line: string, keyPrefix: string, baseColor: string): React.ReactNode {
+  const parts = line.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  return (
+    <Text key={keyPrefix} color={baseColor}>
+      {parts.map((part, idx) => {
+        if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+          return (
+            <Text key={`${keyPrefix}_b_${idx}`} color={theme.text} bold>
+              {part.slice(2, -2)}
+            </Text>
+          );
+        }
+        if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
+          return (
+            <Text key={`${keyPrefix}_c_${idx}`} color={theme.accentBright}>
+              {part.slice(1, -1)}
+            </Text>
+          );
+        }
+        return <Text key={`${keyPrefix}_t_${idx}`}>{part}</Text>;
+      })}
+    </Text>
+  );
+}
+
 function cleanBashSummary(cmd: string): string {
   // Strip shell redirections and trailing head/tail/wc pipes for a clean summary
   const stripped = cmd
@@ -277,11 +302,12 @@ function buildActivityRows(
     const dotColor = isRunning ? theme.accentBright : isErr ? theme.error : theme.success;
     const statusText = isRunning ? "running" : t.status === "aborted" ? "aborted" : isErr ? "error" : "done";
     const chevron = isOpen ? "▾" : "▸";
-    const summaryParts = [statusText, `${toolSteps.length} ${toolSteps.length === 1 ? "tool" : "tools"}`];
-    if (failedCount > 0) summaryParts.push(`${failedCount} failed`);
     const dur = formatDuration(t.durationMs);
-    if (dur) summaryParts.push(dur);
-    const rightMeta = `${toolSteps.length}t${failedCount > 0 ? ` · ${failedCount}f` : ""}${dur ? ` · ${dur}` : ""}`;
+    const metaParts: string[] = [];
+    if (toolSteps.length > 0) metaParts.push(`${toolSteps.length}t`);
+    if (failedCount > 0) metaParts.push(`${failedCount}f`);
+    if (dur) metaParts.push(dur);
+    const rightMeta = metaParts.join(" · ");
 
     rows.push({
       id: `turn_${t.id}`,
@@ -314,21 +340,28 @@ function buildActivityRows(
           <Lines height={dh}>
             <Text wrap="truncate-end">
               <Text color={dotColor} bold>{dot} {statusText}</Text>
-              <Text color={theme.muted}>{`  ·  ${toolSteps.length} tools`}</Text>
+              {toolSteps.length > 0 ? <Text color={theme.muted}>{`  ·  ${toolSteps.length} ${toolSteps.length === 1 ? "tool" : "tools"}`}</Text> : null}
               {failedCount > 0 ? <Text color={theme.error}>{`  ·  ${failedCount} failed`}</Text> : null}
               {dur ? <Text color={theme.muted}>{`  ·  ${dur}`}</Text> : null}
             </Text>
             <Text color={theme.borderSubtle}>{"─".repeat(contentW)}</Text>
-            <Text color={theme.muted} bold>prompt</Text>
+            <Text color={theme.muted} bold>you</Text>
             {wrapMultiline(t.prompt.trim()).map((line, idx) =>
-              line === "" ? <Blank key={`p_sp_${idx}`} /> : <Text key={`p_${idx}`} color={theme.secondary}>{line}</Text>
+              line === "" ? (
+                <Blank key={`p_sp_${idx}`} />
+              ) : (
+                <Text key={`p_${idx}`}>
+                  <Text color={theme.accent}>┃ </Text>
+                  <Text color={theme.secondary}>{line}</Text>
+                </Text>
+              )
             )}
             {t.response?.trim() ? (
               <>
                 <Blank />
-                <Text color={theme.accentBright} bold>response</Text>
+                <Text color={theme.accentBright} bold>▰ morpheus</Text>
                 {wrapMultiline(t.response.trim()).map((line, idx) =>
-                  line === "" ? <Blank key={`r_sp_${idx}`} /> : <Text key={`r_${idx}`} color={theme.text}>{line}</Text>
+                  line === "" ? <Blank key={`r_sp_${idx}`} /> : renderStyledLine(line, `r_${idx}`, theme.text)
                 )}
               </>
             ) : isRunning ? (
