@@ -176,7 +176,7 @@ function buildActivityRows(
         const targetText = truncateCells(cleanedTarget, targetBudget);
         const pad = Math.max(2, rowWidth - cellWidth(lead) - cellWidth(targetText) - cellWidth(rightCol));
         return (
-          <Text wrap="truncate-end" backgroundColor={selected ? theme.bgUser : undefined}>
+          <Text wrap="truncate-end">
             <Text color={selected ? theme.accentBright : theme.muted}>{prefix}</Text>
             <Text color={theme.borderSubtle}>{indent}</Text>
             <Text color={stepColor} bold={failed}>{stepDot} </Text>
@@ -254,7 +254,7 @@ function buildActivityRows(
         const used = cellWidth(leftHead) + cellWidth(promptPreview) + cellWidth(rightMeta);
         const pad = Math.max(1, rowWidth - used);
         return (
-          <Text wrap="truncate-end" backgroundColor={selected ? theme.bgUser : undefined}>
+          <Text wrap="truncate-end">
             <Text color={selected ? theme.accentBright : theme.muted}>{prefix}</Text>
             <Text color={theme.muted}>{chevron} </Text>
             <Text color={dotColor} bold>{dot} </Text>
@@ -288,6 +288,24 @@ function buildActivityRows(
                 {wrapMultiline(t.response.trim()).map((line, idx) =>
                   line === "" ? <Blank key={`r_sp_${idx}`} /> : <Text key={`r_${idx}`} color={theme.muted}>{line}</Text>
                 )}
+              </>
+            ) : isRunning ? (
+              <>
+                <Blank />
+                <Text color={theme.accentBright} bold>live</Text>
+                <Text color={theme.muted}>
+                  {(() => {
+                    const lastStep = orderedSteps[orderedSteps.length - 1];
+                    if (lastStep?.type === "tool") {
+                      return `${lastStep.isRunning ? "running" : "ran"} ${lastStep.name || "tool"}`;
+                    }
+                    if (lastStep?.type === "thinking") {
+                      const preview = (lastStep.content || "").trim().split(/\r?\n/)[0]?.trim();
+                      return preview ? truncateCells(preview, contentW) : "thinking…";
+                    }
+                    return "working…";
+                  })()}
+                </Text>
               </>
             ) : null}
           </Lines>
@@ -324,7 +342,7 @@ function buildActivityRows(
         blocks.push(currentBlock);
         stepBlockIndex += 1;
         const rawLines = (step.content || "").trim().split(/\r?\n/).map((l) => l.trimEnd());
-        const firstLine = rawLines.find((l) => l.trim().length > 0)?.trim() || "(empty thought)";
+        const firstLine = rawLines.find((l) => l.trim().length > 0)?.trim() || (step.isRunning ? "thinking…" : "(no thought text)");
         const thinkDur = formatDuration(step.durationMs);
         const stepLabel = `step ${stepBlockIndex}`;
 
@@ -351,7 +369,7 @@ function buildActivityRows(
             const preview = truncateCells(firstLine, titleBudget);
             const pad = Math.max(1, rowWidth - cellWidth(lead) - cellWidth(preview) - cellWidth(rightCol));
             return (
-              <Text wrap="truncate-end" backgroundColor={selected ? theme.bgUser : undefined}>
+              <Text wrap="truncate-end">
                 <Text color={selected ? theme.accentBright : theme.muted}>{prefix}</Text>
                 <Text color={theme.borderSubtle}>{branchPrefix}</Text>
                 <Text color={theme.muted}>{stepChev}</Text>
@@ -412,7 +430,7 @@ function buildActivityRows(
           turnId: t.id,
           isSelectable: true,
           render: (selected, rowWidth) => (
-            <Text wrap="truncate-end" backgroundColor={selected ? theme.bgUser : undefined}>
+            <Text wrap="truncate-end">
               <Text color={selected ? theme.accentBright : theme.muted}>{selected ? "› " : "  "}</Text>
               <Text color={theme.muted}>  · {truncateCells(noteText, Math.max(10, rowWidth - 6))}</Text>
             </Text>
