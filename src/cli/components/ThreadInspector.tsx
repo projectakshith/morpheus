@@ -62,8 +62,9 @@ function formatDuration(ms?: number): string {
 
 function compactInspectorTarget(raw: string, cwd: string): string {
   let out = raw.trim();
-  // Strip redundant leading `cd /mnt/c/... && ` or `cd C:\... && ` shell prefixes
+  // Strip redundant leading `cd /mnt/c/... && ` or `echo "..." && ` shell prefixes
   out = out.replace(/^cd\s+(?:"[^"]+"|'[^']+'|\S+)\s*&&\s*/i, "");
+  out = out.replace(/^echo\s+(?:"[^"]*"|'[^']*'|\S+)\s*&&\s*/i, "");
   // Relativize local workspace paths for readability
   const normCwd = cwd.replace(/\\/g, "/").replace(/\/+$/, "");
   const normOut = out.replace(/\\/g, "/");
@@ -71,6 +72,37 @@ function compactInspectorTarget(raw: string, cwd: string): string {
     out = normOut.slice(normCwd.length + 1);
   }
   return out.replace(/\s+/g, " ").trim();
+}
+
+function summarizeStepTools(tools: ThreadStep[], cwd: string): {
+  summary: string;
+  failedCount: number;
+  runningTool?: string;
+} {
+  let failedCount = 0;
+  let runningTool: string | undefined;
+  const parts: string[] = [];
+  for (const s of tools) {
+    const described = describeStep(s, cwd);
+    const isQuiet = described.kind === "quiet";
+    const failed = isQuiet ? described.item.failed : described.card.failed;
+    const running = isQuiet ? described.item.running : described.card.running;
+    const verb = isQuiet ? described.item.verb : described.card.verb;
+    const rawTarget = isQuiet ? described.item.target : described.card.target;
+    const shortTarget = compactInspectorTarget(rawTarget || s.name || "", cwd)
+      .replace(/\\/g, "/")
+      .split("/")
+      .pop() || verb;
+    if (failed) failedCount++;
+    if (running && !runningTool) runningTool = `${verb} ${shortTarget}`;
+    if (parts.length < 3) parts.push(`${verb} ${shortTarget}`);
+  }
+  const suffix = tools.length > 3 ? ` +${tools.length - 3}` : "";
+  return {
+    summary: runningTool ? `${runningTool}…` : `${parts.join(", ")}${suffix}`,
+    failedCount,
+    runningTool,
+  };
 }
 
 function buildActivityRows(
@@ -319,7 +351,7 @@ function buildActivityRows(
     // Only the latest step in the turn is expanded by default; older steps collapse into 1-line summaries.
     interface StepBlock {
       thinkStepId?: string;
-      thinkRow?: (toolCount: number, isOpen: boolean, branchPrefix: string) => InspectorRow;
+      thinkRow?: (toolsInStep: ThreadStep[], isOpen: boolean, branchPrefix: string) => InspectorRow;
       toolSteps: ThreadStep[];
       noteRows: InspectorRow[];
     }
@@ -354,7 +386,13 @@ function buildActivityRows(
         }
 
         const stepToggleKey = `think:${step.id}`;
-        currentBlock.thinkRow = (toolCount: number, stepOpen: boolean, branchPrefix: string): InspectorRow => ({
+        currentBlock.thinkRow = (toolsInStep: ThreadStep[], stepOpen: boolean, branchPrefix: string): InspectorRow => {
+          const toolCount = toolsInStep.length;
+          const { summary: actionSummary, failedCount: stepFailed, runningTool } = summarizeStepTools(toolsInStep, cwd);
+          const headline = toolCount > 0 ? actionSummary : firstLine;
+          const stepIcon = runningTool ? "● " : stepFailed > 0 ? "✕ " : "◇ ";
+          const stepIconColor = runningTool ? theme.accentBright : stepFailed > 0 ? theme.error : theme.secondary;
+          return {
           id: `think_${step.id}`,
           turnId: t.id,
           toggleKey: toolCount > 0 ? stepToggleKey : undefined,
@@ -362,22 +400,26 @@ function buildActivityRows(
           render: (selected, rowWidth) => {
             const prefix = selected ? "› " : "  ";
             const stepChev = toolCount > 0 ? (stepOpen ? "▾ " : "▸ ") : "";
-            const lead = `${prefix}${branchPrefix}${stepChev}◇ ${stepLabel}  `;
-            const meta = [toolCount > 0 ? `${toolCount}t` : "", thinkDur].filter(Boolean).join(" · ");
+            const lead = `${prefix}${branchPrefix}${stepChev}${stepIcon}${stepLabel}  `;
+            const meta = [
+              toolCount > 0 ? `${toolCount}t` : "",
+              stepFailed > 0 ? `${stepFailed}f` : "",
+              thinkDur,
+            ].filter(Boolean).join(" · ");
             const rightCol = meta.padStart(Math.max(6, cellWidth(meta)));
             const titleBudget = Math.max(8, rowWidth - cellWidth(lead) - cellWidth(rightCol) - 2);
-            const preview = truncateCells(firstLine, titleBudget);
+            const preview = truncateCells(headline, titleBudget);
             const pad = Math.max(1, rowWidth - cellWidth(lead) - cellWidth(preview) - cellWidth(rightCol));
             return (
               <Text wrap="truncate-end">
                 <Text color={selected ? theme.accentBright : theme.muted}>{prefix}</Text>
                 <Text color={theme.borderSubtle}>{branchPrefix}</Text>
                 <Text color={theme.muted}>{stepChev}</Text>
-                <Text color={theme.secondary}>◇ </Text>
+                <Text color={stepIconColor}>{stepIcon}</Text>
                 <Text color={selected ? theme.accentBright : theme.text} bold>{stepLabel}  </Text>
-                <Text color={selected ? theme.text : theme.muted}>{preview}</Text>
+                <Text color={runningTool ? theme.accentBright : selected ? theme.text : theme.muted}>{preview}</Text>
                 {" ".repeat(pad)}
-                <Text color={theme.muted}>{rightCol}</Text>
+                <Text color={stepFailed > 0 ? theme.error : theme.muted}>{rightCol}</Text>
               </Text>
             );
           },
@@ -386,19 +428,44 @@ function buildActivityRows(
             return (
               <Lines height={dh}>
                 <Text wrap="truncate-end">
-                  <Text color={theme.secondary} bold>◇ {stepLabel}</Text>
+                  <Text color={stepIconColor} bold>{stepIcon}{stepLabel}</Text>
                   {thinkDur ? <Text color={theme.muted}>{`  ·  ${thinkDur}`}</Text> : null}
                   {toolCount > 0 ? <Text color={theme.muted}>{`  ·  ${toolCount} ${toolCount === 1 ? "tool" : "tools"}`}</Text> : null}
+                  {stepFailed > 0 ? <Text color={theme.error} bold>{`  ·  ${stepFailed} failed`}</Text> : null}
                 </Text>
                 <Text color={theme.borderSubtle}>{"─".repeat(contentW)}</Text>
+                {toolCount > 0 ? (
+                  <>
+                    <Text color={theme.secondary} bold>actions</Text>
+                    {toolsInStep.map((ts) => {
+                      const d = describeStep(ts, cwd);
+                      const q = d.kind === "quiet";
+                      const f = q ? d.item.failed : d.card.failed;
+                      const r = q ? d.item.running : d.card.running;
+                      const v = (q ? d.item.verb : d.card.verb).slice(0, 6).padEnd(6);
+                      const tg = compactInspectorTarget((q ? d.item.target : d.card.target) || ts.name || "", cwd);
+                      const mark = r ? "●" : f ? "×" : "✓";
+                      const col = r ? theme.accentBright : f ? theme.error : theme.success;
+                      return (
+                        <Text key={`act_${ts.id}`} wrap="truncate-end">
+                          <Text color={col}>{mark} </Text>
+                          <Text color={f ? theme.error : theme.secondary}>{v} </Text>
+                          <Text color={f ? theme.error : theme.text}>{truncateCells(tg, Math.max(10, contentW - 10))}</Text>
+                        </Text>
+                      );
+                    })}
+                    <Blank />
+                    <Text color={theme.secondary} bold>reasoning</Text>
+                  </>
+                ) : null}
                 {rawLines.length === 0 || (rawLines.length === 1 && !rawLines[0]) ? (
-                  <Text color={theme.muted}>(empty thought)</Text>
+                  <Text color={theme.muted}>{step.isRunning ? "thinking…" : "(no thought text)"}</Text>
                 ) : (
                   rawLines.flatMap((line, idx) =>
                     !line.trim()
                       ? [<Blank key={`tb_sp_${idx}`} />]
                       : wrapWords(line, contentW).map((wl, wIdx) => (
-                          <Text key={`tb_${idx}_${wIdx}`} color={theme.text}>{wl}</Text>
+                          <Text key={`tb_${idx}_${wIdx}`} color={theme.muted}>{wl}</Text>
                         ))
                   )
                 )}
@@ -408,7 +475,7 @@ function buildActivityRows(
                     <Text color={theme.secondary} bold>note</Text>
                     {stepNotes.flatMap((nt, nIdx) =>
                       wrapWords(nt, contentW).map((wl, wIdx) => (
-                        <Text key={`sn_${nIdx}_${wIdx}`} color={theme.muted}>{wl}</Text>
+                        <Text key={`sn_${nIdx}_${wIdx}`} color={theme.text}>{wl}</Text>
                       ))
                     )}
                   </>
@@ -416,7 +483,8 @@ function buildActivityRows(
               </Lines>
             );
           },
-        });
+          };
+        };
         continue;
       }
 
@@ -467,7 +535,7 @@ function buildActivityRows(
       const stepBranch = isLastRenderedBlock ? "└─ " : "├─ ";
       const childStem = block.thinkRow ? (isLastRenderedBlock ? "   " : "│  ") : "";
       if (block.thinkRow) {
-        rows.push(block.thinkRow(block.toolSteps.length, stepOpen, stepBranch));
+        rows.push(block.thinkRow(block.toolSteps, stepOpen, stepBranch));
       }
       if (stepOpen) {
         rows.push(...block.noteRows);
