@@ -349,8 +349,20 @@ export function RowList({ rows, height }: { rows: Row[]; height: number }) {
 }
 
 /* Drops rows past `height` itself; Ink's clipping doesn't hold for rows that can't shrink. */
+function flattenChildren(children: React.ReactNode): React.ReactNode[] {
+  const out: React.ReactNode[] = [];
+  for (const child of React.Children.toArray(children)) {
+    if (React.isValidElement<{ children?: React.ReactNode }>(child) && child.type === React.Fragment) {
+      out.push(...flattenChildren(child.props.children));
+    } else {
+      out.push(child);
+    }
+  }
+  return out;
+}
+
 export function Lines({ children, height }: { children: React.ReactNode; height?: number }) {
-  const rows = React.Children.toArray(children);
+  const rows = flattenChildren(children);
   return (
     <>
       {(height === undefined ? rows : rows.slice(0, Math.max(0, height))).map((child, i) => (

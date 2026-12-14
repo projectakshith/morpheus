@@ -263,45 +263,56 @@ function buildActivityRows(
           </Text>
         );
       },
-      renderDetail: (dw, dh) => (
-        <Lines height={dh}>
-          <Text wrap="truncate-end">
-            <Text color={dotColor} bold>{dot} {statusText}</Text>
-            <Text color={theme.muted}>{`  ·  ${toolSteps.length} tools`}</Text>
-            {failedCount > 0 ? <Text color={theme.error}>{`  ·  ${failedCount} failed`}</Text> : null}
-            {dur ? <Text color={theme.muted}>{`  ·  ${dur}`}</Text> : null}
-          </Text>
-          <Blank />
-          <Text color={theme.muted} bold>prompt</Text>
-          {wrapWords(t.prompt.trim(), dw).map((line, idx) => (
-            <Text key={`p_${idx}`} color={theme.text}>{line}</Text>
-          ))}
-          {t.response?.trim() ? (
-            <>
-              <Blank />
-              <Text color={theme.muted} bold>response</Text>
-              {wrapWords(t.response.trim(), dw).slice(0, 12).map((line, idx) => (
-                <Text key={`r_${idx}`} color={theme.muted}>{line}</Text>
-              ))}
-            </>
-          ) : null}
-        </Lines>
-      ),
+      renderDetail: (dw, dh) => {
+        const contentW = Math.max(16, dw - 2);
+        const wrapMultiline = (text: string) =>
+          text.split(/\r?\n/).flatMap((p) => (!p.trim() ? [""] : wrapWords(p, contentW)));
+        return (
+          <Lines height={dh}>
+            <Text wrap="truncate-end">
+              <Text color={dotColor} bold>{dot} {statusText}</Text>
+              <Text color={theme.muted}>{`  ·  ${toolSteps.length} tools`}</Text>
+              {failedCount > 0 ? <Text color={theme.error}>{`  ·  ${failedCount} failed`}</Text> : null}
+              {dur ? <Text color={theme.muted}>{`  ·  ${dur}`}</Text> : null}
+            </Text>
+            <Text color={theme.borderSubtle}>{"─".repeat(contentW)}</Text>
+            <Text color={theme.secondary} bold>prompt</Text>
+            {wrapMultiline(t.prompt.trim()).map((line, idx) =>
+              line === "" ? <Blank key={`p_sp_${idx}`} /> : <Text key={`p_${idx}`} color={theme.text}>{line}</Text>
+            )}
+            {t.response?.trim() ? (
+              <>
+                <Blank />
+                <Text color={theme.secondary} bold>response</Text>
+                {wrapMultiline(t.response.trim()).slice(0, 16).map((line, idx) =>
+                  line === "" ? <Blank key={`r_sp_${idx}`} /> : <Text key={`r_${idx}`} color={theme.muted}>{line}</Text>
+                )}
+              </>
+            ) : null}
+          </Lines>
+        );
+      },
     });
 
     if (!isOpen) continue;
 
     rows.push(blankRow(`turn_top_gap_${t.id}`, t.id));
 
-    // Build segmented blocks chronologically (step 1..N), then place current/latest step on top
-    const blocks: InspectorRow[][] = [];
-    let currentBlock: InspectorRow[] | null = null;
-    const pushToBlock = (row: InspectorRow) => {
+    // Build segmented blocks chronologically (step 1..N), then place current/latest step on top.
+    // Only the latest step in the turn is expanded by default; older steps collapse into 1-line summaries.
+    interface StepBlock {
+      thinkStepId?: string;
+      thinkRow?: (toolCount: number, isOpen: boolean) => InspectorRow;
+      toolRows: InspectorRow[];
+    }
+    const blocks: StepBlock[] = [];
+    let currentBlock: StepBlock | null = null;
+    const ensureBlock = (): StepBlock => {
       if (!currentBlock) {
-        currentBlock = [];
+        currentBlock = { toolRows: [] };
         blocks.push(currentBlock);
       }
-      currentBlock.push(row);
+      return currentBlock;
     };
 
     const collectToolRow = (
@@ -312,7 +323,7 @@ function buildActivityRows(
       const prevLen = rows.length;
       renderToolRow(step, t, rowIdPrefix, indent);
       const added = rows.splice(prevLen);
-      for (const r of added) pushToBlock(r);
+      ensureBlock().toolRows.push(...added);
     };
 
     let stepBlockIndex = 0;
@@ -320,7 +331,7 @@ function buildActivityRows(
       const step = orderedSteps[sIdx];
 
       if (step.type === "thinking") {
-        currentBlock = [];
+        currentBlock = { thinkStepId: step.id, toolRows: [] };
         blocks.push(currentBlock);
         stepBlockIndex += 1;
         const rawLines = (step.content || "").trim().split(/\r?\n/).map((l) => l.trimEnd());
@@ -335,20 +346,25 @@ function buildActivityRows(
           if (nt) stepNotes.push(nt);
         }
 
-        pushToBlock({
+        const stepToggleKey = `think:${step.id}`;
+        currentBlock.thinkRow = (toolCount: number, stepOpen: boolean): InspectorRow => ({
           id: `think_${step.id}`,
           turnId: t.id,
+          toggleKey: toolCount > 0 ? stepToggleKey : undefined,
           isSelectable: true,
           render: (selected, rowWidth) => {
             const prefix = selected ? "› " : "  ";
-            const lead = `${prefix}◇ ${stepLabel}  `;
-            const rightCol = thinkDur.padStart(6);
+            const stepChev = toolCount > 0 ? (stepOpen ? "▾ " : "▸ ") : "  ";
+            const lead = `${prefix}${stepChev}◇ ${stepLabel}  `;
+            const meta = [toolCount > 0 ? `${toolCount}t` : "", thinkDur].filter(Boolean).join(" · ");
+            const rightCol = meta.padStart(Math.max(6, cellWidth(meta)));
             const titleBudget = Math.max(8, rowWidth - cellWidth(lead) - cellWidth(rightCol) - 2);
             const preview = truncateCells(firstLine, titleBudget);
             const pad = Math.max(1, rowWidth - cellWidth(lead) - cellWidth(preview) - cellWidth(rightCol));
             return (
               <Text wrap="truncate-end" backgroundColor={selected ? theme.bgUser : undefined}>
                 <Text color={selected ? theme.accentBright : theme.muted}>{prefix}</Text>
+                <Text color={theme.muted}>{stepChev}</Text>
                 <Text color={theme.secondary}>◇ </Text>
                 <Text color={selected ? theme.accentBright : theme.text} bold>{stepLabel}  </Text>
                 <Text color={selected ? theme.text : theme.muted}>{preview}</Text>
@@ -364,6 +380,7 @@ function buildActivityRows(
                 <Text wrap="truncate-end">
                   <Text color={theme.secondary} bold>◇ {stepLabel}</Text>
                   {thinkDur ? <Text color={theme.muted}>{`  ·  ${thinkDur}`}</Text> : null}
+                  {toolCount > 0 ? <Text color={theme.muted}>{`  ·  ${toolCount} ${toolCount === 1 ? "tool" : "tools"}`}</Text> : null}
                 </Text>
                 <Text color={theme.borderSubtle}>{"─".repeat(contentW)}</Text>
                 {rawLines.length === 0 || (rawLines.length === 1 && !rawLines[0]) ? (
@@ -400,7 +417,7 @@ function buildActivityRows(
         if (prev?.type === "thinking" || prev?.type === "note") continue;
         const noteText = (step.content || "").replace(/\s+/g, " ").trim();
         if (!noteText) continue;
-        pushToBlock({
+        ensureBlock().toolRows.push({
           id: `note_${step.id}`,
           turnId: t.id,
           isSelectable: true,
@@ -427,15 +444,26 @@ function buildActivityRows(
       }
 
       if (step.type === "tool") {
-        collectToolRow(step, "step", "  ");
+        collectToolRow(step, "step", "    ");
       }
     }
 
     for (let bIdx = blocks.length - 1; bIdx >= 0; bIdx--) {
-      if (bIdx < blocks.length - 1) {
-        rows.push(blankRow(`seg_gap_${t.id}_${bIdx}`, t.id));
+      const block = blocks[bIdx];
+      const isLatestBlock = bIdx === blocks.length - 1;
+      const stepToggleKey = block.thinkStepId ? `think:${block.thinkStepId}` : undefined;
+      const stepOpen = stepToggleKey
+        ? expandedSteps.has(stepToggleKey) || (isLatestBlock && !expandedSteps.has(`collapsed:${stepToggleKey}`))
+        : true;
+      if (block.thinkRow) {
+        if (bIdx < blocks.length - 1 && stepOpen) {
+          rows.push(blankRow(`seg_gap_${t.id}_${bIdx}`, t.id));
+        }
+        rows.push(block.thinkRow(block.toolRows.length, stepOpen));
       }
-      rows.push(...blocks[bIdx]);
+      if (stepOpen) {
+        rows.push(...block.toolRows);
+      }
     }
 
     rows.push(blankRow(`turn_sp_${t.id}`));
