@@ -345,7 +345,6 @@ function buildActivityRows(
               {dur ? <Text color={theme.muted}>{`  ·  ${dur}`}</Text> : null}
             </Text>
             <Text color={theme.borderSubtle}>{"─".repeat(contentW)}</Text>
-            <Text color={theme.muted} bold>you</Text>
             {wrapMultiline(t.prompt.trim()).map((line, idx) =>
               line === "" ? (
                 <Blank key={`p_sp_${idx}`} />
