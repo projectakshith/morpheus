@@ -8,6 +8,7 @@ import { loadSession, loadLatestSession, saveSession } from "../../core/session"
 import { Operator } from "../../provider/operator";
 import { SessionHost, type SessionHostDeps } from "../../server/sessionHost";
 import { deactivateSecuritySession } from "../../core/securitySession";
+import { loadPreferredModel } from "../../core/userSettings";
 import type { QuestionSpec } from "../../core/questions";
 import type { MorpheusEvent, SessionSnapshot } from "../../protocol/types";
 
@@ -206,6 +207,8 @@ export function useAgentRunner({
   const resetSession = useCallback(() => {
     const next = deps.sessions?.create(host);
     if (next) {
+      const preferred = loadPreferredModel();
+      if (preferred) next.setModel(preferred);
       deactivateSecuritySession();
       setHost(next);
     }
