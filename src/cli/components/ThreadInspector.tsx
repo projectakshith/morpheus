@@ -285,7 +285,7 @@ function buildActivityRows(
               <>
                 <Blank />
                 <Text color={theme.secondary} bold>response</Text>
-                {wrapMultiline(t.response.trim()).slice(0, 16).map((line, idx) =>
+                {wrapMultiline(t.response.trim()).map((line, idx) =>
                   line === "" ? <Blank key={`r_sp_${idx}`} /> : <Text key={`r_${idx}`} color={theme.muted}>{line}</Text>
                 )}
               </>
@@ -296,8 +296,6 @@ function buildActivityRows(
     });
 
     if (!isOpen) continue;
-
-    rows.push(blankRow(`turn_top_gap_${t.id}`, t.id));
 
     // Build segmented blocks chronologically (step 1..N), then place current/latest step on top.
     // Only the latest step in the turn is expanded by default; older steps collapse into 1-line summaries.
@@ -345,7 +343,7 @@ function buildActivityRows(
           isSelectable: true,
           render: (selected, rowWidth) => {
             const prefix = selected ? "› " : "  ";
-            const stepChev = toolCount > 0 ? (stepOpen ? "▾ " : "▸ ") : "  ";
+            const stepChev = toolCount > 0 ? (stepOpen ? "▾ " : "▸ ") : "";
             const lead = `${prefix}${branchPrefix}${stepChev}◇ ${stepLabel}  `;
             const meta = [toolCount > 0 ? `${toolCount}t` : "", thinkDur].filter(Boolean).join(" · ");
             const rightCol = meta.padStart(Math.max(6, cellWidth(meta)));

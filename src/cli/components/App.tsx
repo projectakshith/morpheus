@@ -971,7 +971,13 @@ export function App({
                   <Text color={theme.borderSubtle}>  ·  </Text>
                 </>
               ) : null}
-              {totalToolCount > 0 ? `→ ${totalToolCount} tools` : "→ inspect"}
+              {viewMode === "inspector"
+                ? focusPane === "tree"
+                  ? "esc type · ← chat"
+                  : "tab tree · ← chat"
+                : totalToolCount > 0
+                ? `→ ${totalToolCount} tools`
+                : "→ inspect"}
             </Text>
           </Box>
           <InputBox
