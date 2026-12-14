@@ -876,13 +876,31 @@ export function ModelSelector({
       onClose();
       return;
     }
-    if (input === "q" || input === "Q") {
-      onClose();
-      return;
+
+    if (
+      input.length >= 1 &&
+      !key.ctrl &&
+      !key.meta &&
+      !key.tab &&
+      !key.return &&
+      !key.upArrow &&
+      !key.downArrow &&
+      !key.leftArrow &&
+      !key.rightArrow &&
+      !key.backspace &&
+      !key.delete &&
+      !input.includes("\x1b")
+    ) {
+      const clean = input.replace(/[\r\n]/g, "");
+      if (clean && /[a-zA-Z0-9._:/-]/.test(clean)) {
+        setIsSearching(true);
+        setFocusPane("models");
+        setSearchQuery((prev) => prev + clean);
+        setSelectedIndex(0);
+        return;
+      }
     }
 
-    if (input === "e" || input === "E") { cycleEffort(); return; }
-    if (input === "f" || input === "F") { void toggleFavorite(); return; }
     const section = categoryTabs.find(tab => tab.num && tab.num === input);
     if (section) {
       switchTab(section.key);
@@ -984,15 +1002,13 @@ export function ModelSelector({
         { keys: "1-5/enter", label: "confirm" },
         { keys: "←/esc", label: "back" },
       ] : [
-        { keys: "/", label: "search" },
+        { keys: "type", label: "search" },
         { keys: "↑↓", label: "move" },
         ...(focusPane === "providers"
           ? [{ keys: "→/enter", label: "open" }]
           : focusPane === "families"
           ? [{ keys: "←", label: "providers" }, { keys: "→/enter", label: "expand" }]
           : [{ keys: "←", label: useFamilyGrouping ? "families" : "providers" }, { keys: "enter", label: "select" }]),
-        { keys: "f", label: "favorite" },
-        { keys: "e", label: "effort" },
         ...(onInherit ? [{ keys: "0", label: "inherit main" }] : []),
         { keys: "esc", label: isSearching || searchQuery ? "clear" : focusPane === "providers" ? "close" : "back" },
       ]}
