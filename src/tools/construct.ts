@@ -80,7 +80,7 @@ export async function truncateOutput(
   await fs.mkdir(CONSTRUCT_DIR, { recursive: true });
   const filename = `tool_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.log`;
   const fullPath = path.join(CONSTRUCT_DIR, filename);
-  await fs.writeFile(fullPath, text, "utf-8");
+  await fs.writeFile(fullPath, text, { encoding: "utf-8", mode: 0o600 });
 
   const preview = previewLines.join("\n");
   const hint = `Captured output saved to: ${fullPath}\nThe omitted content was not shown to the model. Use grep or read_file with offset/limit to inspect it.`;

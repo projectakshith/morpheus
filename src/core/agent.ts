@@ -232,6 +232,9 @@ async function executeToolSafely(
       ...(status === "cancelled" && typeof res === "object" && !res.metadata?.effect ? { effect: "unknown" } : {}),
       invocationId, sessionId, startedAt, durationMs: Date.now() - startedAt,
     };
+    if (typeof res === "object" && res.metadata?.truncated === true && typeof res.metadata.outputPath === "string") {
+      return { output, isError, status, metadata: { ...metadata, status } };
+    }
     // Apply the same text budget to built-ins and connected tools. A capture
     // failure must not turn an already-completed mutation into an action error.
     try {

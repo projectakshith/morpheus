@@ -138,7 +138,10 @@ export async function listDir(
 
   const output = [`${baseName}/`, ...lines].join("\n");
   const bounded = await truncateOutput(output, { toolName: "list_dir" });
-  return { output: bounded.content };
+  return {
+    output: bounded.content,
+    ...(bounded.truncated ? { metadata: { truncated: true, outputPath: bounded.outputPath } } : {}),
+  };
 }
 
 export function createListTool(cwd: string = process.cwd()): ToolDefinition {

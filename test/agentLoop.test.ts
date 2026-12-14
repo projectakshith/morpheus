@@ -95,6 +95,41 @@ function scriptModel(turns: Response[]): { requests: Array<{ messages: any[]; to
 
 const toolResults = (messages: ChatMessage[]) => messages.filter((m) => m.role === "tool");
 
+test("a named repository is scoped before the first request and a wide listing is capped once", async () => {
+  const repo = path.join(sandbox, "Developer", "overview-example");
+  await fsp.mkdir(repo, { recursive: true });
+  assert.equal(spawnSync("git", ["init", "-q", repo]).status, 0);
+  await fsp.writeFile(path.join(sandbox, "unrelated-home-file.ts"), "export const personal = true;");
+  await Promise.all(Array.from({ length: 300 }, (_, index) => fsp.writeFile(
+    path.join(repo, `entry-${String(index).padStart(3, "0")}.txt`), ""
+  )));
+
+  const { requests } = scriptModel([toolCall("list-overview", "list_dir", { depth: 1 }), text("Overview complete.")]);
+  let anchoredWorkspace: string | undefined;
+  const result = await runAgent("chk out overview-example", [], {
+    cwd: sandbox,
+    baseURL: "http://localhost:11434/v1",
+    disableSubagents: true,
+    onTaskState: state => { anchoredWorkspace = state.workspace; },
+  });
+  const canonical = await fsp.realpath(repo);
+  assert.equal(result.stopReason, "completed");
+  assert.equal(anchoredWorkspace, canonical);
+  assert.ok(requests[0].messages.some(message => message.role === "system" && message.content.includes(`cwd: ${canonical}`)));
+  assert.doesNotMatch(JSON.stringify(requests), /unrelated-home-file/);
+
+  const listing = requests[1].messages.find(message => message.role === "tool")?.content;
+  assert.equal(typeof listing, "string");
+  assert.match(listing, /\[61 lines, \d+ bytes omitted/);
+  assert.equal(listing.match(/\[TRUNCATED\]/g)?.length, 1);
+  const captures = [...listing.matchAll(/^Captured output saved to: (.+)$/gm)];
+  assert.equal(captures.length, 1);
+  const capture = await fsp.readFile(captures[0][1], "utf8");
+  assert.equal(capture.split("\n").length, 301);
+  assert.match(capture, /entry-150\.txt/);
+  assert.doesNotMatch(capture, /\[TRUNCATED\]/);
+});
+
 test("an unresolved named checkout asks for a path before contacting the model", async () => {
   const { requests } = scriptModel([]);
   const result = await runAgent("chk out missing-overview-example", [], {
