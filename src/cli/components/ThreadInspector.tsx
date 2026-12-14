@@ -38,6 +38,7 @@ export interface ThreadInspectorProps {
   onCursorIndexChange: React.Dispatch<React.SetStateAction<number>>;
   onOpenToolOutput?: (toolId: string) => void;
   onOpenFileDiff?: (filePath: string) => void;
+  isActive?: boolean;
   onClose: () => void;
 }
 
@@ -302,28 +303,18 @@ function buildActivityRows(
     // Only the latest step in the turn is expanded by default; older steps collapse into 1-line summaries.
     interface StepBlock {
       thinkStepId?: string;
-      thinkRow?: (toolCount: number, isOpen: boolean) => InspectorRow;
-      toolRows: InspectorRow[];
+      thinkRow?: (toolCount: number, isOpen: boolean, branchPrefix: string) => InspectorRow;
+      toolSteps: ThreadStep[];
+      noteRows: InspectorRow[];
     }
     const blocks: StepBlock[] = [];
     let currentBlock: StepBlock | null = null;
     const ensureBlock = (): StepBlock => {
       if (!currentBlock) {
-        currentBlock = { toolRows: [] };
+        currentBlock = { toolSteps: [], noteRows: [] };
         blocks.push(currentBlock);
       }
       return currentBlock;
-    };
-
-    const collectToolRow = (
-      step: ThreadStep,
-      rowIdPrefix: string,
-      indent: string,
-    ) => {
-      const prevLen = rows.length;
-      renderToolRow(step, t, rowIdPrefix, indent);
-      const added = rows.splice(prevLen);
-      ensureBlock().toolRows.push(...added);
     };
 
     let stepBlockIndex = 0;
@@ -331,7 +322,7 @@ function buildActivityRows(
       const step = orderedSteps[sIdx];
 
       if (step.type === "thinking") {
-        currentBlock = { thinkStepId: step.id, toolRows: [] };
+        currentBlock = { thinkStepId: step.id, toolSteps: [], noteRows: [] };
         blocks.push(currentBlock);
         stepBlockIndex += 1;
         const rawLines = (step.content || "").trim().split(/\r?\n/).map((l) => l.trimEnd());
@@ -347,7 +338,7 @@ function buildActivityRows(
         }
 
         const stepToggleKey = `think:${step.id}`;
-        currentBlock.thinkRow = (toolCount: number, stepOpen: boolean): InspectorRow => ({
+        currentBlock.thinkRow = (toolCount: number, stepOpen: boolean, branchPrefix: string): InspectorRow => ({
           id: `think_${step.id}`,
           turnId: t.id,
           toggleKey: toolCount > 0 ? stepToggleKey : undefined,
@@ -355,7 +346,7 @@ function buildActivityRows(
           render: (selected, rowWidth) => {
             const prefix = selected ? "› " : "  ";
             const stepChev = toolCount > 0 ? (stepOpen ? "▾ " : "▸ ") : "  ";
-            const lead = `${prefix}${stepChev}◇ ${stepLabel}  `;
+            const lead = `${prefix}${branchPrefix}${stepChev}◇ ${stepLabel}  `;
             const meta = [toolCount > 0 ? `${toolCount}t` : "", thinkDur].filter(Boolean).join(" · ");
             const rightCol = meta.padStart(Math.max(6, cellWidth(meta)));
             const titleBudget = Math.max(8, rowWidth - cellWidth(lead) - cellWidth(rightCol) - 2);
@@ -364,6 +355,7 @@ function buildActivityRows(
             return (
               <Text wrap="truncate-end" backgroundColor={selected ? theme.bgUser : undefined}>
                 <Text color={selected ? theme.accentBright : theme.muted}>{prefix}</Text>
+                <Text color={theme.borderSubtle}>{branchPrefix}</Text>
                 <Text color={theme.muted}>{stepChev}</Text>
                 <Text color={theme.secondary}>◇ </Text>
                 <Text color={selected ? theme.accentBright : theme.text} bold>{stepLabel}  </Text>
@@ -417,7 +409,7 @@ function buildActivityRows(
         if (prev?.type === "thinking" || prev?.type === "note") continue;
         const noteText = (step.content || "").replace(/\s+/g, " ").trim();
         if (!noteText) continue;
-        ensureBlock().toolRows.push({
+        ensureBlock().noteRows.push({
           id: `note_${step.id}`,
           turnId: t.id,
           isSelectable: true,
@@ -444,25 +436,30 @@ function buildActivityRows(
       }
 
       if (step.type === "tool") {
-        collectToolRow(step, "step", "    ");
+        ensureBlock().toolSteps.push(step);
       }
     }
 
     for (let bIdx = blocks.length - 1; bIdx >= 0; bIdx--) {
       const block = blocks[bIdx];
       const isLatestBlock = bIdx === blocks.length - 1;
+      const isLastRenderedBlock = bIdx === 0;
       const stepToggleKey = block.thinkStepId ? `think:${block.thinkStepId}` : undefined;
       const stepOpen = stepToggleKey
         ? expandedSteps.has(stepToggleKey) || (isLatestBlock && !expandedSteps.has(`collapsed:${stepToggleKey}`))
         : true;
+      const stepBranch = isLastRenderedBlock ? "└─ " : "├─ ";
+      const childStem = block.thinkRow ? (isLastRenderedBlock ? "   " : "│  ") : "";
       if (block.thinkRow) {
-        if (bIdx < blocks.length - 1 && stepOpen) {
-          rows.push(blankRow(`seg_gap_${t.id}_${bIdx}`, t.id));
-        }
-        rows.push(block.thinkRow(block.toolRows.length, stepOpen));
+        rows.push(block.thinkRow(block.toolSteps.length, stepOpen, stepBranch));
       }
       if (stepOpen) {
-        rows.push(...block.toolRows);
+        rows.push(...block.noteRows);
+        block.toolSteps.forEach((toolStep, toolIdx) => {
+          const isLastTool = toolIdx === block.toolSteps.length - 1;
+          const toolBranch = isLastTool ? "└─ " : "├─ ";
+          renderToolRow(toolStep, t, "step", `${childStem}${toolBranch}`);
+        });
       }
     }
 
@@ -571,6 +568,7 @@ export function ThreadInspector({
   onCursorIndexChange: setCursorIndex,
   onOpenToolOutput,
   onOpenFileDiff,
+  isActive = true,
   onClose,
 }: ThreadInspectorProps) {
 
@@ -759,7 +757,7 @@ export function ThreadInspector({
         setExpandedTurns(new Set(threads.map((t) => t.id)));
       }
     }
-  });
+  }, { isActive });
 
   const mins = Math.floor(elapsedSeconds / 60);
   const secs = String(elapsedSeconds % 60).padStart(2, "0");

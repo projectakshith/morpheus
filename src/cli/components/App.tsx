@@ -68,6 +68,7 @@ export function App({
   const [workerModelRole, setWorkerModelRole] = useState<SubagentRole | null>(null);
   const [activeModal, setActiveModal] = useState<"none" | "model" | "session" | "settings" | "diff" | "neo" | "usage" | "programs" | "diagram" | "tool-output" | "thinking" | "questions">("none");
   const [viewMode, setViewMode] = useState<"chat" | "inspector">("chat");
+  const [focusPane, setFocusPane] = useState<"input" | "tree">("input");
   const [inspectorThreadId, setInspectorThreadId] = useState<string | null>(null);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("activity");
   const [inspectorExpandedTurns, setInspectorExpandedTurns] = useState<Set<string>>(() => new Set());
@@ -676,7 +677,7 @@ export function App({
         toast={copyToast}
       />
 
-      <Box flexDirection="row" width={contentWidth} height={activeModal === "none" && viewMode === "inspector" && !visibleQuestions ? effectiveWorkspaceHeight + inputBoxHeight + usageFooterHeight : effectiveWorkspaceHeight} overflow="hidden">
+      <Box flexDirection="row" width={contentWidth} height={effectiveWorkspaceHeight} overflow="hidden">
         {activeModal === "model" ? (
           <ModelSelector
             currentModel={workerModelRole ? subagentModels[workerModelRole] ?? currentModel : currentModel}
@@ -846,7 +847,7 @@ export function App({
             threads={threads}
             fileEdits={fileEdits}
             width={contentWidth}
-            height={activeModal === "none" && !visibleQuestions ? effectiveWorkspaceHeight + inputBoxHeight + usageFooterHeight : effectiveWorkspaceHeight}
+            height={effectiveWorkspaceHeight}
             status={status}
             stepCount={stepCount}
             maxSteps={stepBudget}
@@ -872,7 +873,14 @@ export function App({
             onCursorIndexChange={setInspectorCursorIndex}
             onOpenToolOutput={openToolOutput}
             onOpenFileDiff={openDiffModal}
-            onClose={() => setViewMode("chat")}
+            isActive={activeModal === "none" && focusPane === "tree"}
+            onClose={() => {
+              if (focusPane === "tree") {
+                setFocusPane("input");
+              } else {
+                setViewMode("chat");
+              }
+            }}
           />
         ) : (
           <>
@@ -925,7 +933,7 @@ export function App({
           onComplete={resolveQuestions}
         />
       ) : null}
-      {viewMode !== "inspector" || activeModal !== "none" ? (
+      {true ? (
         <>
           <Box
             width={contentWidth}
@@ -968,11 +976,17 @@ export function App({
           </Box>
           <InputBox
             onSubmit={(value, images) => {
+              if (!value.trim().startsWith("/")) {
+                setViewMode("inspector");
+                setFocusPane("input");
+              }
               void executeTask(value, images);
             }}
-            isDisabled={activeModal !== "none" || Boolean(pendingQuestion)}
+            isDisabled={activeModal !== "none" || Boolean(pendingQuestion) || (viewMode === "inspector" && focusPane === "tree")}
             disabledMessage={
               pendingQuestion ? "answer the questions above · Esc cancels"
+                : viewMode === "inspector" && focusPane === "tree"
+                ? "browsing activity tree · [↑/↓] move · [enter] expand/open · [esc] back to input"
                 : activeModal === "model"
                 ? "selecting model... (use [↑/↓] to navigate, [enter] to select, [esc] to cancel)"
                 : activeModal === "session"
@@ -1004,7 +1018,13 @@ export function App({
             width={contentWidth}
             availableModels={availableModelIds}
             cwd={process.cwd()}
-            onTab={handleTab}
+            onTab={() => {
+              if (viewMode === "inspector") {
+                setFocusPane((prev) => (prev === "input" ? "tree" : "input"));
+                return;
+              }
+              handleTab();
+            }}
             onExtraRowsChange={setInputExtraRows}
             onInspect={() => {
               setInspectorThreadId(null);
@@ -1013,6 +1033,7 @@ export function App({
               }
               setRightScrollTop(0);
               setViewMode("inspector");
+              setFocusPane("tree");
             }}
           />
           <UsageFooter
