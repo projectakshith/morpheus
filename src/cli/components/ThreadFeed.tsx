@@ -306,11 +306,12 @@ export function buildThreadFeedLines({
     // Completed thoughts, notes, and tools render sequentially in thread.steps order;
     // the live running thought (if any) always sits at the bottom.
     const runningThinking = isThreadRunning ? thinkingSteps.find((s) => s.isRunning) : undefined;
+    const useMarginTools = leftWidth >= 110;
     const sequentialSteps = thread.steps.filter(
       (s) =>
         (s.type === "thinking" && s !== runningThinking) ||
         s.type === "note" ||
-        (s.type === "tool" && s.name !== "task_state")
+        (!useMarginTools && s.type === "tool" && s.name !== "task_state")
     );
     const visibleTools = toolSteps.filter((s) => s.name !== "task_state");
 
@@ -859,6 +860,73 @@ export function buildThreadFeedLines({
             </Text>
           ),
         });
+      }
+    }
+
+    if (useMarginTools && visibleTools.length > 0) {
+      const marginW = Math.min(42, Math.max(24, leftWidth - maxLineWidth - 4));
+      const recent = visibleTools.slice(-8);
+      const notes: Array<{ text: string; color: string; stepId?: string }> = recent.map((step) => {
+        const described = describeStep(step, process.cwd());
+        const verb = described.kind === "quiet" ? described.item.verb : described.card.verb;
+        const target = described.kind === "quiet" ? described.item.target : described.card.target;
+        const result = described.kind === "quiet"
+          ? described.item.result
+          : described.card.failed
+          ? "failed"
+          : described.card.added !== undefined
+          ? `+${described.card.added} −${described.card.removed ?? 0}`
+          : described.card.status;
+        const failed = described.kind === "quiet" ? described.item.failed : described.card.failed;
+        const isSelected = selectedToolId === step.id;
+        const mark = step.isRunning ? "●" : failed ? "✕" : "✓";
+        const color = isSelected
+          ? theme.accentBright
+          : step.isRunning
+          ? theme.accentBright
+          : failed
+          ? theme.error
+          : theme.muted;
+        const body = truncateCells(`${verb} ${target}${result ? ` · ${result}` : ""}`, marginW - 3);
+        return { text: `${mark} ${body}`, color, stepId: step.id };
+      });
+      if (visibleTools.length > 8) {
+        notes.push({
+          text: `+${visibleTools.length - 8} more · → inspect`,
+          color: theme.accent,
+        });
+      }
+      while (lines.length - turnStartIdx < notes.length) {
+        lines.push({
+          id: `${thread.id}_margin_pad_${lines.length}`,
+          threadId: thread.id,
+          inspectThreadId: thread.id,
+          node: <Text>{" ".repeat(leftWidth)}</Text>,
+        });
+      }
+      for (let k = 0; k < notes.length; k++) {
+        const rowIdx = turnStartIdx + k;
+        const note = notes[k];
+        if (rowIdx < lines.length) {
+          const orig = lines[rowIdx];
+          const noteText = `${truncateCells(note.text, marginW - 1)} `;
+          const noteWidth = Math.min(marginW + 2, cellWidth(noteText) + 2);
+          lines[rowIdx] = {
+            ...orig,
+            inspectThreadId: orig.inspectThreadId ?? thread.id,
+            ...(note.stepId ? { toolModalId: note.stepId } : {}),
+            node: (
+              <Box position="relative" width={leftWidth} height={1} overflow="hidden">
+                <Box width={leftWidth} height={1} overflow="hidden">
+                  {orig.node}
+                </Box>
+                <Box position="absolute" right={0} width={noteWidth} height={1} backgroundColor={theme.bg} paddingLeft={2} overflow="hidden">
+                  <Text color={note.color} wrap="truncate-start">{noteText}</Text>
+                </Box>
+              </Box>
+            ),
+          };
+        }
       }
     }
 
