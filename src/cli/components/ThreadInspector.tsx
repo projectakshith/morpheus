@@ -309,16 +309,16 @@ function buildActivityRows(
               {dur ? <Text color={theme.muted}>{`  ·  ${dur}`}</Text> : null}
             </Text>
             <Text color={theme.borderSubtle}>{"─".repeat(contentW)}</Text>
-            <Text color={theme.secondary} bold>prompt</Text>
+            <Text color={theme.muted} bold>prompt</Text>
             {wrapMultiline(t.prompt.trim()).map((line, idx) =>
-              line === "" ? <Blank key={`p_sp_${idx}`} /> : <Text key={`p_${idx}`} color={theme.text}>{line}</Text>
+              line === "" ? <Blank key={`p_sp_${idx}`} /> : <Text key={`p_${idx}`} color={theme.secondary}>{line}</Text>
             )}
             {t.response?.trim() ? (
               <>
                 <Blank />
-                <Text color={theme.secondary} bold>response</Text>
+                <Text color={theme.accentBright} bold>response</Text>
                 {wrapMultiline(t.response.trim()).map((line, idx) =>
-                  line === "" ? <Blank key={`r_sp_${idx}`} /> : <Text key={`r_${idx}`} color={theme.muted}>{line}</Text>
+                  line === "" ? <Blank key={`r_sp_${idx}`} /> : <Text key={`r_${idx}`} color={theme.text}>{line}</Text>
                 )}
               </>
             ) : isRunning ? (
