@@ -67,7 +67,7 @@ export function App({
   const [workerModelSaveError, setWorkerModelSaveError] = useState(false);
   const [workerModelRole, setWorkerModelRole] = useState<SubagentRole | null>(null);
   const [activeModal, setActiveModal] = useState<"none" | "model" | "session" | "settings" | "diff" | "neo" | "usage" | "programs" | "diagram" | "tool-output" | "thinking" | "questions">("none");
-  const [viewMode, setViewMode] = useState<"chat" | "inspector">("chat");
+  const [viewMode, setViewMode] = useState<"chat" | "inspector">(resumeSessionId ? "inspector" : "chat");
   const [focusPane, setFocusPane] = useState<"input" | "tree">("input");
   const [inspectorThreadId, setInspectorThreadId] = useState<string | null>(null);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("activity");
@@ -742,6 +742,8 @@ export function App({
             onSelectSession={async (targetId) => {
               closeModal();
               await loadSessionById(targetId);
+              setViewMode("inspector");
+              setFocusPane("input");
             }}
             onNewSession={() => {
               closeModal();
