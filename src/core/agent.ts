@@ -7,6 +7,7 @@ import { truncateOutput } from "../tools/construct";
 import { createMcpTools, listConfiguredMcpServers } from "../tools/mcp";
 import { isParallelToolOptionError, Operator } from "../provider/operator";
 import { gatherContext, buildSystemPrompt } from "./context";
+import { resolveRequestedRepository } from "./repositoryLookup";
 import { createCodingToolCatalog } from "./codingTools";
 import { recordFileRead, visibleReadRevisions, withReadRevision } from "./fileReadSnapshot";
 import { classifyRefusal, shouldRecover } from "./refusal";
@@ -309,6 +310,25 @@ export async function runAgent(
   const securityMode = Boolean(options.security);
   const compactCoding = !securityMode && !options.toolAccess && !options.refusalMode &&
     !options.refusalPrompt && !getSecuritySession().active && !getSecuritySession().refusalMode;
+  if (compactCoding && !options.inputImages?.length && !options.abortSignal?.aborted) {
+    const repository = await resolveRequestedRepository(prompt, cwd);
+    if (repository && "question" in repository) {
+      workingMessages.push({ role: "assistant", content: repository.question });
+      persistTranscript();
+      return {
+        text: repository.question,
+        steps: 0,
+        messages: workingMessages,
+        usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+        stopReason: "completed",
+      };
+    }
+    if (repository && repository.workspace !== cwd) {
+      cwd = repository.workspace;
+      taskState = { ...taskState, workspace: cwd, updatedAt: Date.now() };
+      options.onTaskState?.(taskState);
+    }
+  }
   let securityEngagement = options.security?.engagement ?? null;
   let currentSecurityState = securityEngagement
     ? await loadSecurityState(securityEngagement.id, cwd).catch(() => null)

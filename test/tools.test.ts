@@ -245,6 +245,11 @@ test("Tools: listDir tree traversal", async (t) => {
     assert.match(res.output, /child\.ts/);
     assert.equal(res.output.includes("node_modules"), false);
   });
+  await t.test("starts with a single level when depth is omitted", async () => {
+    const res = await listDir({}, tmpDir);
+    assert.match(res.output, /src\//);
+    assert.doesNotMatch(res.output, /index\.ts|nested\//);
+  });
 
   await fs.rm(tmpDir, { recursive: true, force: true });
 });

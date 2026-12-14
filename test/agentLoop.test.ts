@@ -95,6 +95,28 @@ function scriptModel(turns: Response[]): { requests: Array<{ messages: any[]; to
 
 const toolResults = (messages: ChatMessage[]) => messages.filter((m) => m.role === "tool");
 
+test("an unresolved named checkout asks for a path before contacting the model", async () => {
+  const { requests } = scriptModel([]);
+  const result = await runAgent("chk out missing-overview-example", [], {
+    cwd: sandbox, baseURL: "http://localhost:11434/v1", disableSubagents: true,
+  });
+  assert.equal(requests.length, 0);
+  assert.equal(result.steps, 0);
+  assert.match(result.text, /Which path should I use\?/);
+  assert.equal(result.messages.at(-1)?.content, result.text);
+
+  const repo = path.join(workspace, "checkout with spaces");
+  await fsp.mkdir(repo, { recursive: true });
+  assert.equal(spawnSync("git", ["init", "-q", repo]).status, 0);
+  const retry = scriptModel([text("Found the checkout.")]);
+  const resumed = await runAgent(`check out "${repo}"`, result.messages, {
+    cwd: sandbox, baseURL: "http://localhost:11434/v1", disableSubagents: true,
+  });
+  const canonical = await fsp.realpath(repo);
+  assert.equal(resumed.stopReason, "completed");
+  assert.ok(retry.requests[0].messages.some(message => message.role === "system" && message.content.includes(`cwd: ${canonical}`)));
+});
+
 test("Local model prose cannot authorize a file write", async () => {
   const target = path.join(workspace, "prose-write.txt");
   scriptModel([text('write_file({"filePath":"prose-write.txt","content":"unexpected"})')]);
