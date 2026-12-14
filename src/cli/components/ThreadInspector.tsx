@@ -74,6 +74,16 @@ function compactInspectorTarget(raw: string, cwd: string): string {
   return out.replace(/\s+/g, " ").trim();
 }
 
+function cleanBashSummary(cmd: string): string {
+  // Strip shell redirections and trailing head/tail/wc pipes for a clean summary
+  const stripped = cmd
+    .replace(/\s+\d*>&\d+/g, "")
+    .replace(/\s+\d*>\s*\/dev\/null/g, "")
+    .replace(/\s*\|\s*(?:head|tail|wc|sort|uniq)\b[^|]*$/gi, "")
+    .trim();
+  return stripped || cmd.trim();
+}
+
 function summarizeStepTools(tools: ThreadStep[], cwd: string): {
   summary: string;
   failedCount: number;
@@ -89,15 +99,15 @@ function summarizeStepTools(tools: ThreadStep[], cwd: string): {
     const running = isQuiet ? described.item.running : described.card.running;
     const verb = isQuiet ? described.item.verb : described.card.verb;
     const rawTarget = isQuiet ? described.item.target : described.card.target;
-    const shortTarget = compactInspectorTarget(rawTarget || s.name || "", cwd)
-      .replace(/\\/g, "/")
-      .split("/")
-      .pop() || verb;
+    const compacted = compactInspectorTarget(rawTarget || s.name || "", cwd);
+    const shortTarget = verb === "run"
+      ? cleanBashSummary(compacted).slice(0, 28)
+      : compacted.replace(/\\/g, "/").split("/").pop() || verb;
     if (failed) failedCount++;
     if (running && !runningTool) runningTool = `${verb} ${shortTarget}`;
-    if (parts.length < 3) parts.push(`${verb} ${shortTarget}`);
+    if (parts.length < 2) parts.push(`${verb} ${shortTarget}`);
   }
-  const suffix = tools.length > 3 ? ` +${tools.length - 3}` : "";
+  const suffix = tools.length > 2 ? ` +${tools.length - 2}` : "";
   return {
     summary: runningTool ? `${runningTool}…` : `${parts.join(", ")}${suffix}`,
     failedCount,
@@ -524,10 +534,15 @@ function buildActivityRows(
       }
     }
 
-    for (let bIdx = blocks.length - 1; bIdx >= 0; bIdx--) {
+    const RECENT_STEP_LIMIT = 5;
+    const earlierToggleKey = `earlier:${t.id}`;
+    const showAllSteps = blocks.length <= RECENT_STEP_LIMIT || expandedSteps.has(earlierToggleKey);
+    const visibleStartIdx = showAllSteps ? 0 : blocks.length - RECENT_STEP_LIMIT;
+
+    for (let bIdx = blocks.length - 1; bIdx >= visibleStartIdx; bIdx--) {
       const block = blocks[bIdx];
       const isLatestBlock = bIdx === blocks.length - 1;
-      const isLastRenderedBlock = bIdx === 0;
+      const isLastRenderedBlock = bIdx === 0 && showAllSteps;
       const stepToggleKey = block.thinkStepId ? `think:${block.thinkStepId}` : undefined;
       const stepOpen = stepToggleKey
         ? expandedSteps.has(stepToggleKey) || (isLatestBlock && !expandedSteps.has(`collapsed:${stepToggleKey}`))
@@ -545,6 +560,47 @@ function buildActivityRows(
           renderToolRow(toolStep, t, "step", `${childStem}${toolBranch}`);
         });
       }
+    }
+
+    if (!showAllSteps) {
+      const earlierBlocks = blocks.slice(0, visibleStartIdx);
+      const earlierTools = earlierBlocks.reduce((n, b) => n + b.toolSteps.length, 0);
+      const earlierFailed = earlierBlocks.reduce(
+        (n, b) => n + b.toolSteps.filter((s) => s.isError).length,
+        0
+      );
+      const earlierMeta = [
+        `${earlierTools}t`,
+        earlierFailed > 0 ? `${earlierFailed}f` : "",
+      ].filter(Boolean).join(" · ");
+      rows.push({
+        id: `earlier_${t.id}`,
+        turnId: t.id,
+        toggleKey: earlierToggleKey,
+        isSelectable: true,
+        render: (selected, rowWidth) => {
+          const prefix = selected ? "› " : "  ";
+          const label = `▸ ${earlierBlocks.length} earlier steps`;
+          const rightCol = earlierMeta.padStart(Math.max(6, cellWidth(earlierMeta)));
+          const pad = Math.max(1, rowWidth - cellWidth(prefix) - 3 - cellWidth(label) - cellWidth(rightCol));
+          return (
+            <Text wrap="truncate-end">
+              <Text color={selected ? theme.accentBright : theme.muted}>{prefix}</Text>
+              <Text color={theme.borderSubtle}>└─ </Text>
+              <Text color={selected ? theme.accentBright : theme.muted}>{label}</Text>
+              {" ".repeat(pad)}
+              <Text color={earlierFailed > 0 ? theme.error : theme.muted}>{rightCol}</Text>
+            </Text>
+          );
+        },
+        renderDetail: (dw, dh) => (
+          <Lines height={dh}>
+            <Text color={theme.secondary} bold>{earlierBlocks.length} earlier steps</Text>
+            <Text color={theme.borderSubtle}>{"─".repeat(Math.max(16, dw - 2))}</Text>
+            <Text color={theme.muted}>Press Enter or Space to expand all {blocks.length} steps in this turn.</Text>
+          </Lines>
+        ),
+      });
     }
 
     rows.push(blankRow(`turn_sp_${t.id}`));
