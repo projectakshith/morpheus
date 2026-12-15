@@ -19,6 +19,7 @@ import { jwtAttackDriver, JWT_ATTACK_REQUIREMENT } from "./nativeJwtAttack.js";
 import { specImportDriver, SPEC_IMPORT_REQUIREMENT } from "./nativeSpecImport.js";
 import { oobCallbackDriver, OOB_CALLBACK_REQUIREMENT } from "./nativeOobCallback.js";
 import { websocketProbeDriver, WEBSOCKET_PROBE_REQUIREMENT } from "./nativeWebsocketProbe.js";
+import { trafficRecorderDriver, TRAFFIC_RECORD_REQUIREMENT } from "./nativeTrafficRecorder.js";
 
 /**
  * The single place a capability resolves to a driver and a tool requirement.
@@ -101,6 +102,7 @@ const registry: RegisteredDriver[] = [
   { driver: specImportDriver, requirement: SPEC_IMPORT_REQUIREMENT, family: "native" as const },
   { driver: oobCallbackDriver, requirement: OOB_CALLBACK_REQUIREMENT, family: "native" as const },
   { driver: websocketProbeDriver, requirement: WEBSOCKET_PROBE_REQUIREMENT, family: "native" as const },
+  { driver: trafficRecorderDriver, requirement: TRAFFIC_RECORD_REQUIREMENT, family: "native" as const },
   ...PASSIVE_OSINT_DRIVERS.map(driver => ({
     driver,
     requirement: PASSIVE_OSINT_REQUIREMENTS[driver.id] ?? synthesizeRequirement(driver),
