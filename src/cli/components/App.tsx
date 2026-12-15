@@ -13,7 +13,7 @@ import { ThreadInspector, type InspectorTab } from "./ThreadInspector";
 import { buildActivityLines } from "./activity/buildActivityLines";
 import { greetingName } from "../intro/greeting";
 import { InputBox } from "./InputBox";
-import { ModelSelector, AVAILABLE_MODELS, cacheLiveModels, type ModelOption } from "./ModelSelector";
+import { ModelSelector, AVAILABLE_MODELS, type ModelOption } from "./ModelSelector";
 import { SessionSelector } from "./SessionSelector";
 import { SettingsSelector } from "./SettingsSelector";
 import { NeoModal } from "./NeoModal";
@@ -142,7 +142,6 @@ export function App({
         const items = Array.isArray(payload.data) ? payload.data : [];
         const ids = items.map((entry) => entry.id).filter((id): id is string => typeof id === "string");
         if (mounted && items.length > 0) {
-          cacheLiveModels(endpoint, items);
           setAvailableModelIds(ids);
         }
       })
