@@ -21,6 +21,7 @@ import { oobCallbackDriver, OOB_CALLBACK_REQUIREMENT } from "./nativeOobCallback
 import { websocketProbeDriver, WEBSOCKET_PROBE_REQUIREMENT } from "./nativeWebsocketProbe.js";
 import { trafficRecorderDriver, TRAFFIC_RECORD_REQUIREMENT } from "./nativeTrafficRecorder.js";
 import { ssrfProbeDriver, SSRF_PROBE_REQUIREMENT } from "./nativeSsrfProbe.js";
+import { sessionMatrixDriver, SESSION_MATRIX_REQUIREMENT } from "./nativeSessionMatrix.js";
 
 /**
  * The single place a capability resolves to a driver and a tool requirement.
@@ -105,6 +106,7 @@ const registry: RegisteredDriver[] = [
   { driver: websocketProbeDriver, requirement: WEBSOCKET_PROBE_REQUIREMENT, family: "native" as const },
   { driver: trafficRecorderDriver, requirement: TRAFFIC_RECORD_REQUIREMENT, family: "native" as const },
   { driver: ssrfProbeDriver, requirement: SSRF_PROBE_REQUIREMENT, family: "native" as const },
+  { driver: sessionMatrixDriver, requirement: SESSION_MATRIX_REQUIREMENT, family: "native" as const },
   ...PASSIVE_OSINT_DRIVERS.map(driver => ({
     driver,
     requirement: PASSIVE_OSINT_REQUIREMENTS[driver.id] ?? synthesizeRequirement(driver),
