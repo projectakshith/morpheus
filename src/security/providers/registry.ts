@@ -13,6 +13,7 @@ import { jsMiningDriver, JS_MINING_REQUIREMENT } from "./nativeJsMining.js";
 import { graphqlProbeDriver, GRAPHQL_PROBE_REQUIREMENT } from "./nativeGraphql.js";
 import { artifactHuntDriver, ARTIFACT_HUNT_REQUIREMENT } from "./nativeArtifactHunt.js";
 import { paramMiningDriver, PARAM_MINING_REQUIREMENT } from "./nativeParamMining.js";
+import { PASSIVE_OSINT_DRIVERS, PASSIVE_OSINT_REQUIREMENTS } from "./nativePassiveOsint.js";
 
 /**
  * The single place a capability resolves to a driver and a tool requirement.
@@ -90,6 +91,11 @@ const registry: RegisteredDriver[] = [
   { driver: graphqlProbeDriver, requirement: GRAPHQL_PROBE_REQUIREMENT, family: "native" as const },
   { driver: artifactHuntDriver, requirement: ARTIFACT_HUNT_REQUIREMENT, family: "native" as const },
   { driver: paramMiningDriver, requirement: PARAM_MINING_REQUIREMENT, family: "native" as const },
+  ...PASSIVE_OSINT_DRIVERS.map(driver => ({
+    driver,
+    requirement: PASSIVE_OSINT_REQUIREMENTS[driver.id] ?? synthesizeRequirement(driver),
+    family: "native" as const,
+  })),
 ];
 
 const byCapability = new Map<string, RegisteredDriver[]>();
