@@ -7,6 +7,57 @@ import { commitFileSnapshot } from "../utils/atomicFile";
 import { loadEngagement } from "./engagement";
 import { sanitizePromptValue } from "./securityPrompt";
 import { buildSecurityReport, type ReportFormat } from "../security/report";
+import { SQLiteEvidenceStore, defaultEvidenceDbPath } from "../security/evidence/db";
+
+/**
+ * Mirrors security-state cases into durable ledger intents (idempotent by
+ * externalRef `case:<id>`): planned→open, running/blocked→claimed,
+ * confirmed/rejected→concluded with the case's observed text and evidence.
+ * Terminal intents are never rewritten. Called after every ledger save from
+ * the security_state tool, so the SQLite blackboard and the JSON state move
+ * together instead of existing as parallel test-only structures.
+ */
+export async function syncCasesToLedger(state: SecurityState, cwd: string = process.cwd()): Promise<{ synced: number }> {
+  const store = new SQLiteEvidenceStore(defaultEvidenceDbPath(cwd));
+  store.initSync();
+  let synced = 0;
+  try {
+    for (const securityCase of state.cases) {
+      const externalRef = `case:${securityCase.id}`;
+      let intent = store.findIntentByExternalRef(state.engagementId, externalRef);
+      if (!intent) {
+        const id = store.createIntent({
+          engagementId: state.engagementId,
+          asset: securityCase.asset,
+          method: securityCase.method || undefined,
+          path: securityCase.path || undefined,
+          hypothesis: securityCase.hypothesis,
+          evidenceRefs: securityCase.evidenceRefs,
+          externalRef,
+        });
+        intent = store.getIntent(id);
+        if (!intent || intent.id === undefined) continue;
+      }
+      if (intent.status === "concluded" || intent.status === "abandoned") {
+        synced += 1;
+        continue;
+      }
+      if (securityCase.status === "running" || securityCase.status === "blocked") {
+        if (intent.status === "open") {
+          store.claimIntent(intent.id!, securityCase.identity || "security_state");
+        }
+      } else if (securityCase.status === "confirmed") {
+        store.concludeIntent(intent.id!, securityCase.observed || securityCase.hypothesis, securityCase.evidenceRefs);
+      } else if (securityCase.status === "rejected") {
+        store.concludeIntent(intent.id!, `rejected: ${securityCase.observed || securityCase.hypothesis}`, securityCase.evidenceRefs);
+      }
+      synced += 1;
+    }
+  } finally {
+    store.close();
+  }
+  return { synced };
+}
 
 export const SECURITY_CASE_STATUSES = ["planned", "running", "confirmed", "rejected", "blocked"] as const;
 export type SecurityCaseStatus = (typeof SECURITY_CASE_STATUSES)[number];
@@ -642,9 +693,20 @@ export function createSecurityStateTool(onState?: (state: SecurityState) => void
         }
         const filePath = await saveSecurityState(state, cwd, state.revision - 1);
         onState?.(state);
+        let ledgerNote = "";
+        let ledgerSynced: number | undefined;
+        let ledgerError: string | undefined;
+        try {
+          const synced = await syncCasesToLedger(state, cwd);
+          ledgerSynced = synced.synced;
+          ledgerNote = `\nledger: synced ${synced.synced} case intent(s)`;
+        } catch (ledgerFailure) {
+          ledgerError = formatError(ledgerFailure);
+          ledgerNote = `\nledger sync failed: ${ledgerError}`;
+        }
         return {
-          output: `${formatSecurityStateBlock(state, true)}\nstate file: ${path.relative(cwd, filePath)}`,
-          metadata: { revision: state.revision, cases: state.cases.length, findings: state.findings.length, evidenceRefs: state.cases.reduce((sum, item) => sum + item.evidenceRefs.length, 0) },
+          output: `${formatSecurityStateBlock(state, true)}\nstate file: ${path.relative(cwd, filePath)}${ledgerNote}`,
+          metadata: { revision: state.revision, cases: state.cases.length, findings: state.findings.length, evidenceRefs: state.cases.reduce((sum, item) => sum + item.evidenceRefs.length, 0), ...(ledgerSynced !== undefined ? { ledgerSynced } : {}), ...(ledgerError ? { ledgerError } : {}) },
         };
       } catch (error) {
         return `Error: ${formatError(error)}`;

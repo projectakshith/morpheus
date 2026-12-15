@@ -73,6 +73,7 @@ export class SQLiteEvidenceStore {
         worker TEXT,
         evidence_refs TEXT NOT NULL DEFAULT '[]',
         conclusion TEXT,
+        external_ref TEXT,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL,
         concluded_at INTEGER
@@ -88,6 +89,16 @@ export class SQLiteEvidenceStore {
         updated_at INTEGER NOT NULL,
         PRIMARY KEY (engagement_id, surface, risk_class)
       );
+    `);
+    // Migration for databases created before external_ref existed: add the
+    // column in place so case->intent sync works on old evidence files too.
+    const intentColumns = this.db.prepare(`PRAGMA table_info(intents)`).all() as unknown as Array<{ name: string }>;
+    if (!intentColumns.some(column => column.name === "external_ref")) {
+      this.db.exec(`ALTER TABLE intents ADD COLUMN external_ref TEXT`);
+    }
+    this.db.exec(`
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_intents_external_ref
+      ON intents(engagement_id, external_ref) WHERE external_ref IS NOT NULL;
     `);
   }
 
@@ -170,23 +181,32 @@ export class SQLiteEvidenceStore {
     hypothesis: string;
     worker?: string;
     evidenceRefs?: string[];
+    externalRef?: string;
   }): number {
     const now = Date.now();
     const result = this.requireDb().prepare(`
-      INSERT INTO intents (engagement_id, asset, method, path, hypothesis, status, worker, evidence_refs, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO intents (engagement_id, asset, method, path, hypothesis, status, worker, evidence_refs, external_ref, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       record.engagementId, record.asset, record.method ?? null, record.path ?? null,
       record.hypothesis, record.worker ? "claimed" : "open", record.worker ?? null,
-      JSON.stringify(record.evidenceRefs ?? []), now, now,
+      JSON.stringify(record.evidenceRefs ?? []), record.externalRef ?? null, now, now,
     );
     return Number(result.lastInsertRowid);
+  }
+
+  /** Finds the intent synced from a caller-owned key, if one was recorded. */
+  public findIntentByExternalRef(engagementId: string, externalRef: string): IntentRecord | undefined {
+    const row = this.requireDb().prepare(`
+      SELECT id FROM intents WHERE engagement_id = ? AND external_ref = ?
+    `).get(engagementId, externalRef) as unknown as { id: number } | undefined;
+    return row ? this.intentRow(Number(row.id)) : undefined;
   }
 
   private intentRow(id: number): IntentRecord | undefined {
     const row = this.requireDb().prepare(`
       SELECT id, engagement_id AS engagementId, asset, method, path, hypothesis, status, worker,
-             evidence_refs AS evidenceRefsRaw, conclusion, created_at AS createdAt, updated_at AS updatedAt, concluded_at AS concludedAt
+             evidence_refs AS evidenceRefsRaw, conclusion, external_ref AS externalRef, created_at AS createdAt, updated_at AS updatedAt, concluded_at AS concludedAt
       FROM intents WHERE id = ?
     `).get(id) as unknown as (Record<string, unknown> & { status: string }) | undefined;
     if (!row) return undefined;
@@ -201,6 +221,7 @@ export class SQLiteEvidenceStore {
       worker: typeof row.worker === "string" ? row.worker : undefined,
       evidenceRefs: parseEvidenceRefs(row.evidenceRefsRaw),
       conclusion: typeof row.conclusion === "string" ? row.conclusion : undefined,
+      externalRef: typeof row.externalRef === "string" ? row.externalRef : undefined,
       createdAt: Number(row.createdAt),
       updatedAt: Number(row.updatedAt),
       concludedAt: typeof row.concludedAt === "number" ? row.concludedAt : undefined,
@@ -324,6 +345,8 @@ export interface IntentRecord {
   worker?: string;
   evidenceRefs: string[];
   conclusion?: string;
+  /** Caller-owned stable key (e.g. `case:CASE-1`) for idempotent sync. */
+  externalRef?: string;
   createdAt: number;
   updatedAt: number;
   concludedAt?: number;

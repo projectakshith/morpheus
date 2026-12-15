@@ -6,6 +6,8 @@ import {
   type ReconExecutionDeps,
 } from "../security/runtime/reconExecutor";
 import { registeredDrivers, type RegisteredDriver } from "../security/providers/registry";
+import { loadEngagement } from "../core/engagement";
+import { SQLiteEvidenceStore, defaultEvidenceDbPath } from "../security/evidence/db";
 import {
   availablePackageManagers,
   checkToolVersion,
@@ -173,6 +175,68 @@ export interface ProviderToolOptions {
   families?: ReadonlyArray<RegisteredDriver["family"]>;
 }
 
+/**
+ * Records a finished provider execution into the durable SQLite ledger:
+ * one fact per observation (bounded text, source = provider id, evidence
+ * ref = the execution's evidence path) and machine-provenance coverage
+ * rows (attempted → gap → covered, in that overwrite order). No-op when
+ * there is no armed engagement for the cwd or the run did not produce
+ * results. This is what makes coverageFrontier/listFacts production data
+ * instead of test-only structures.
+ */
+export async function recordExecutionInLedger(
+  execution: ReconExecution,
+  cwd: string,
+): Promise<{ ledgerFacts: number; ledgerCoverage: number } | null> {
+  if (execution.status !== "success" && execution.status !== "partial") return null;
+  const engagement = await loadEngagement(cwd);
+  if (!engagement) return null;
+
+  const store = new SQLiteEvidenceStore(defaultEvidenceDbPath(cwd));
+  store.initSync();
+  try {
+    let ledgerFacts = 0;
+    for (const item of execution.observations.slice(0, 200)) {
+      let attributes = "";
+      try {
+        attributes = JSON.stringify(item.attributes) ?? "";
+      } catch {
+        attributes = "";
+      }
+      store.addFact({
+        engagementId: engagement.id,
+        kind: item.kind,
+        subject: item.target,
+        text: `${item.kind} ${attributes.slice(0, 400)}`.trim(),
+        source: execution.provider.id,
+        evidenceRef: execution.evidencePath,
+      });
+      ledgerFacts += 1;
+    }
+
+    let ledgerCoverage = 0;
+    const writeCoverage = (targets: readonly string[], status: "attempted" | "gap" | "covered") => {
+      for (const surface of targets) {
+        store.upsertCoverage({
+          engagementId: engagement.id,
+          surface,
+          riskClass: execution.capability,
+          status,
+          provenance: "machine",
+          detail: execution.invocationId,
+        });
+        ledgerCoverage += 1;
+      }
+    };
+    writeCoverage(execution.coverage.attempted, "attempted");
+    writeCoverage(execution.coverage.unresolved, "gap");
+    writeCoverage(execution.coverage.completed, "covered");
+    return { ledgerFacts, ledgerCoverage };
+  } finally {
+    store.close();
+  }
+}
+
 /** Builds one tool per registered capability. */
 export function createProviderTools(options: ProviderToolOptions = {}): Record<string, ToolDefinition> {
   const tools: Record<string, ToolDefinition> = {};
@@ -191,14 +255,22 @@ export function createProviderTools(options: ProviderToolOptions = {}): Record<s
       execute: async (args, cwd, signal, invocation) => {
         const invocationId = invocation?.invocationId
           ?? `${entry.family}-${createHash("sha256").update(`${name}:${JSON.stringify(args)}:${Date.now()}`).digest("hex").slice(0, 16)}`;
+        const executionCwd = options.cwd ?? cwd ?? process.cwd();
         const execution = await executeReconCapability({
           capability: entry.driver.capability,
           providerId: entry.driver.id,
           arguments: args,
           invocationId,
-          cwd: options.cwd ?? cwd ?? process.cwd(),
+          cwd: executionCwd,
           ...(signal ? { signal } : {}),
         }, options.deps);
+        let ledgerMeta: { ledgerFacts: number; ledgerCoverage: number } | null = null;
+        let ledgerError: string | undefined;
+        try {
+          ledgerMeta = await recordExecutionInLedger(execution, executionCwd);
+        } catch (ledgerFailure) {
+          ledgerError = (ledgerFailure instanceof Error ? ledgerFailure.message : String(ledgerFailure)).slice(0, 300);
+        }
         return {
           output: render(execution),
           status: toolStatus(execution),
@@ -210,6 +282,8 @@ export function createProviderTools(options: ProviderToolOptions = {}): Record<s
             coverage: execution.coverage,
             artifacts: execution.artifacts,
             evidencePath: execution.evidencePath,
+            ...(ledgerMeta ? ledgerMeta : {}),
+            ...(ledgerError ? { ledgerError } : {}),
             ...(execution.installPlan ? { installPlan: execution.installPlan } : {}),
           },
         };
