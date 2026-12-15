@@ -94,6 +94,10 @@ export interface NativeEgressRequest {
   timeoutMs: number;
   maxBodyBytes: number;
   signal?: AbortSignal;
+  /** Optional request body (POST probes). Bound and capped by the transport. */
+  body?: string;
+  /** Optional extra request headers. Values are never persisted by providers. */
+  headers?: Record<string, string>;
 }
 
 export interface NativeEgressResponse {

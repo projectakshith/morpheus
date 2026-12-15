@@ -501,6 +501,8 @@ export async function executeReconCapability(
               method: input.method,
               timeoutMs: input.timeoutMs,
               maxBodyBytes: input.maxBodyBytes,
+              ...(input.body !== undefined ? { body: input.body } : {}),
+              ...(input.headers ? { headers: input.headers } : {}),
             },
             {
               binding: egressDispatch!.binding,
