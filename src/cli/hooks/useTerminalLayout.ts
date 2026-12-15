@@ -29,13 +29,9 @@ export function useTerminalLayout(_isThinking: boolean = false): TerminalLayout 
   const rawRows = rows || process.stdout.rows || 24;
   // Ink 7 unconditionally clears the entire terminal on win32 when outputHeight >= rows.
   const frameHeight = process.platform === "win32" ? Math.max(12, rawRows - 1) : rawRows;
-  // Full-bleed frame: no inset padding. Ink does not reliably paint
-  // background into padding/blank cells, so on transparent terminals
-  // (e.g. Ghostty with blur) inset padding shows the desktop through.
-  // The root box paints theme.bg over the whole frame instead.
-  const paddingX = 0;
-  const paddingTop = 0;
-  const paddingBottom = 0;
+  const paddingX = frameWidth >= 60 ? 2 : frameWidth >= 40 ? 1 : 0;
+  const paddingTop = frameHeight >= 16 ? 1 : 0;
+  const paddingBottom = paddingTop;
   const terminalWidth = frameWidth - paddingX * 2;
   const terminalHeight = frameHeight - paddingTop - paddingBottom;
 
