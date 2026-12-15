@@ -138,6 +138,7 @@ export function buildFullScreenIntro(
 ): FeedLine[] {
   const W = Math.max(20, width);
   const H = Math.max(8, height);
+  const bgRgb = hexToRgb(theme.bg);
 
   const rainProgress = greetName ? Math.max(0, (progress - RAIN_START) / (1 - RAIN_START)) : progress;
 
@@ -256,9 +257,17 @@ export function buildFullScreenIntro(
           Math.sin(x * 0.11 - y * 0.15) * 0.04;
         const grain = fastNoise(x, y + (tick & 7)) - 0.5;
         const localT = Math.max(0, Math.min(1, t + wave));
-        const [r, g, b] = getHeroColor(localT);
+        const [hr, hg, hb] = getHeroColor(localT);
 
-        const noiseAmp = 14 * Math.sin(t * Math.PI);
+        // Blend the hero gradient into the frame background at the top and
+        // bottom edges (by row) so the art fades into theme.bg instead of
+        // sitting on a hard-edged band that clashes with the surrounding UI.
+        const edgeFade = smoothstep(Math.min(1, Math.min(t, 1 - t) / 0.28));
+        const r = bgRgb[0] + (hr - bgRgb[0]) * edgeFade;
+        const g = bgRgb[1] + (hg - bgRgb[1]) * edgeFade;
+        const b = bgRgb[2] + (hb - bgRgb[2]) * edgeFade;
+
+        const noiseAmp = 5 * Math.sin(t * Math.PI) * edgeFade;
         const gr = clampColor(r + grain * noiseAmp);
         const gg = clampColor(g + grain * noiseAmp);
         const gb = clampColor(b + grain * noiseAmp);
@@ -289,9 +298,9 @@ export function buildFullScreenIntro(
         } else {
           const charIdx = Math.floor(Math.abs(grain) * HERO_DITHERS.length) % HERO_DITHERS.length;
           ch = t < 0.72 ? HERO_DITHERS[charIdx] : " ";
-          const fgr = clampColor(gr + 26);
-          const fgg = clampColor(gg + 20);
-          const fgb = clampColor(gb + 14);
+          const fgr = clampColor(gr + 26 * edgeFade);
+          const fgg = clampColor(gg + 20 * edgeFade);
+          const fgb = clampColor(gb + 14 * edgeFade);
           fgCode = `\x1b[38;2;${fgr};${fgg};${fgb}m`;
         }
       } else if (dist >= 0) {
@@ -318,7 +327,7 @@ export function buildFullScreenIntro(
           }
         }
       } else {
-        bgCode = "\x1b[48;2;22;20;21m";
+        bgCode = `\x1b[48;2;${bgRgb[0]};${bgRgb[1]};${bgRgb[2]}m`;
         const letter = greet.get(`${x},${y}`);
         if (letter) {
           const swallowing = dist > -3 || !letter.settled;
@@ -338,7 +347,7 @@ export function buildFullScreenIntro(
             fgCode = "\x1b[38;2;85;110;80m";
           }
         } else {
-          fgCode = "\x1b[38;2;22;20;21m";
+          fgCode = `\x1b[38;2;${bgRgb[0]};${bgRgb[1]};${bgRgb[2]}m`;
           ch = " ";
         }
       }
