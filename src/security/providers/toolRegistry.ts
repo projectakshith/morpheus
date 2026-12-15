@@ -162,7 +162,7 @@ export function findOnPath(executables: readonly string[], env: NodeJS.ProcessEn
     return entry.startsWith("~") ? path.join(home, entry.slice(1)) : entry;
   });
   const extra = process.platform === "darwin"
-    ? ["/opt/homebrew/bin", "/usr/local/bin", "/opt/homebrew/sbin"]
+    ? ["/opt/homebrew/bin", "/usr/local/bin", "/opt/homebrew/sbin", "/Applications"]
     : process.platform === "linux"
       ? ["/usr/local/bin", "/usr/bin", "/snap/bin"]
       : [];

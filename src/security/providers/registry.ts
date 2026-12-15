@@ -22,6 +22,7 @@ import { websocketProbeDriver, WEBSOCKET_PROBE_REQUIREMENT } from "./nativeWebso
 import { trafficRecorderDriver, TRAFFIC_RECORD_REQUIREMENT } from "./nativeTrafficRecorder.js";
 import { ssrfProbeDriver, SSRF_PROBE_REQUIREMENT } from "./nativeSsrfProbe.js";
 import { sessionMatrixDriver, SESSION_MATRIX_REQUIREMENT } from "./nativeSessionMatrix.js";
+import { BROWSER_DRIVERS, BROWSER_TOOL_REQUIREMENTS } from "./browserDrivers.js";
 
 /**
  * The single place a capability resolves to a driver and a tool requirement.
@@ -35,7 +36,7 @@ export interface RegisteredDriver {
   driver: ProviderDriver;
   requirement: ToolRequirement;
   /** Provider family, used only for reporting and diagnostics. */
-  family: "recon" | "android" | "source" | "supplychain" | "appsec" | "tlsapi" | "native" | "other";
+  family: "recon" | "android" | "source" | "supplychain" | "appsec" | "tlsapi" | "native" | "browser" | "other";
 }
 
 const POSITIVE_KINDS: Readonly<Record<string, readonly string[]>> = {
@@ -107,6 +108,11 @@ const registry: RegisteredDriver[] = [
   { driver: trafficRecorderDriver, requirement: TRAFFIC_RECORD_REQUIREMENT, family: "native" as const },
   { driver: ssrfProbeDriver, requirement: SSRF_PROBE_REQUIREMENT, family: "native" as const },
   { driver: sessionMatrixDriver, requirement: SESSION_MATRIX_REQUIREMENT, family: "native" as const },
+  ...BROWSER_DRIVERS.map(driver => ({
+    driver,
+    requirement: BROWSER_TOOL_REQUIREMENTS[driver.id] ?? synthesizeRequirement(driver),
+    family: "browser" as const,
+  })),
   ...PASSIVE_OSINT_DRIVERS.map(driver => ({
     driver,
     requirement: PASSIVE_OSINT_REQUIREMENTS[driver.id] ?? synthesizeRequirement(driver),
