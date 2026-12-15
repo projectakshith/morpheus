@@ -268,9 +268,21 @@ export class AttackCommand implements CommandHandler {
           : finding.status === "candidate" || finding.status === "needs-validation"
             ? "potential"
             : null;
-        if (!folder) continue;
         const slug = finding.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60) || "finding";
-        const file = path.join(workspace.dir, "vulns", folder, `${finding.id}-${slug}.md`);
+        const file = folder ? path.join(workspace.dir, "vulns", folder, `${finding.id}-${slug}.md`) : null;
+        // Promotion/demotion cleanup: a finding that moved between
+        // potential/ and confirmed/ (or stopped qualifying) must not leave
+        // its previous document behind alongside the new one.
+        for (const dirName of ["confirmed", "potential"]) {
+          const dir = path.join(workspace.dir, "vulns", dirName);
+          const entries = await fs.readdir(dir).catch(() => [] as string[]);
+          for (const entry of entries) {
+            if (!entry.startsWith(`${finding.id}-`)) continue;
+            const candidate = path.join(dir, entry);
+            if (candidate !== file) await fs.rm(candidate, { force: true });
+          }
+        }
+        if (!folder || !file) continue;
         await fs.mkdir(path.dirname(file), { recursive: true });
         await fs.writeFile(file, [
           `# ${finding.title}`,

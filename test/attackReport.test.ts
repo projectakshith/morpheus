@@ -137,3 +137,43 @@ test("/attack report uses the new engine: correct counts, dedup, per-status docs
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+test("promoting a finding moves its document: the stale potential copy is removed on regeneration", async () => {
+  deactivateSecuritySession();
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "morpheus-attack-promote-"));
+  try {
+    const engagement = createEngagement({
+      target: "example.edu",
+      authorizedBy: "ENG-1",
+      allowedHosts: ["example.edu"],
+      allowPrivateTargets: true,
+    }, NOW);
+    await saveEngagement(engagement, dir);
+    await saveSecurityState(fixtureState(engagement.id), dir, 0);
+
+    const { ctx, threads } = makeCtx(dir);
+    assert.equal(await attackCommand.execute("/attack report", ctx), true);
+    const workspaceDir = path.dirname(/Report written: (.+)/.exec(threads[0].response)![1].trim());
+    const vulnsDir = path.join(workspaceDir, "vulns");
+    const listDocs = async (folder: string) =>
+      (await fs.readdir(path.join(vulnsDir, folder)).catch(() => [] as string[])).filter(name => name.startsWith("FIND-C-"));
+
+    assert.equal((await listDocs("potential")).length, 1, "FIND-C starts as a potential doc");
+    assert.equal((await listDocs("confirmed")).length, 0);
+
+    // Promote FIND-C to confirmed and regenerate.
+    const promoted = fixtureState(engagement.id);
+    promoted.revision = 2;
+    promoted.findings = promoted.findings.map(f => f.id === "FIND-C" ? { ...f, status: "confirmed" as const, evidenceRefs: ["evidence/inv1-access.log"], rationale: "second identity read returned 200 with owner body" } : f);
+    await saveSecurityState(promoted, dir, 1);
+
+    threads.splice(0, threads.length);
+    assert.equal(await attackCommand.execute("/attack report", ctx), true);
+
+    assert.equal((await listDocs("potential")).length, 0, "stale potential doc removed after promotion");
+    assert.equal((await listDocs("confirmed")).length, 1, "exactly one FIND-C doc, now under confirmed");
+  } finally {
+    deactivateSecuritySession();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
