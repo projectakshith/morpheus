@@ -1,5 +1,17 @@
 import { createHash } from "node:crypto";
 import type { SecurityFinding, SecurityState } from "../core/securityState";
+import type { CoverageRow, FactRecord, IntentRecord } from "./evidence/db";
+
+/** Snapshot of the durable SQLite ledger, when the caller loaded one. */
+export interface LedgerSnapshot {
+  facts: FactRecord[];
+  coverage: CoverageRow[];
+  intents: IntentRecord[];
+}
+
+export interface BuildReportOptions {
+  ledger?: LedgerSnapshot;
+}
 
 /**
  * Deterministic security report builder.
@@ -103,6 +115,48 @@ export function dedupeFindings(findings: readonly SecurityFinding[]): DedupedFin
 
 const CONFIRMED_STATUSES = new Set(["confirmed", "retest-passed", "remediated"]);
 
+/** True for finding statuses that count as confirmed results in reports. */
+export function isConfirmedReportStatus(status: string): boolean {
+  return CONFIRMED_STATUSES.has(status);
+}
+
+/** Markdown appendix describing the durable ledger state at report time. */
+function ledgerSectionMarkdown(ledger: LedgerSnapshot): string {
+  const frontier = ledger.coverage.filter(row => row.status === "gap" || row.status === "unexamined");
+  const openIntents = ledger.intents.filter(intent => intent.status === "open" || intent.status === "claimed");
+  const recentFacts = ledger.facts.slice(-10);
+  const bullet = (items: string[], empty: string, cap = 20): string => {
+    if (items.length === 0) return empty;
+    const shown = items.slice(0, cap);
+    const more = items.length > shown.length ? `\n- …and ${items.length - shown.length} more` : "";
+    return `${shown.join("\n")}${more}`;
+  };
+  return [
+    "## Durable ledger",
+    "",
+    `Facts recorded: ${ledger.facts.length}`,
+    "",
+    bullet(
+      recentFacts.map(fact => `- [${fact.kind}] ${fact.subject}: ${fact.text.slice(0, 200)}`),
+      "No facts recorded.",
+    ),
+    "",
+    `Coverage frontier (gap/unexamined): ${frontier.length}`,
+    "",
+    bullet(
+      frontier.map(row => `- ${row.surface} [${row.riskClass}] ${row.status} (${row.provenance})`),
+      "Frontier empty — every recorded cell is attempted or covered.",
+    ),
+    "",
+    `Open intents: ${openIntents.length}`,
+    "",
+    bullet(
+      openIntents.map(intent => `- #${intent.id} ${intent.asset} — ${intent.hypothesis}`),
+      "No open intents.",
+    ),
+  ].join("\n");
+}
+
 function bySeverityThenTitle(a: SecurityFinding, b: SecurityFinding): number {
   return severityRank(a) - severityRank(b) || a.title.localeCompare(b.title);
 }
@@ -133,6 +187,7 @@ function buildMarkdown(state: SecurityState, sections: {
   candidates: SecurityFinding[];
   rejected: SecurityFinding[];
   duplicates: SecurityFinding[];
+  ledger?: LedgerSnapshot;
 }, generatedAt: Date): string {
   // Counts describe the deduplicated set actually rendered below, so the
   // summary can never disagree with the sections (e.g. "confirmed: 1"
@@ -171,6 +226,7 @@ function buildMarkdown(state: SecurityState, sections: {
     "## Coverage",
     "",
     ...(state.coverage.length ? [state.coverage.map(item => `- ${item}`).join("\n")] : ["No coverage recorded; unexamined areas are unknown, not clean."]),
+    ...(sections.ledger ? ["", ledgerSectionMarkdown(sections.ledger)] : []),
     "",
     "## Next steps",
     "",
@@ -243,7 +299,7 @@ function sarifPrecision(status: string): string {
   return "low";
 }
 
-function buildSarif(state: SecurityState, unique: readonly SecurityFinding[]): string {
+function buildSarif(state: SecurityState, unique: readonly SecurityFinding[], ledger?: LedgerSnapshot): string {
   const reportable = unique.filter(f => f.status !== "rejected");
   const ruleIds = [...new Set(reportable.map(f => `morpheus/${f.status}`))].sort();
   const artifactUris = [...new Set(reportable.map(f => sarifLocationFor(f).uri))].sort();
@@ -294,6 +350,11 @@ function buildSarif(state: SecurityState, unique: readonly SecurityFinding[]): s
         properties: {
           engagementId: state.engagementId,
           totalFindingsRecorded: state.findings.length,
+          ...(ledger ? {
+            ledgerFactCount: ledger.facts.length,
+            ledgerFrontierCount: ledger.coverage.filter(row => row.status === "gap" || row.status === "unexamined").length,
+            ledgerOpenIntents: ledger.intents.filter(intent => intent.status === "open" || intent.status === "claimed").length,
+          } : {}),
         },
       },
     ],
@@ -301,7 +362,7 @@ function buildSarif(state: SecurityState, unique: readonly SecurityFinding[]): s
   return `${JSON.stringify(sarif, null, 2)}\n`;
 }
 
-function buildJson(state: SecurityState, unique: readonly SecurityFinding[], duplicates: readonly SecurityFinding[], generatedAt: Date): string {
+function buildJson(state: SecurityState, unique: readonly SecurityFinding[], duplicates: readonly SecurityFinding[], generatedAt: Date, ledger?: LedgerSnapshot): string {
   const payload = {
     engagementId: state.engagementId,
     objective: state.objective,
@@ -315,6 +376,25 @@ function buildJson(state: SecurityState, unique: readonly SecurityFinding[], dup
       dedupKey: findingDedupKey(finding),
     })),
     duplicatesCollapsed: duplicates.map(f => ({ id: f.id, title: f.title, dedupKey: findingDedupKey(f) })),
+    ...(ledger ? {
+      ledger: {
+        factCount: ledger.facts.length,
+        facts: ledger.facts.slice(-50).map(fact => ({
+          kind: fact.kind,
+          subject: fact.subject,
+          text: fact.text,
+          source: fact.source ?? null,
+          evidenceRef: fact.evidenceRef ?? null,
+          timestamp: fact.timestamp ?? null,
+        })),
+        coverageFrontier: ledger.coverage
+          .filter(row => row.status === "gap" || row.status === "unexamined")
+          .map(row => ({ surface: row.surface, riskClass: row.riskClass, status: row.status, provenance: row.provenance })),
+        openIntents: ledger.intents
+          .filter(intent => intent.status === "open" || intent.status === "claimed")
+          .map(intent => ({ id: intent.id ?? null, asset: intent.asset, hypothesis: intent.hypothesis, status: intent.status })),
+      },
+    } : {}),
     counts: {
       byStatus: Object.fromEntries([...countBy(unique, f => f.status).entries()].sort()),
       bySeverity: Object.fromEntries([...countBy(unique, f => normalizeSeverity(f.severity)).entries()].sort()),
@@ -325,7 +405,7 @@ function buildJson(state: SecurityState, unique: readonly SecurityFinding[], dup
 }
 
 /** Builds all three report formats from one ledger snapshot. */
-export function buildSecurityReport(state: SecurityState, generatedAt: Date = new Date()): SecurityReport {
+export function buildSecurityReport(state: SecurityState, generatedAt: Date = new Date(), options: BuildReportOptions = {}): SecurityReport {
   const { unique, duplicates } = dedupeFindings(state.findings);
   const sorted = [...unique].sort(bySeverityThenTitle);
   const sections = {
@@ -334,10 +414,11 @@ export function buildSecurityReport(state: SecurityState, generatedAt: Date = ne
     candidates: sorted.filter(f => f.status === "candidate" || f.status === "needs-validation"),
     rejected: sorted.filter(f => f.status === "rejected" || f.status === "inconclusive"),
     duplicates,
+    ledger: options.ledger,
   };
   return {
     markdown: buildMarkdown(state, sections, generatedAt),
-    sarif: buildSarif(state, sorted),
-    json: buildJson(state, sorted, duplicates, generatedAt),
+    sarif: buildSarif(state, sorted, options.ledger),
+    json: buildJson(state, sorted, duplicates, generatedAt, options.ledger),
   };
 }

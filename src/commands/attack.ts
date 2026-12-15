@@ -16,6 +16,8 @@ import {
   setSecuritySession,
 } from "../core/securitySession";
 import { loadSecurityState } from "../core/securityState";
+import { buildSecurityReport, dedupeFindings, isConfirmedReportStatus, type LedgerSnapshot } from "../security/report";
+import { SQLiteEvidenceStore, defaultEvidenceDbPath } from "../security/evidence/db";
 import { ensureEngagementWorkspace } from "../core/workspace";
 import { readPlaybook, chapters, domains } from "../security/playbooks/index";
 import { formatError } from "../utils/errors";
@@ -219,39 +221,56 @@ export class AttackCommand implements CommandHandler {
         return true;
       }
       const state = await loadSecurityState(engagement.id, cwd);
-      const lines = [
+      // Durable ledger snapshot, when an evidence database already exists for
+      // this workspace. Reporting never creates one just to read it.
+      let ledger: LedgerSnapshot | undefined;
+      const dbPath = defaultEvidenceDbPath(cwd);
+      try {
+        await fs.access(dbPath);
+        const store = new SQLiteEvidenceStore(dbPath);
+        store.initSync();
+        try {
+          ledger = {
+            facts: store.listFacts(engagement.id, 200),
+            coverage: store.listCoverage(engagement.id),
+            intents: store.listIntents(engagement.id),
+          };
+        } finally {
+          store.close();
+        }
+      } catch {
+        ledger = undefined;
+      }
+      const generatedAt = new Date();
+      const report = buildSecurityReport(state, generatedAt, ledger ? { ledger } : {});
+      const header = [
         `# Security Assessment Report: ${engagement.target}`,
-        `**Authorization:** ${engagement.authorizedBy} | **Generated:** ${new Date().toISOString()}`,
+        `**Authorization:** ${engagement.authorizedBy} | **Generated:** ${generatedAt.toISOString()}`,
         `**Allowed Scope:** ${engagement.allowedHosts.join(", ")} (${engagement.allowedMethods.join(", ")})`,
         "",
-        "## Executive Summary",
-        `Objective: ${state.objective || "General attack surface assessment and vulnerability discovery"}`,
-        `Coverage: ${state.coverage.length} routes/operations tested.`,
-        `Findings: ${state.findings.length} confirmed issues.`,
-        "",
-        "## Findings Ledger",
-      ];
-      if (state.findings.length === 0) {
-        lines.push("- No confirmed findings recorded in the active ledger.");
-      } else {
-        for (const f of state.findings) {
-          lines.push(`- **[${f.severity ?? "UNKNOWN"}] ${f.title}** (${f.status})`);
-          if (f.evidenceRefs.length) lines.push(`  - Evidence: ${f.evidenceRefs.join(", ")}`);
-        }
-      }
-      lines.push("", "## Test Cases Evaluated");
-      for (const c of state.cases) {
-        lines.push(`- **${c.id} [${c.status}]**: ${c.hypothesis} on \`${c.method} ${c.path || c.asset}\` (observed: ${c.observed || "inconclusive"})`);
-      }
+      ].join("\n");
+      const markdownDoc = `${header}\n${report.markdown}`;
       const workspace = await ensureEngagementWorkspace(engagement);
       const reportPath = path.join(workspace.dir, "report.md");
-      await fs.writeFile(reportPath, `${lines.join("\n")}\n`, { encoding: "utf8", mode: 0o600 });
+      const sarifPath = path.join(workspace.dir, "report.sarif");
+      const jsonPath = path.join(workspace.dir, "report.json");
+      await fs.writeFile(reportPath, markdownDoc, { encoding: "utf8", mode: 0o600 });
+      await fs.writeFile(sarifPath, report.sarif, { encoding: "utf8", mode: 0o600 });
+      await fs.writeFile(jsonPath, report.json, { encoding: "utf8", mode: 0o600 });
       /* One document per finding, written as it is confirmed, in the folder the
-       * operator actually triages from. */
+       * operator actually triages from. Only deduplicated winners get a doc:
+       * confirmed-family in vulns/confirmed/, candidates in vulns/potential/. */
+      const { unique } = dedupeFindings(state.findings);
       const written: string[] = [];
-      for (const finding of state.findings) {
+      for (const finding of unique) {
+        const folder = isConfirmedReportStatus(finding.status)
+          ? "confirmed"
+          : finding.status === "candidate" || finding.status === "needs-validation"
+            ? "potential"
+            : null;
+        if (!folder) continue;
         const slug = finding.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60) || "finding";
-        const file = path.join(workspace.dir, "vulns", "confirmed", `${finding.id}-${slug}.md`);
+        const file = path.join(workspace.dir, "vulns", folder, `${finding.id}-${slug}.md`);
         await fs.mkdir(path.dirname(file), { recursive: true });
         await fs.writeFile(file, [
           `# ${finding.title}`,
@@ -260,7 +279,7 @@ export class AttackCommand implements CommandHandler {
           `- **State:** ${finding.status}`,
           `- **Finding id:** ${finding.id}`,
           `- **Engagement:** ${engagement.id} · ${engagement.target}`,
-          `- **Recorded:** ${new Date().toISOString()}`,
+          `- **Recorded:** ${generatedAt.toISOString()}`,
           "",
           "## Rationale",
           finding.rationale || "not recorded",
@@ -277,9 +296,11 @@ export class AttackCommand implements CommandHandler {
         written.push(file);
       }
       addThread(ctx, [
-        ...lines,
+        markdownDoc,
         "",
         `Report written: ${reportPath}`,
+        `SARIF written: ${sarifPath}`,
+        `JSON written: ${jsonPath}`,
         ...(written.length ? [`Finding documents (${written.length}):`, ...written.map((file) => `- ${file}`)] : []),
       ].join("\n"));
       return true;
