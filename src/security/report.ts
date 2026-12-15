@@ -53,20 +53,51 @@ export interface DedupedFindings {
   duplicates: SecurityFinding[];
 }
 
-/** First occurrence of each (title, severity, evidence) key wins. */
+/**
+ * Lifecycle maturity of a finding record. When the same issue (same dedup
+ * key) was recorded multiple times at different lifecycle stages, the most
+ * mature record wins — a later `confirmed` must never be hidden behind an
+ * earlier `candidate`, and a stale candidate must not resurrect over a
+ * confirmed record either. Rejected ranks lowest so an old rejection can
+ * never hide a confirmation.
+ */
+const FINDING_STATUS_RANK: Readonly<Record<string, number>> = {
+  candidate: 1,
+  inconclusive: 1,
+  "needs-validation": 2,
+  confirmed: 3,
+  "retest-passed": 3,
+  remediated: 3,
+  rejected: 0,
+};
+
+function findingStatusRank(finding: SecurityFinding): number {
+  return FINDING_STATUS_RANK[finding.status] ?? 1;
+}
+
+/**
+ * Collapses records sharing a (title, severity, evidence) key. The winner
+ * per key is the highest-lifecycle-status record (ties: the later record).
+ * Winners keep their winning occurrence order; losers are duplicates.
+ */
 export function dedupeFindings(findings: readonly SecurityFinding[]): DedupedFindings {
-  const seen = new Set<string>();
-  const unique: SecurityFinding[] = [];
-  const duplicates: SecurityFinding[] = [];
-  for (const finding of findings) {
+  const bestByKey = new Map<string, { finding: SecurityFinding; index: number }>();
+  findings.forEach((finding, index) => {
     const key = findingDedupKey(finding);
-    if (seen.has(key)) {
-      duplicates.push(finding);
-    } else {
-      seen.add(key);
-      unique.push(finding);
+    const current = bestByKey.get(key);
+    if (!current) {
+      bestByKey.set(key, { finding, index });
+      return;
     }
-  }
+    const challengerRank = findingStatusRank(finding);
+    const currentRank = findingStatusRank(current.finding);
+    if (challengerRank > currentRank || (challengerRank === currentRank && index > current.index)) {
+      bestByKey.set(key, { finding, index });
+    }
+  });
+  const winners = new Set([...bestByKey.values()].map(entry => entry.finding));
+  const unique = [...bestByKey.values()].sort((a, b) => a.index - b.index).map(entry => entry.finding);
+  const duplicates = findings.filter(finding => !winners.has(finding));
   return { unique, duplicates };
 }
 
@@ -97,12 +128,16 @@ function findingSection(finding: SecurityFinding): string {
 }
 
 function buildMarkdown(state: SecurityState, sections: {
+  unique: SecurityFinding[];
   confirmed: SecurityFinding[];
   candidates: SecurityFinding[];
   rejected: SecurityFinding[];
   duplicates: SecurityFinding[];
 }, generatedAt: Date): string {
-  const byStatus = countBy(state.findings, f => f.status);
+  // Counts describe the deduplicated set actually rendered below, so the
+  // summary can never disagree with the sections (e.g. "confirmed: 1"
+  // alongside "None confirmed.").
+  const byStatus = countBy(sections.unique, f => f.status);
   const parts: string[] = [
     `# Security Report — engagement \`${state.engagementId}\``,
     "",
@@ -130,8 +165,8 @@ function buildMarkdown(state: SecurityState, sections: {
     "## Rejected / inconclusive",
     "",
     ...(sections.rejected.length
-      ? sections.rejected.map(f => `- ${f.title} (\`${f.id}\`, ${f.status})`).join("\n")
-      : "None."),
+      ? [sections.rejected.map(f => `- ${f.title} (\`${f.id}\`, ${f.status})`).join("\n")]
+      : ["None."]),
     "",
     "## Coverage",
     "",
@@ -146,7 +181,7 @@ function buildMarkdown(state: SecurityState, sections: {
       "",
       "## Duplicates collapsed",
       "",
-      ...sections.duplicates.map(f => `- ${f.title} (\`${f.id}\`) — duplicate of an earlier finding with the same title, severity, and evidence`),
+      ...sections.duplicates.map(f => `- ${f.title} (\`${f.id}\`, ${f.status}) — duplicate record collapsed; the highest-lifecycle record for this title/severity/evidence was kept`),
     );
   }
   return `${parts.join("\n")}\n`;
@@ -220,6 +255,7 @@ export function buildSecurityReport(state: SecurityState, generatedAt: Date = ne
   const { unique, duplicates } = dedupeFindings(state.findings);
   const sorted = [...unique].sort(bySeverityThenTitle);
   const sections = {
+    unique,
     confirmed: sorted.filter(f => CONFIRMED_STATUSES.has(f.status)),
     candidates: sorted.filter(f => f.status === "candidate" || f.status === "needs-validation"),
     rejected: sorted.filter(f => f.status === "rejected" || f.status === "inconclusive"),

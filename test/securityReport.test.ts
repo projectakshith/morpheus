@@ -172,3 +172,43 @@ test("security_report tool errors cleanly without an engagement", async () => {
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+test("regression: a later confirmed record is never hidden behind an earlier candidate duplicate", () => {
+  const state = fixtureState();
+  state.findings = [
+    { id: "FIND-A", title: "SQL injection in search", severity: "high", evidenceRefs: ["evidence/search-sqli.txt"], rationale: "lead only", status: "candidate" },
+    { id: "FIND-B", title: "SQL injection in search", severity: "high", evidenceRefs: ["evidence/search-sqli.txt"], rationale: "reproduced twice", status: "confirmed" },
+  ];
+  const { unique, duplicates } = dedupeFindings(state.findings);
+  assert.deepEqual(unique.map(f => f.id), ["FIND-B"]);
+  assert.deepEqual(duplicates.map(f => f.id), ["FIND-A"]);
+
+  const report = buildSecurityReport(state, NOW);
+  assert.match(report.markdown, /- confirmed: 1/);
+  assert.equal(report.markdown.includes("None confirmed."), false);
+  const confirmedAt = report.markdown.indexOf("## Confirmed findings");
+  const candidatesAt = report.markdown.indexOf("## Candidates and needs-validation");
+  const titleAt = report.markdown.indexOf("SQL injection in search");
+  assert.ok(titleAt > confirmedAt && titleAt < candidatesAt, "confirmed winner renders inside the confirmed section");
+});
+
+test("regression: an earlier confirmed record is not resurrected over by a later candidate duplicate", () => {
+  const findings = [
+    { id: "FIND-A", title: "Stored XSS", severity: "critical", evidenceRefs: ["e.png"], rationale: "executed", status: "confirmed" as const },
+    { id: "FIND-B", title: "Stored XSS", severity: "critical", evidenceRefs: ["e.png"], rationale: "lead again", status: "candidate" as const },
+    { id: "FIND-C", title: "Stored XSS", severity: "critical", evidenceRefs: ["e.png"], rationale: "was a false lead", status: "rejected" as const },
+  ];
+  const { unique } = dedupeFindings(findings);
+  assert.deepEqual(unique.map(f => f.id), ["FIND-A"]);
+});
+
+test("summary counts describe the deduplicated set, not raw recorded findings", () => {
+  const state = fixtureState();
+  // FIND-3 (candidate) duplicates FIND-1 (confirmed): raw counts would say
+  // candidate:1 + confirmed:2 across 5 records; rendered counts must be
+  // over the 4 unique records.
+  const report = buildSecurityReport(state, NOW);
+  assert.match(report.markdown, /- confirmed: 2/);
+  assert.equal(/- candidate: 1/.test(report.markdown), false, "collapsed candidate duplicate must not be counted");
+  assert.match(report.markdown, /Total findings recorded: 5 \(1 duplicate\(s\) collapsed\)/);
+});
