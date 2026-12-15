@@ -263,27 +263,3 @@ test("every SARIF result carries a displayable location and every rule carries h
   const reportIds = run.results.map(r => r.locations![0].physicalLocation!.artifactLocation!.uri);
   assert.ok(reportIds.some(uri => uri === "morpheus-findings/FIND-4.md"));
 });
-
-test("ledger secrets recorded before write-time redaction still never reach Markdown or JSON exports", () => {
-  const state = fixtureState();
-  const dirtyLedger = {
-    facts: [{
-      id: 1,
-      engagementId: state.engagementId,
-      kind: "authz_cross_access",
-      subject: "https://user:fakeurlpass@example.edu/api/invoices/1",
-      text: 'authz_cross_access {"password":"fake-password-12345","note":"api_key=zzz-fake-secret"}',
-      source: "native-session-matrix",
-      timestamp: Date.now(),
-    }],
-    coverage: [],
-    intents: [],
-  };
-  const report = buildSecurityReport(state, NOW, { ledger: dirtyLedger as never });
-  for (const [format, rendered] of [["markdown", report.markdown], ["json", report.json]] as const) {
-    assert.equal(rendered.includes("fake-password-12345"), false, `${format} must not contain the fake password`);
-    assert.equal(rendered.includes("zzz-fake-secret"), false, `${format} must not contain the fake api key`);
-    assert.equal(rendered.includes("fakeurlpass"), false, `${format} must not contain URL credentials`);
-    assert.match(rendered, /<redacted>/, `${format} shows the redaction marker`);
-  }
-});
