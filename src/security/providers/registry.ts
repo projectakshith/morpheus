@@ -16,6 +16,7 @@ import { paramMiningDriver, PARAM_MINING_REQUIREMENT } from "./nativeParamMining
 import { PASSIVE_OSINT_DRIVERS, PASSIVE_OSINT_REQUIREMENTS } from "./nativePassiveOsint.js";
 import { injectionProbeDriver, INJECTION_PROBE_REQUIREMENT } from "./nativeInjectionProbe.js";
 import { jwtAttackDriver, JWT_ATTACK_REQUIREMENT } from "./nativeJwtAttack.js";
+import { specImportDriver, SPEC_IMPORT_REQUIREMENT } from "./nativeSpecImport.js";
 
 /**
  * The single place a capability resolves to a driver and a tool requirement.
@@ -95,6 +96,7 @@ const registry: RegisteredDriver[] = [
   { driver: paramMiningDriver, requirement: PARAM_MINING_REQUIREMENT, family: "native" as const },
   { driver: injectionProbeDriver, requirement: INJECTION_PROBE_REQUIREMENT, family: "native" as const },
   { driver: jwtAttackDriver, requirement: JWT_ATTACK_REQUIREMENT, family: "native" as const },
+  { driver: specImportDriver, requirement: SPEC_IMPORT_REQUIREMENT, family: "native" as const },
   ...PASSIVE_OSINT_DRIVERS.map(driver => ({
     driver,
     requirement: PASSIVE_OSINT_REQUIREMENTS[driver.id] ?? synthesizeRequirement(driver),
