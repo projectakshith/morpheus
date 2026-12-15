@@ -6,6 +6,7 @@ import { formatError } from "../utils/errors";
 import { commitFileSnapshot } from "../utils/atomicFile";
 import { loadEngagement } from "./engagement";
 import { sanitizePromptValue } from "./securityPrompt";
+import { buildSecurityReport, type ReportFormat } from "../security/report";
 
 export const SECURITY_CASE_STATUSES = ["planned", "running", "confirmed", "rejected", "blocked"] as const;
 export type SecurityCaseStatus = (typeof SECURITY_CASE_STATUSES)[number];
@@ -645,6 +646,70 @@ export function createSecurityStateTool(onState?: (state: SecurityState) => void
           output: `${formatSecurityStateBlock(state, true)}\nstate file: ${path.relative(cwd, filePath)}`,
           metadata: { revision: state.revision, cases: state.cases.length, findings: state.findings.length, evidenceRefs: state.cases.reduce((sum, item) => sum + item.evidenceRefs.length, 0) },
         };
+      } catch (error) {
+        return `Error: ${formatError(error)}`;
+      }
+    },
+  };
+}
+
+/**
+ * Renders the ledger as a finished report (Markdown, SARIF, or JSON).
+ * Findings are deduplicated before rendering; with `outputPath`, the chosen
+ * format is written inside the workspace (0600) and only its path + SHA-256
+ * are returned. Registration in attack mode happens where the other
+ * security tools are composed.
+ */
+export function createSecurityReportTool(): ToolDefinition {
+  return {
+    name: "security_report",
+    description:
+      "Render the durable security ledger as a report. Formats: markdown (human/program-ready), sarif (2.1.0 for code-scanning pipelines), or json (structured). Confirmed findings are reported as results; candidates are labelled unconfirmed. Optionally writes the report to a workspace-relative outputPath.",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        format: {
+          type: "string",
+          enum: ["markdown", "sarif", "json"],
+          description: "Report format to render (default markdown).",
+        },
+        outputPath: {
+          type: "string",
+          maxLength: 512,
+          description: "Optional workspace-relative path to write the report to (mode 0600).",
+        },
+      },
+      required: [],
+    },
+    execute: async (args, cwd = process.cwd()) => {
+      try {
+        const engagement = await loadEngagement(cwd);
+        if (!engagement) return "Error: no engagement scope found. Arm an engagement before generating a report.";
+        const formatValue = String(args.format ?? "markdown").trim().toLowerCase();
+        if (formatValue !== "markdown" && formatValue !== "sarif" && formatValue !== "json") {
+          return `Error: format must be markdown, sarif, or json.`;
+        }
+        const format = formatValue as ReportFormat;
+        const state = await loadSecurityState(engagement.id, cwd);
+        const report = buildSecurityReport(state);
+        const rendered = report[format];
+        const sha256 = createHash("sha256").update(rendered).digest("hex");
+        const metadata = { format, sha256, findings: state.findings.length };
+        const outputPath = typeof args.outputPath === "string" ? args.outputPath.trim() : "";
+        if (outputPath) {
+          if (outputPath.includes("\0")) return "Error: outputPath contains a NUL byte.";
+          const absolute = path.resolve(cwd, outputPath);
+          const relative = path.relative(cwd, absolute);
+          if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) {
+            return "Error: outputPath must be inside the workspace.";
+          }
+          await fs.mkdir(path.dirname(absolute), { recursive: true });
+          await fs.writeFile(absolute, rendered, { encoding: "utf8", mode: 0o600 });
+          await fs.chmod(absolute, 0o600);
+          return { output: `Report (${format}) written to ${relative} — ${rendered.length} bytes, sha256 ${sha256}`, metadata };
+        }
+        return { output: rendered, metadata };
       } catch (error) {
         return `Error: ${formatError(error)}`;
       }

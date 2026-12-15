@@ -1,0 +1,174 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { createHash } from "node:crypto";
+import { createEngagement, saveEngagement } from "../src/core/engagement";
+import {
+  createSecurityReportTool,
+  saveSecurityState,
+  type SecurityState,
+} from "../src/core/securityState";
+import {
+  buildSecurityReport,
+  dedupeFindings,
+  normalizeSeverity,
+} from "../src/security/report";
+
+const NOW = new Date("2026-06-01T00:00:00.000Z");
+
+function fixtureState(): SecurityState {
+  return {
+    version: 1,
+    revision: 3,
+    engagementId: "eng-report-1",
+    objective: "Audit the example.edu web app",
+    coverage: ["recon:example.edu", "api:example.edu/graphql"],
+    nextSteps: ["retest FIND-2 after fix"],
+    cases: [],
+    updatedAt: NOW.toISOString(),
+    findings: [
+      {
+        id: "FIND-1",
+        title: "SQL injection in search",
+        severity: "High",
+        evidenceRefs: ["evidence/search-sqli.txt"],
+        rationale: "Boolean differential reproduced twice.",
+        status: "confirmed",
+      },
+      {
+        id: "FIND-2",
+        title: "Stored XSS in comments",
+        severity: "critical",
+        evidenceRefs: ["evidence/xss.png"],
+        rationale: "Script executed in victim browser context.",
+        status: "confirmed",
+      },
+      {
+        id: "FIND-3",
+        title: "SQL injection in search",
+        severity: "high",
+        evidenceRefs: ["evidence/search-sqli.txt"],
+        rationale: "Same lead recorded twice.",
+        status: "candidate",
+      },
+      {
+        id: "FIND-4",
+        title: "Possible IDOR on invoices",
+        severity: "medium",
+        evidenceRefs: [],
+        rationale: "Needs a second identity to test.",
+        status: "needs-validation",
+      },
+      {
+        id: "FIND-5",
+        title: "Banner version disclosure",
+        severity: "informational",
+        evidenceRefs: ["evidence/banner.txt"],
+        rationale: "Server header only.",
+        status: "rejected",
+      },
+    ],
+  };
+}
+
+test("normalizeSeverity canonicalizes aliases and casing, unknown falls back", () => {
+  assert.equal(normalizeSeverity("High"), "high");
+  assert.equal(normalizeSeverity("informational"), "info");
+  assert.equal(normalizeSeverity("moderate"), "medium");
+  assert.equal(normalizeSeverity("whatever"), "unknown");
+  assert.equal(normalizeSeverity(undefined), "unknown");
+});
+
+test("dedupeFindings collapses same title+severity+evidence, keeps the first", () => {
+  const { unique, duplicates } = dedupeFindings(fixtureState().findings);
+  assert.equal(unique.length, 4);
+  assert.deepEqual(duplicates.map(f => f.id), ["FIND-3"]);
+});
+
+test("markdown separates confirmed results from unconfirmed candidates and rejected items", () => {
+  const report = buildSecurityReport(fixtureState(), NOW);
+  assert.match(report.markdown, /# Security Report — engagement `eng-report-1`/);
+  const confirmedAt = report.markdown.indexOf("## Confirmed findings");
+  const candidatesAt = report.markdown.indexOf("## Candidates and needs-validation");
+  const xssAt = report.markdown.indexOf("Stored XSS in comments");
+  const sqliAt = report.markdown.indexOf("SQL injection in search");
+  assert.ok(confirmedAt >= 0 && candidatesAt > confirmedAt);
+  assert.ok(xssAt > confirmedAt && xssAt < candidatesAt, "critical confirmed finding is in the confirmed section");
+  assert.ok(xssAt < sqliAt, "confirmed findings are ordered by severity (critical before high)");
+  const idorAt = report.markdown.indexOf("Possible IDOR on invoices");
+  assert.ok(idorAt > candidatesAt, "needs-validation finding is not presented as confirmed");
+  assert.match(report.markdown, /## Duplicates collapsed/);
+  assert.match(report.markdown, /- recon:example\.edu/);
+});
+
+test("sarif is valid 2.1.0 with fingerprinted results and no rejected findings", () => {
+  const report = buildSecurityReport(fixtureState(), NOW);
+  const sarif = JSON.parse(report.sarif) as {
+    version: string;
+    runs: Array<{
+      tool: { driver: { name: string; rules: Array<{ id: string }> } };
+      results: Array<{ ruleId: string; level: string; message: { text: string }; partialFingerprints: Record<string, string> }>;
+    }>;
+  };
+  assert.equal(sarif.version, "2.1.0");
+  assert.equal(sarif.runs[0].tool.driver.name, "morpheus");
+  const ids = sarif.runs[0].results.map(r => r.partialFingerprints.morpheusFindingId);
+  assert.deepEqual([...ids].sort(), ["FIND-1", "FIND-2", "FIND-4"]);
+  const xss = sarif.runs[0].results.find(r => r.partialFingerprints.morpheusFindingId === "FIND-2");
+  assert.equal(xss?.level, "error");
+  assert.equal(xss?.partialFingerprints.morpheusDedupKey.length, 64);
+});
+
+test("json carries dedup keys, counts, and collapsed duplicates", () => {
+  const report = buildSecurityReport(fixtureState(), NOW);
+  const json = JSON.parse(report.json) as {
+    engagementId: string;
+    counts: { byStatus: Record<string, number>; duplicatesCollapsed: number };
+    findings: Array<{ id: string; severity: string; dedupKey: string }>;
+    duplicatesCollapsed: Array<{ id: string }>;
+  };
+  assert.equal(json.engagementId, "eng-report-1");
+  assert.equal(json.counts.duplicatesCollapsed, 1);
+  assert.deepEqual(json.duplicatesCollapsed.map(d => d.id), ["FIND-3"]);
+  assert.equal(json.findings.find(f => f.id === "FIND-2")?.severity, "critical");
+  assert.equal(json.counts.byStatus.confirmed, 2);
+});
+
+test("security_report tool renders from the ledger and writes inside the workspace only", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "morpheus-report-"));
+  try {
+    const engagement = createEngagement({ target: "example.edu", authorizedBy: "ENG-1" }, NOW);
+    await saveEngagement(engagement, dir);
+    const state = { ...fixtureState(), engagementId: engagement.id, revision: 1 };
+    await saveSecurityState(state, dir, 0);
+    const tool = createSecurityReportTool();
+
+    const rendered = await tool.execute({ format: "markdown" }, dir) as { output: string; metadata: { format: string; sha256: string } };
+    assert.match(rendered.output, /## Confirmed findings/);
+    assert.equal(rendered.metadata.format, "markdown");
+    assert.equal(rendered.metadata.sha256, createHash("sha256").update(rendered.output).digest("hex"));
+
+    const written = await tool.execute({ format: "sarif", outputPath: "reports/findings.sarif" }, dir) as { output: string };
+    assert.match(written.output, /reports\/findings\.sarif/);
+    const onDisk = await fs.readFile(path.join(dir, "reports/findings.sarif"), "utf8");
+    assert.equal(JSON.parse(onDisk).version, "2.1.0");
+
+    const escaped = await tool.execute({ format: "markdown", outputPath: "../escape.md" }, dir) as string;
+    assert.match(escaped, /Error: outputPath must be inside the workspace/);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("security_report tool errors cleanly without an engagement", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "morpheus-report-none-"));
+  try {
+    const tool = createSecurityReportTool();
+    const out = await tool.execute({ format: "markdown" }, dir) as string;
+    assert.match(out, /Error: no engagement scope found/);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
