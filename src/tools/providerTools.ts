@@ -8,6 +8,7 @@ import {
 import { registeredDrivers, type RegisteredDriver } from "../security/providers/registry";
 import { loadEngagement } from "../core/engagement";
 import { SQLiteEvidenceStore, defaultEvidenceDbPath } from "../security/evidence/db";
+import { redactSecrets } from "../security/redactSecrets";
 import {
   availablePackageManagers,
   checkToolVersion,
@@ -206,8 +207,10 @@ export async function recordExecutionInLedger(
       store.addFact({
         engagementId: engagement.id,
         kind: item.kind,
-        subject: item.target,
-        text: `${item.kind} ${attributes.slice(0, 400)}`.trim(),
+        // Observation attributes can accidentally carry credential-shaped
+        // values; facts are durable and exported, so redact at write time.
+        subject: redactSecrets(item.target).slice(0, 300),
+        text: redactSecrets(`${item.kind} ${attributes}`).slice(0, 500).trim(),
         source: execution.provider.id,
         evidenceRef: execution.evidencePath,
       });

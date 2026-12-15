@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { SecurityFinding, SecurityState } from "../core/securityState";
 import type { CoverageRow, FactRecord, IntentRecord } from "./evidence/db";
+import { redactSecrets } from "./redactSecrets";
 
 /** Snapshot of the durable SQLite ledger, when the caller loaded one. */
 export interface LedgerSnapshot {
@@ -137,7 +138,9 @@ function ledgerSectionMarkdown(ledger: LedgerSnapshot): string {
     `Facts recorded: ${ledger.facts.length}`,
     "",
     bullet(
-      recentFacts.map(fact => `- [${fact.kind}] ${fact.subject}: ${fact.text.slice(0, 200)}`),
+      // Export-side redaction too: facts recorded before write-time
+      // redaction existed must not leak secrets through this report.
+      recentFacts.map(fact => `- [${fact.kind}] ${redactSecrets(fact.subject)}: ${redactSecrets(fact.text).slice(0, 200)}`),
       "No facts recorded.",
     ),
     "",
@@ -381,8 +384,8 @@ function buildJson(state: SecurityState, unique: readonly SecurityFinding[], dup
         factCount: ledger.facts.length,
         facts: ledger.facts.slice(-50).map(fact => ({
           kind: fact.kind,
-          subject: fact.subject,
-          text: fact.text,
+          subject: redactSecrets(fact.subject),
+          text: redactSecrets(fact.text),
           source: fact.source ?? null,
           evidenceRef: fact.evidenceRef ?? null,
           timestamp: fact.timestamp ?? null,
