@@ -212,3 +212,54 @@ test("summary counts describe the deduplicated set, not raw recorded findings", 
   assert.equal(/- candidate: 1/.test(report.markdown), false, "collapsed candidate duplicate must not be counted");
   assert.match(report.markdown, /Total findings recorded: 5 \(1 duplicate\(s\) collapsed\)/);
 });
+
+test("sarifLocationFor derives repo-relative URIs and lines from evidence refs", async () => {
+  const { sarifLocationFor } = await import("../src/security/report");
+  const base = { severity: "high", rationale: "", status: "confirmed" as const };
+  assert.deepEqual(
+    sarifLocationFor({ ...base, id: "FIND-U", title: "t", evidenceRefs: ["https://example.edu/api/invoices/1"] }),
+    { uri: "api/invoices/1", startLine: 1 },
+  );
+  assert.deepEqual(
+    sarifLocationFor({ ...base, id: "FIND-F", title: "t", evidenceRefs: ["evidence/auth.txt:42"] }),
+    { uri: "evidence/auth.txt", startLine: 42 },
+  );
+  assert.deepEqual(
+    sarifLocationFor({ ...base, id: "FIND-A", title: "t", evidenceRefs: ["/Users/op/proj/.morpheus/evidence/a.json"] }),
+    { uri: ".morpheus/evidence/a.json", startLine: 1 },
+  );
+  assert.deepEqual(
+    sarifLocationFor({ ...base, id: "FIND-N", title: "t", evidenceRefs: [] }),
+    { uri: "morpheus-findings/FIND-N.md", startLine: 1 },
+  );
+});
+
+test("every SARIF result carries a displayable location and every rule carries help text", () => {
+  const report = buildSecurityReport(fixtureState(), NOW);
+  const sarif = JSON.parse(report.sarif) as {
+    runs: Array<{
+      artifacts?: Array<{ location: { uri: string } }>;
+      tool: { driver: { rules: Array<{ help?: { text?: string } }> } };
+      results: Array<{ locations?: Array<{ physicalLocation?: { artifactLocation?: { uri?: string }; region?: { startLine?: number } } }> }>;
+    }>;
+  };
+  const run = sarif.runs[0];
+  assert.ok(run.results.length > 0);
+  for (const result of run.results) {
+    assert.equal(result.locations?.length, 1, "GitHub requires at least one location to display a result");
+    const physical = result.locations![0].physicalLocation;
+    assert.equal(typeof physical?.artifactLocation?.uri, "string");
+    assert.ok((physical!.artifactLocation!.uri as string).length > 0);
+    assert.ok((physical!.region!.startLine as number) >= 1);
+  }
+  for (const rule of run.tool.driver.rules) {
+    assert.ok(rule.help?.text && rule.help.text.length > 0, "reportingDescriptor help.text is required by GitHub");
+  }
+  const artifactUris = new Set((run.artifacts ?? []).map(a => a.location.uri));
+  for (const result of run.results) {
+    assert.equal(artifactUris.has(result.locations![0].physicalLocation!.artifactLocation!.uri as string), true);
+  }
+  // Fixture FIND-4 has no evidence refs: it must still get the synthetic location.
+  const reportIds = run.results.map(r => r.locations![0].physicalLocation!.artifactLocation!.uri);
+  assert.ok(reportIds.some(uri => uri === "morpheus-findings/FIND-4.md"));
+});

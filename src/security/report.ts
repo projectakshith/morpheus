@@ -193,30 +193,104 @@ function sarifLevel(finding: SecurityFinding): string {
   return severity === "critical" || severity === "high" ? "error" : "warning";
 }
 
+/**
+ * Derives the SARIF physical location for a finding. GitHub code scanning
+ * requires at least one location per result to display the alert, with a
+ * repo-relative artifact URI and a 1-based start line. The URI comes from
+ * the first evidence reference when usable (URL path for web evidence,
+ * the path itself for file evidence, `:line` suffix honoured as the region
+ * line); findings without usable evidence get a stable synthetic path
+ * under morpheus-findings/ so the result still displays.
+ */
+export function sarifLocationFor(finding: SecurityFinding): { uri: string; startLine: number } {
+  const fallback = { uri: `morpheus-findings/${finding.id}.md`, startLine: 1 };
+  const ref = finding.evidenceRefs.find(item => item.trim());
+  if (!ref) return fallback;
+
+  let startLine = 1;
+  let cleaned = ref.trim();
+  const lineMatch = /:(\d+)(?::\d+)?$/.exec(cleaned);
+  // Only treat a trailing :NNN as a line when the ref does not look like a
+  // bare host:port URL authority (no path separator).
+  if (lineMatch && (cleaned.includes("/") || cleaned.includes("\\"))) {
+    startLine = Math.max(1, Number(lineMatch[1]));
+    cleaned = cleaned.slice(0, lineMatch.index);
+  }
+
+  let uri = "";
+  if (/^https?:\/\//i.test(cleaned)) {
+    try {
+      uri = new URL(cleaned).pathname.replace(/^\/+/, "");
+    } catch {
+      uri = "";
+    }
+  } else {
+    uri = cleaned.replace(/\\/g, "/");
+    uri = uri.split("?")[0].split("#")[0];
+    if (uri.startsWith("./")) uri = uri.slice(2);
+    if (uri.startsWith("/")) {
+      const morpheusIndex = uri.indexOf(".morpheus/");
+      uri = morpheusIndex >= 0 ? uri.slice(morpheusIndex) : uri.replace(/^\/+/, "");
+    }
+  }
+  if (!uri || uri === "/") return fallback;
+  return { uri, startLine };
+}
+
+function sarifPrecision(status: string): string {
+  if (CONFIRMED_STATUSES.has(status)) return "high";
+  if (status === "needs-validation" || status === "candidate") return "medium";
+  return "low";
+}
+
 function buildSarif(state: SecurityState, unique: readonly SecurityFinding[]): string {
-  const ruleIds = [...new Set(unique.map(f => `morpheus/${f.status}`))].sort();
+  const reportable = unique.filter(f => f.status !== "rejected");
+  const ruleIds = [...new Set(reportable.map(f => `morpheus/${f.status}`))].sort();
+  const artifactUris = [...new Set(reportable.map(f => sarifLocationFor(f).uri))].sort();
   const sarif = {
-    $schema: "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/master/Schemata/sarif-schema-2.1.0.json",
+    $schema: "https://json.schemastore.org/sarif-2.1.0.json",
     version: "2.1.0",
     runs: [
       {
         tool: {
           driver: {
             name: "morpheus",
-            rules: ruleIds.map(id => ({ id, name: id, shortDescription: { text: `Morpheus finding (${id.replace("morpheus/", "")})` } })),
+            rules: ruleIds.map(id => {
+              const status = id.replace("morpheus/", "");
+              return {
+                id,
+                name: id,
+                shortDescription: { text: `Morpheus finding (${status})` },
+                fullDescription: { text: `A Morpheus security finding in state "${status}". See the finding rationale and bound evidence in the Morpheus report for reproduction details.` },
+                help: { text: `Open the Morpheus report for engagement ${state.engagementId}, find this result by its partialFingerprints.morpheusFindingId, and follow the cited evidence reference to reproduce the issue.` },
+                helpUri: "https://docs.github.com/en/code-security/code-scanning/integrating-with-code-scanning/sarif-support-for-code-scanning",
+                defaultConfiguration: { level: "warning" },
+                properties: { tags: ["security"], precision: sarifPrecision(status) },
+              };
+            }),
           },
         },
-        results: unique
-          .filter(f => f.status !== "rejected")
-          .map(finding => ({
+        artifacts: artifactUris.map(uri => ({ location: { uri } })),
+        results: reportable.map(finding => {
+          const location = sarifLocationFor(finding);
+          return {
             ruleId: `morpheus/${finding.status}`,
             level: sarifLevel(finding),
             message: { text: finding.rationale ? `${finding.title} — ${finding.rationale}` : finding.title },
+            locations: [
+              {
+                physicalLocation: {
+                  artifactLocation: { uri: location.uri },
+                  region: { startLine: location.startLine },
+                },
+              },
+            ],
             partialFingerprints: {
               morpheusFindingId: finding.id,
               morpheusDedupKey: findingDedupKey(finding),
             },
-          })),
+          };
+        }),
         properties: {
           engagementId: state.engagementId,
           totalFindingsRecorded: state.findings.length,
