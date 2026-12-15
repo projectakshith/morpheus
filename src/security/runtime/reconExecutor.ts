@@ -680,6 +680,7 @@ export async function executeReconCapability(
         args: request.arguments,
         engagement,
         outputDirectory,
+        workspaceRoot: cwd,
         // Only an explicitly injected resolver is forwarded. The executor's own
         // default resolver swallows failures into an empty array, which would
         // make "SERVFAIL" and "does not exist" indistinguishable to a verifier

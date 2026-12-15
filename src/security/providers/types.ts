@@ -73,6 +73,11 @@ export interface NativeRunInput {
   engagement: Engagement;
   outputDirectory: string;
   /**
+   * Absolute workspace root for local-file native providers. Paths supplied
+   * by the model are resolved inside it (see resolveInsideWorkspace).
+   */
+  workspaceRoot?: string;
+  /**
    * Hostname resolver supplied by the runtime, so a native provider reuses the
    * same resolution path (and its guards) as every other capability instead of
    * opening its own.
