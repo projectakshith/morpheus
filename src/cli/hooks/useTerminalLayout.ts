@@ -30,12 +30,8 @@ export function useTerminalLayout(_isThinking: boolean = false): TerminalLayout 
   // Ink 7 unconditionally clears the entire terminal on win32 when outputHeight >= rows.
   const frameHeight = process.platform === "win32" ? Math.max(12, rawRows - 1) : rawRows;
   const paddingX = frameWidth >= 60 ? 2 : frameWidth >= 40 ? 1 : 0;
-  // No top/bottom padding rows: fully-empty lines are trimmed by Ink
-  // instead of painted, so on transparent terminals they show the
-  // terminal's own background/blur through as bands above/below the UI.
-  // Side padding is fine — those cells share lines with painted content.
-  const paddingTop = 0;
-  const paddingBottom = 0;
+  const paddingTop = frameHeight >= 16 ? 1 : 0;
+  const paddingBottom = paddingTop;
   const terminalWidth = frameWidth - paddingX * 2;
   const terminalHeight = frameHeight - paddingTop - paddingBottom;
 

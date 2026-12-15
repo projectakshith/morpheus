@@ -661,10 +661,6 @@ export function App({
       paddingBottom={paddingBottom}
       overflow="hidden"
     >
-      {/* Full-frame background layer: guarantees every cell in the frame is
-          painted theme.bg even where content boxes leave gaps (transparent
-          terminals would otherwise show their own background/blur through). */}
-      <Box position="absolute" top={0} left={0} width={frameWidth} height={frameHeight} backgroundColor={theme.bg} />
       <Header
         autopilot={autopilot}
         closedLidReady={closedLidReady}
@@ -680,7 +676,7 @@ export function App({
         toast={copyToast}
       />
 
-      <Box flexDirection="row" width={contentWidth} height={activeModal === "none" && viewMode === "inspector" && !visibleQuestions ? effectiveWorkspaceHeight + inputBoxHeight + usageFooterHeight : effectiveWorkspaceHeight} overflow="hidden" backgroundColor={theme.bg}>
+      <Box flexDirection="row" width={contentWidth} height={activeModal === "none" && viewMode === "inspector" && !visibleQuestions ? effectiveWorkspaceHeight + inputBoxHeight + usageFooterHeight : effectiveWorkspaceHeight} overflow="hidden">
         {activeModal === "model" ? (
           <ModelSelector
             currentModel={workerModelRole ? subagentModels[workerModelRole] ?? currentModel : currentModel}
