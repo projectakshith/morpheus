@@ -12,6 +12,7 @@ import { jwtVerifyDriver, JWT_VERIFY_REQUIREMENT } from "./nativeJwt.js";
 import { jsMiningDriver, JS_MINING_REQUIREMENT } from "./nativeJsMining.js";
 import { graphqlProbeDriver, GRAPHQL_PROBE_REQUIREMENT } from "./nativeGraphql.js";
 import { artifactHuntDriver, ARTIFACT_HUNT_REQUIREMENT } from "./nativeArtifactHunt.js";
+import { paramMiningDriver, PARAM_MINING_REQUIREMENT } from "./nativeParamMining.js";
 
 /**
  * The single place a capability resolves to a driver and a tool requirement.
@@ -88,6 +89,7 @@ const registry: RegisteredDriver[] = [
   { driver: jsMiningDriver, requirement: JS_MINING_REQUIREMENT, family: "native" as const },
   { driver: graphqlProbeDriver, requirement: GRAPHQL_PROBE_REQUIREMENT, family: "native" as const },
   { driver: artifactHuntDriver, requirement: ARTIFACT_HUNT_REQUIREMENT, family: "native" as const },
+  { driver: paramMiningDriver, requirement: PARAM_MINING_REQUIREMENT, family: "native" as const },
 ];
 
 const byCapability = new Map<string, RegisteredDriver[]>();
