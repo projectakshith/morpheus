@@ -265,16 +265,27 @@ export function sarifLocationFor(finding: SecurityFinding): { uri: string; start
 
   let startLine = 1;
   let cleaned = ref.trim();
+
+  // URLs are handled by the URL parser below (their :port is never a line).
+  // For file-ish refs, a trailing :NNN is a line number only when the part
+  // before it looks like a file path: a known file extension on the basename
+  // (review.ts:42 -> review.ts @ 42) or a path separator (evidence/auth:42).
+  // A bare host:port (example.edu:8443) has neither and stays untouched.
+  const isUrl = /^https?:\/\//i.test(cleaned);
   const lineMatch = /:(\d+)(?::\d+)?$/.exec(cleaned);
-  // Only treat a trailing :NNN as a line when the ref does not look like a
-  // bare host:port URL authority (no path separator).
-  if (lineMatch && (cleaned.includes("/") || cleaned.includes("\\"))) {
-    startLine = Math.max(1, Number(lineMatch[1]));
-    cleaned = cleaned.slice(0, lineMatch.index);
+  if (lineMatch && !isUrl) {
+    const prefix = cleaned.slice(0, lineMatch.index);
+    const basename = prefix.split(/[\\/]/).pop() ?? "";
+    const knownExtension = /\.(?:ts|tsx|js|jsx|mjs|cjs|json|md|markdown|txt|html|htm|css|scss|py|rb|go|rs|java|kt|php|sh|bash|zsh|yml|yaml|toml|xml|sql|log|png|jpe?g|gif|svg|pdf|zip|tar|gz)$/i.test(basename);
+    const hasPathSeparator = /[/\\]/.test(prefix);
+    if (knownExtension || hasPathSeparator) {
+      startLine = Math.max(1, Number(lineMatch[1]));
+      cleaned = prefix;
+    }
   }
 
   let uri = "";
-  if (/^https?:\/\//i.test(cleaned)) {
+  if (isUrl) {
     try {
       uri = new URL(cleaned).pathname.replace(/^\/+/, "");
     } catch {

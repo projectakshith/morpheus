@@ -263,3 +263,24 @@ test("every SARIF result carries a displayable location and every rule carries h
   const reportIds = run.results.map(r => r.locations![0].physicalLocation!.artifactLocation!.uri);
   assert.ok(reportIds.some(uri => uri === "morpheus-findings/FIND-4.md"));
 });
+
+test("sarifLocationFor parses bare file:line refs (review.ts:42) and never reads URL ports as lines", async () => {
+  const { sarifLocationFor } = await import("../src/security/report");
+  const base = { severity: "high", rationale: "", status: "confirmed" as const, title: "t" };
+  assert.deepEqual(
+    sarifLocationFor({ ...base, id: "FIND-R", evidenceRefs: ["review.ts:42"] }),
+    { uri: "review.ts", startLine: 42 },
+    "bare filename with known extension: line suffix is a region line, not part of the filename",
+  );
+  assert.deepEqual(
+    sarifLocationFor({ ...base, id: "FIND-R2", evidenceRefs: ["src/review.ts:42"] }),
+    { uri: "src/review.ts", startLine: 42 },
+  );
+  assert.deepEqual(
+    sarifLocationFor({ ...base, id: "FIND-P", evidenceRefs: ["https://example.edu:8443/api/x"] }),
+    { uri: "api/x", startLine: 1 },
+    "URL port must not be misread as a line number",
+  );
+  const bareHostPort = sarifLocationFor({ ...base, id: "FIND-H", evidenceRefs: ["example.edu:8443"] });
+  assert.equal(bareHostPort.startLine, 1, "bare host:port is not a file:line reference");
+});
