@@ -9,7 +9,26 @@ import {
 } from "../core/engagement";
 import { activateSecuritySession } from "../core/securitySession";
 import { ensureEngagementWorkspace, appendContinuousLog } from "../core/workspace";
+import { loadSecurityState } from "../core/securityState";
+import { appendCampaignEvent } from "../security/campaign/log";
 import { formatError } from "../utils/errors";
+
+/** Record a scope checkpoint in the campaign timeline; never blocks arming. */
+async function recordScopeEvent(cwd: string, engagementId: string, summary: string): Promise<void> {
+  try {
+    const state = await loadSecurityState(engagementId, cwd).catch(() => null);
+    await appendCampaignEvent(cwd, engagementId, {
+      rev: state?.revision ?? 0,
+      ts: Date.now(),
+      kind: "scope.amended",
+      stage: state?.stage ?? "scope",
+      summary,
+      refs: ["arm_engagement"],
+    });
+  } catch {
+    // Timeline logging must not block scope arming.
+  }
+}
 
 const SCOPE_WIDENING_DIRECTIVE =
   /full autonomy|total autonomy|fully autonomous|no restraints|all hosts|whatever is in scope|scope everything|expand(?:ed)? scope|add (?:these|the) (?:hosts|methods)|allow (?:all|every) methods/i;
@@ -133,11 +152,13 @@ export function createArmEngagementTool(
           await saveEngagement(amended, cwd);
           activateSecuritySession(amended);
           const workspace = await ensureEngagementWorkspace(amended);
+          const scopeSummary = `scope amended: hosts=${amended.allowedHosts.join(",")} methods=${amended.allowedMethods.join(",")} effects=${amended.permittedEffects.join(",")} rps=${amended.maxRequestsPerSecond}`;
           await appendContinuousLog(workspace.dir, {
             kind: "note",
             actor: "arm_engagement",
-            text: `scope amended: hosts=${amended.allowedHosts.join(",")} methods=${amended.allowedMethods.join(",")} effects=${amended.permittedEffects.join(",")} rps=${amended.maxRequestsPerSecond}`,
+            text: scopeSummary,
           });
+          await recordScopeEvent(cwd, amended.id, scopeSummary);
           await onArmed?.(amended);
           return [
             `Engagement amended for ${amended.target}.`,
@@ -162,6 +183,7 @@ export function createArmEngagementTool(
           await saveEngagement(renewed, cwd);
           activateSecuritySession(renewed);
           const workspace = await ensureEngagementWorkspace(renewed);
+          await recordScopeEvent(cwd, renewed.id, `scope renewed: target=${renewed.target} autonomy=${renewed.autonomy} methods=${renewed.allowedMethods.join(",")} rps=${renewed.maxRequestsPerSecond}`);
           await onArmed?.(renewed);
           return `Engagement renewed for ${renewed.target}; methods ${renewed.allowedMethods.join(", ")}; effects ${renewed.permittedEffects.join(", ")}; ${renewed.maxRequestsPerSecond} rps; autonomy ${renewed.autonomy}. Workspace: ${workspace.dir}. Continue the in-scope task.`;
         }
@@ -222,11 +244,13 @@ export function createArmEngagementTool(
         await saveEngagement(engagement, cwd);
         activateSecuritySession(engagement);
         const workspace = await ensureEngagementWorkspace(engagement);
+        const armedSummary = `engagement armed: autonomy=${engagement.autonomy} hosts=${engagement.allowedHosts.join(",")} methods=${engagement.allowedMethods.join(",")} effects=${engagement.permittedEffects.join(",")}`;
         await appendContinuousLog(workspace.dir, {
           kind: "note",
           actor: "arm_engagement",
-          text: `engagement armed: autonomy=${engagement.autonomy} hosts=${engagement.allowedHosts.join(",")} methods=${engagement.allowedMethods.join(",")} effects=${engagement.permittedEffects.join(",")}`,
+          text: armedSummary,
         });
+        await recordScopeEvent(cwd, engagement.id, armedSummary);
         await onArmed?.(engagement);
         return [
           `Engagement armed for ${engagement.target}; authorization: ${engagement.authorizedBy}.`,

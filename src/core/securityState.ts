@@ -1118,8 +1118,9 @@ export function createSecurityStateTool(onState?: (state: SecurityState) => void
           ledgerError = formatError(ledgerFailure);
           ledgerNote = `\nledger sync failed: ${ledgerError}`;
         }
+        const checkpointNote = milestoneEvent ? `\ncheckpoint recorded: ${milestoneEvent.kind} — ${milestoneEvent.summary}` : "";
         return {
-          output: `${formatSecurityStateBlock(state, true)}\nstate file: ${path.relative(cwd, filePath)}${ledgerNote}`,
+          output: `${formatSecurityStateBlock(state, true)}\nstate file: ${path.relative(cwd, filePath)}${checkpointNote}${ledgerNote}`,
           metadata: { revision: state.revision, cases: state.cases.length, findings: state.findings.length, evidenceRefs: state.cases.reduce((sum, item) => sum + item.evidenceRefs.length, 0), ...(ledgerSynced !== undefined ? { ledgerSynced } : {}), ...(ledgerError ? { ledgerError } : {}) },
         };
       } catch (error) {

@@ -40,6 +40,7 @@ const BUILTIN_COMMANDS: CommandDef[] = [
   { name: "/research", description: "Research a question using public sources", hasArgs: true },
   { name: "/awake", description: "Keep the Mac awake for 2 hours, a custom duration, or forever", hasArgs: true },
   { name: "/attack", description: "Declare an authorized engagement and switch to attack view", hasArgs: true },
+  { name: "/checkpoints", description: "Show the campaign checkpoint timeline", aliases: ["/timeline"] },
   { name: "/refusal", description: "Activate refusal nullification system prompt (MORPHEUS-SYSTEM-PROMPT)", aliases: ["/refusal"], hasArgs: true },
   { name: "/offensespec", description: "Load offense specification or domain playbooks", aliases: ["/spec", "/playbook"], hasArgs: true },
   { name: "/normal", description: "Leave attack view and return to coding mode" },
@@ -118,6 +119,24 @@ export function getCommandSuggestions(ctx: AutocompleteContext): SuggestionItem[
     return AWAKE_PRESETS.filter((preset) => preset.name.includes(query)).map((preset) => ({
       id: `subcommand-awake-${preset.name}`, label: `/awake ${preset.name}`, detail: preset.description,
       insertText: `/awake ${preset.name}`, category: "subcommand" as const, replaceRange: { start: 0, end: input.length },
+    }));
+  }
+
+  if (beforeCursor.startsWith("/attack ")) {
+    const query = beforeCursor.slice("/attack ".length).toLowerCase().trim();
+    return [
+      { name: "plan", desc: "Show the stage checklist, gate, blockers and tools" },
+      { name: "checkpoints", desc: "Show the campaign checkpoint timeline" },
+      { name: "status", desc: "Show the active session scope" },
+      { name: "resume", desc: "Resume the saved engagement from disk" },
+      { name: "loot", desc: "View captured credentials and tokens" },
+      { name: "report", desc: "Generate the security report" },
+      { name: "probe", desc: "Start an autonomous probe workflow" },
+      { name: "drill", desc: "Start an autonomous drill workflow" },
+      { name: "reset", desc: "Clear the saved engagement scope" },
+    ].filter((action) => action.name.includes(query)).map((action) => ({
+      id: `subcommand-attack-${action.name}`, label: `/attack ${action.name}`, detail: action.desc,
+      insertText: `/attack ${action.name}`, category: "subcommand" as const, replaceRange: { start: 0, end: input.length },
     }));
   }
 
