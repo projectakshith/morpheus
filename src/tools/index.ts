@@ -102,10 +102,12 @@ export function createTools(
   }
 
   if (options.securityMode ?? getSecuritySession().active) {
-    // Attack-mode network traffic must use the engagement-scoped adapter.
-    // Shell can launch arbitrary network clients and cannot inherit that scope.
+    // Attack-mode HTTP tooling must use the engagement-scoped adapter.
+    // The shell stays available for scripts, payload generation and scanner
+    // CLIs (on Windows it resolves to WSL bash); it is not wrapped by the
+    // engagement adapter, so scope discipline is enforced by policy, operator
+    // approval for destructive commands, and the active-stage tool gate.
     delete tools.http_request;
-    delete tools.bash;
     delete tools.uplink_browse;
     tools.arm_engagement = createArmEngagementTool(
       options.operatorMessages ?? [],

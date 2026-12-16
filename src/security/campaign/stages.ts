@@ -48,6 +48,7 @@ export const ALWAYS_ON_TOOLS: readonly string[] = [
   "load_skill",
   "manage_task",
   "record_finding",
+  "bash",
   "delegate_tasks",
   "request_stage_tools",
   "read_file",

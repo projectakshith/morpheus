@@ -36,6 +36,7 @@ test("campaign stages are ordered, unique, and cover every stage id", () => {
 test("stage tool policy keeps network probes out of passive and model stages", () => {
   assert.equal(stageAllowsTool("passive", "security_state"), true, "always-on tools are available");
   assert.equal(stageAllowsTool("passive", "subdomains_passive"), true);
+  assert.equal(stageAllowsTool("passive", "bash"), true, "scripts stay available across stages");
   assert.equal(stageAllowsTool("passive", "http_probe"), false, "passive must not touch the target");
   assert.equal(stageAllowsTool("model", "http_probe"), false, "modeling is offline");
   assert.equal(stageAllowsTool("model", "query_cve"), true);

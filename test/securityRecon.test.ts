@@ -167,7 +167,7 @@ test("the recon tool appears only in attack mode", async () => {
     assert.ok(createTools(dir).http_probe);
     assert.ok(createTools(dir).security_state);
     assert.equal(createTools(dir).http_request, undefined);
-    assert.equal(createTools(dir).bash, undefined);
+    assert.ok(createTools(dir).bash, "shell stays available for scripts in attack mode");
     deactivateSecuritySession();
     assert.equal(createTools(dir).security_recon, undefined);
     assert.equal(createTools(dir).http_probe, undefined);
@@ -217,7 +217,7 @@ test("provider tools are registered in attack mode only", async () => {
 
     // The legacy recon tooling stays for backwards compatibility.
     assert.ok(tools.security_recon);
-    assert.equal(tools.bash, undefined, "shell must stay removed in attack mode");
+    assert.ok(tools.bash, "shell must be available for scripts and scanner CLIs in attack mode");
     assert.equal(tools.http_request, undefined, "unscoped HTTP must stay removed");
 
     deactivateSecuritySession();
