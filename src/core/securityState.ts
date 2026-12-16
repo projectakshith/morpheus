@@ -1084,7 +1084,6 @@ export function createSecurityStateTool(onState?: (state: SecurityState) => void
           throw new Error(`Unknown action: ${action}.`);
         }
         const filePath = await saveSecurityState(state, cwd, state.revision - 1);
-        onState?.(state);
         try {
           if (milestoneEvent) {
             await appendCampaignEvent(cwd, engagement.id, {
@@ -1106,6 +1105,8 @@ export function createSecurityStateTool(onState?: (state: SecurityState) => void
         } catch {
           // Checkpoint logging must never fail a successful ledger write.
         }
+        /* Notify after the checkpoint append so listeners reading the log see the new events. */
+        onState?.(state);
         let ledgerNote = "";
         let ledgerSynced: number | undefined;
         let ledgerError: string | undefined;
