@@ -20,6 +20,8 @@ import { buildSecurityReport, dedupeFindings, isConfirmedReportStatus, type Ledg
 import { SQLiteEvidenceStore, defaultEvidenceDbPath } from "../security/evidence/db";
 import { ensureEngagementWorkspace } from "../core/workspace";
 import { readPlaybook, chapters, domains } from "../security/playbooks/index";
+import { loadSecuritySnapshot } from "../security/campaign/snapshot";
+import { formatAttackPlan, formatCheckpointsView } from "../security/campaign/plan";
 import { formatError } from "../utils/errors";
 
 const USAGE = [
@@ -29,6 +31,8 @@ const USAGE = [
   "       `/attack reset`  — clear saved engagement scope from workspace",
   "       `/attack loot`   — view captured unredacted credentials and sensitive tokens",
   "       `/attack report` — generate structured executive report with findings",
+  "       `/attack plan`   — show the stage checklist, gate, blockers and tools",
+  "       `/attack checkpoints` — show the campaign checkpoint timeline",
   "",
   "Only name hosts you own or are authorized to test. The scope is written to `.morpheus/engagement.json` and every recon call checks it.",
 ].join("\n");
@@ -53,7 +57,7 @@ function addThread(ctx: CommandContext, response: string): void {
 
 interface AttackArgs {
   target: string;
-  subcommand: "status" | "loot" | "report" | "probe" | "drill" | "resume" | "reset" | "none";
+  subcommand: "status" | "loot" | "report" | "probe" | "drill" | "resume" | "reset" | "plan" | "checkpoints" | "none";
   goal?: string;
   depth?: string;
   auth: string;
@@ -135,6 +139,10 @@ function parseArgs(tokens: string[]): AttackArgs {
       parsed.subcommand = "loot";
     } else if (token === "report" || token === "summary") {
       parsed.subcommand = "report";
+    } else if (token === "plan") {
+      parsed.subcommand = "plan";
+    } else if (token === "checkpoints" || token === "timeline") {
+      parsed.subcommand = "checkpoints";
     } else if (token === "probe") {
       parsed.subcommand = "probe";
     } else if (token === "drill") {
@@ -315,6 +323,21 @@ export class AttackCommand implements CommandHandler {
         `JSON written: ${jsonPath}`,
         ...(written.length ? [`Finding documents (${written.length}):`, ...written.map((file) => `- ${file}`)] : []),
       ].join("\n"));
+      return true;
+    }
+
+    if (args.subcommand === "plan" || args.subcommand === "checkpoints") {
+      const engagement = await loadEngagement(cwd);
+      if (!engagement) {
+        addThread(ctx, "No active engagement. Run `/attack <host>` first to declare scope.");
+        return true;
+      }
+      const snapshot = await loadSecuritySnapshot(cwd, { engagementId: engagement.id });
+      if (!snapshot) {
+        addThread(ctx, "No campaign state found for this workspace engagement yet.");
+        return true;
+      }
+      addThread(ctx, args.subcommand === "plan" ? formatAttackPlan(snapshot) : formatCheckpointsView(snapshot));
       return true;
     }
 
@@ -642,6 +665,21 @@ export class OffenseSpecCommand implements CommandHandler {
   }
 }
 
+export class CheckpointsCommand implements CommandHandler {
+  public readonly name = "checkpoints";
+  public readonly description = "Show the campaign checkpoint timeline for the armed engagement";
+  public readonly aliases = ["/checkpoints", "/timeline"];
+
+  public matches(trimmed: string): boolean {
+    return /^\/(?:checkpoints|timeline)(?:\s|$)/i.test(trimmed);
+  }
+
+  public async execute(_trimmed: string, ctx: CommandContext): Promise<boolean> {
+    return attackCommand.execute("/attack checkpoints", ctx);
+  }
+}
+
 export const attackCommand = new AttackCommand();
 export const normalCommand = new NormalCommand();
 export const offenseSpecCommand = new OffenseSpecCommand();
+export const checkpointsCommand = new CheckpointsCommand();

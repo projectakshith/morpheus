@@ -16,7 +16,7 @@ import { morpheusCommand } from "./morpheus";
 import { neoCommand } from "./neo";
 import { usageCommand } from "./usage";
 import { cuaCommand } from "./cua";
-import { attackCommand, normalCommand, offenseSpecCommand } from "./attack";
+import { attackCommand, checkpointsCommand, normalCommand, offenseSpecCommand } from "./attack";
 import { programsCommand } from "./programs";
 import { rewindCommand } from "./rewind";
 import { steerCommand } from "./steer";
@@ -52,6 +52,7 @@ export class CommandRegistry {
     this.register(attackCommand);
     this.register(normalCommand);
     this.register(offenseSpecCommand);
+    this.register(checkpointsCommand);
     this.register(programsCommand);
     this.register(rewindCommand);
     this.register(steerCommand);
