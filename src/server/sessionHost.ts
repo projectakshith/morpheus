@@ -94,11 +94,7 @@ export class SessionHost {
   private titleSource: TitleSource;
   private log: MorpheusEvent[] = [];
   private listeners = new Set<(event: MorpheusEvent) => void>();
-  private queue: { threadId: string; prompt: string; images?: Array<{ mimeType: string; data: string; offset: number }>; auto?: boolean }[] = [];
-  /** Budget/step continuations already spent on the current objective. */
-  private autoContinuations = 0;
-  private static readonly MAX_AUTO_CONTINUATIONS = 6;
-  private static readonly MAX_GENERAL_AUTO_CONTINUATIONS = 3;
+  private queue: { threadId: string; prompt: string; images?: Array<{ mimeType: string; data: string; offset: number }> }[] = [];
   private abortController: AbortController | null = null;
   private running = false;
   private titleAttempted = false;
@@ -211,18 +207,16 @@ export class SessionHost {
   }
 
   startTurn(prompt: string, images?: Array<{ mimeType: string; data: string; offset: number }>): { threadId: string; queued: boolean } {
-    this.autoContinuations = 0;
-    return this.enqueueTurn(prompt, images, false);
+    return this.enqueueTurn(prompt, images);
   }
 
   private enqueueTurn(
     prompt: string,
     images?: Array<{ mimeType: string; data: string; offset: number }>,
-    auto = false,
   ): { threadId: string; queued: boolean } {
     const threadId = uid("thread");
     if (this.running) {
-      this.queue.push({ threadId, prompt, images, auto });
+      this.queue.push({ threadId, prompt, images });
       this.emit({ type: "turn.queued", threadId, index: this.state.threads.length + 1, prompt: promptWithImageLabels(prompt, images) });
       this.emit({ type: "status", status: "running", queued: this.queue.length });
       return { threadId, queued: true };
@@ -815,39 +809,7 @@ export class SessionHost {
     if (this.queue.length === 0) await this.disableAutopilot();
     await this.persist();
     await this.flushJournal();
-    if (this.shouldAutoContinue(result?.stopReason)) {
-      this.autoContinuations++;
-      this.enqueueTurn(
-        [
-          "Continue the same objective from exactly where you stopped.",
-          "Do not restate what is already established, do not re-scan what you already mapped, and do not summarize instead of acting.",
-          "Take the next highest-value in-scope action and keep the ledger current.",
-        ].join(" "),
-        undefined,
-        true,
-      );
-      this.emit({
-        type: "turn.queued",
-        threadId: uid("thread"),
-        index: this.state.threads.length + 1,
-        prompt: `[auto-continue ${this.autoContinuations}/${this.securityMode.active || this.state.autopilot ? SessionHost.MAX_AUTO_CONTINUATIONS : SessionHost.MAX_GENERAL_AUTO_CONTINUATIONS}]`,
-      });
-    }
     this.drainQueue(outcome === "completed" || outcome === "refused" ? "idle" : outcome);
-  }
-
-  /**
-   * A resource ceiling is a checkpoint, not an answer. This applies to ordinary
-   * coding work as much as to attack mode: stopping at the budget and waiting for
-   * the operator to type "continue" is the behaviour this removes.
-   */
-  private shouldAutoContinue(stopReason: string | undefined): boolean {
-    if (!stopReason) return false;
-    const engaged = this.securityMode.active || Boolean(this.state.autopilot);
-    if (!engaged) return false;
-    const eligible = ["token_budget", "step_limit", "loop_guard"] as const;
-    if (!(eligible as readonly string[]).includes(stopReason)) return false;
-    return this.autoContinuations < SessionHost.MAX_AUTO_CONTINUATIONS;
   }
 
   resolveQuestions(requestId: string, answers: Record<string, string> | null): boolean {
