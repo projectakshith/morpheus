@@ -37,16 +37,19 @@ export interface RequestDiagnostic {
   finishReason?: string; usage?: TokenUsage;
   bodyBytes?: number; systemBytes?: number; toolSchemaBytes?: number;
   httpStatus?: number; retryCount: number; firstEventMs?: number; servedRoute?: string; gatewayRequestId?: string;
+  route?: string; failoverFrom?: string[];
   errorCategory?: "http" | "transport" | "aborted" | "stream";
 }
 
 export interface StreamEvent {
-  type: "text" | "reasoning" | "tool_call" | "usage" | "finish";
+  type: "text" | "reasoning" | "tool_call" | "usage" | "finish" | "route";
   text?: string;
   reasoning?: string;
   toolCall?: ToolCall;
   usage?: TokenUsage;
   finishReason?: string;
+  route?: string;
+  failoverFrom?: string[];
 }
 
 export interface ChatStreamOptions {
@@ -406,12 +409,18 @@ export class Operator {
     let outcome: RequestDiagnostic["outcome"] = "aborted";
     let finishReason: string | undefined;
     let usage: TokenUsage | undefined;
+    let route: string | undefined;
+    let failoverFrom: string[] | undefined;
     const metrics: Pick<RequestDiagnostic, "httpStatus" | "retryCount" | "firstEventMs" | "servedRoute" | "gatewayRequestId" | "errorCategory" | "bodyBytes" | "systemBytes" | "toolSchemaBytes"> = { retryCount: 0 };
     try {
       for await (const event of this.chatStreamInner(options, requestId, metrics)) {
         if (metrics.firstEventMs === undefined && (event.type === "text" || event.type === "reasoning" || event.type === "tool_call")) metrics.firstEventMs = Math.max(0, Date.now() - started);
         if (event.type === "finish") finishReason = event.finishReason;
         if (event.type === "usage") usage = event.usage;
+        if (event.type === "route" && event.route) {
+          route = event.route;
+          if (event.failoverFrom?.length) failoverFrom = event.failoverFrom;
+        }
         yield event;
       }
       outcome = options.abortSignal?.aborted ? "aborted" : "completed";
@@ -421,7 +430,7 @@ export class Operator {
       throw error;
     } finally {
       try {
-        await this.onRequestDiagnostic?.({ requestId, model: this.model, messageCount: options.messages.length, toolCount: Array.isArray(options.tools) ? options.tools.length : Object.keys(options.tools ?? {}).length, durationMs: Math.max(0, Date.now() - started), outcome, finishReason, usage, ...metrics });
+        await this.onRequestDiagnostic?.({ requestId, model: this.model, messageCount: options.messages.length, toolCount: Array.isArray(options.tools) ? options.tools.length : Object.keys(options.tools ?? {}).length, durationMs: Math.max(0, Date.now() - started), outcome, finishReason, usage, ...(route ? { route } : {}), ...(failoverFrom?.length ? { failoverFrom } : {}), ...metrics });
       } catch { /* Diagnostics must not interrupt a model request. */ }
     }
   }
@@ -564,10 +573,6 @@ export class Operator {
             continue;
           }
 
-          if (typeof parsed.x_neo_route === "string") {
-            metrics.servedRoute = parsed.x_neo_route.slice(0, 256);
-          }
-
           /* Surface upstream errors rather than silently skipping them */
           if (parsed.error) {
             const errorMsg =
@@ -575,6 +580,19 @@ export class Operator {
                 ? parsed.error
                 : parsed.error.message || JSON.stringify(parsed.error);
             throw new Error(`[Upstream Error] ${errorMsg}`);
+          }
+
+          if (typeof parsed.x_neo_route === "string" && parsed.x_neo_route.trim()) {
+            const servedRoute = parsed.x_neo_route.trim();
+            const failoverFrom = Array.isArray(parsed.x_neo_failover_from)
+              ? parsed.x_neo_failover_from.filter((v: unknown): v is string => typeof v === "string")
+              : [];
+            metrics.servedRoute = servedRoute.slice(0, 256);
+            yield {
+              type: "route",
+              route: servedRoute,
+              ...(failoverFrom.length > 0 ? { failoverFrom } : {}),
+            };
           }
 
           if (parsed.usage) {

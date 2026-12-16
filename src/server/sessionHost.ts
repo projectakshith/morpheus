@@ -18,6 +18,7 @@ import { applyEvent } from "../protocol/reducer";
 import type { EventBody, MorpheusEvent, SessionSnapshot } from "../protocol/types";
 import { savePreferredModel, savePreferredReasoningEffort } from "../core/userSettings";
 import { loadEngagement } from "../core/engagement";
+import { backgroundTasks } from "../core/backgroundTasks";
 import { deactivateSecuritySession, getSecuritySession, setSecuritySession, type SecuritySessionState } from "../core/securitySession";
 import { validateAnswers, type QuestionSpec } from "../core/questions";
 import { acquireClosedLid, setupClosedLid, uninstallClosedLid, closedLidStatus, type PowerLease } from "../autopilot/closedLid";
@@ -451,6 +452,7 @@ export class SessionHost {
   dispose(): void {
     this.disposed = true;
     this.abort();
+    backgroundTasks.killSession(this.state.id);
     this.listeners.clear();
   }
 
@@ -673,6 +675,25 @@ export class SessionHost {
         onStepStart: (step) => {
           this.emit({ type: "step.started", threadId, step });
           if (!thinkingId) startThinking();
+        },
+        onRetry: (info) => {
+          if (info) endThinking();
+          this.emit({
+            type: "turn.retry",
+            threadId,
+            retryState: info ? { attempt: info.attempt, retryAt: Date.now() + info.delayMs, error: info.error } : null,
+          });
+        },
+        onRouteChange: ({ route, failoverFrom }) => {
+          this.emit({ type: "turn.route", threadId, route, ...(failoverFrom?.length ? { failoverFrom } : {}) });
+          if (failoverFrom && failoverFrom.length > 0) {
+            this.emit({
+              type: "narration",
+              threadId,
+              stepId: uid("note"),
+              text: `[route failover] ${failoverFrom.join(", ")} -> ${route}`,
+            });
+          }
         },
         onReasoningDelta: (delta) => {
           const stepId = thinkingId ?? startThinking();

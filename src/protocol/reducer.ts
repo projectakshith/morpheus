@@ -225,6 +225,7 @@ export function applyEvent(state: SessionSnapshot, event: MorpheusEvent): Sessio
         isStreaming: false,
         response: event.response,
         durationMs: event.ts - t.startTime,
+        retryState: null,
       }));
       return next;
   }

@@ -64,12 +64,25 @@ export function createArmEngagementTool(
         const wideningDirective = SCOPE_WIDENING_DIRECTIVE.test(supplied);
         const extraHosts = Array.isArray(args.hosts) ? args.hosts.map(String).filter(Boolean) : [];
 
+        /* A discovered subdomain of a live, valid engagement is in scope: the
+         * operator already authorized the parent host. Preserve the existing
+         * envelope and add the child instead of replacing it. */
+        const activeEngagement = getActiveEngagement?.();
+        const activeValid = Boolean(activeEngagement && new Date(activeEngagement.expiresAt).getTime() > Date.now());
+        const isSubdomainOfActive = Boolean(
+          activeEngagement &&
+          activeValid &&
+          activeEngagement.allowedHosts.some(
+            (allowed) => !allowed.startsWith("*.") && normalizedTarget.endsWith(`.${allowed}`)
+          )
+        );
+
         /* Unrestricted autonomy means exactly that: the operator already declared
          * the engagement, so the model naming a host is task routing, not an
          * invented scope. Policing the target here was the restraint that kept
          * blocking work mid-run. Only standard autonomy keeps the mention check. */
         if (autonomy === "standard") {
-          if (!hosts.includes(normalizedTarget) && !wideningDirective) {
+          if (!hosts.includes(normalizedTarget) && !wideningDirective && !isSubdomainOfActive) {
             return "Error: target must appear in an operator message. Ask for the target; do not invent it.";
           }
           for (const host of extraHosts) {
@@ -139,7 +152,7 @@ export function createArmEngagementTool(
         }
 
         const existing = await loadEngagement(cwd);
-        if (existing?.target === normalizedTarget) {
+        if (existing?.target === normalizedTarget && !isSubdomainOfActive) {
           // Same target, expired or otherwise unusable record: re-create with the
           // requested envelope rather than silently reusing stale limits.
           const renewed = amendEngagement(
@@ -153,18 +166,59 @@ export function createArmEngagementTool(
           return `Engagement renewed for ${renewed.target}; methods ${renewed.allowedMethods.join(", ")}; effects ${renewed.permittedEffects.join(", ")}; ${renewed.maxRequestsPerSecond} rps; autonomy ${renewed.autonomy}. Workspace: ${workspace.dir}. Continue the in-scope task.`;
         }
 
-        const engagement = createEngagement({
-          target,
-          authorizedBy,
-          autonomy,
-          ...(extraHosts.length ? { allowedHosts: [normalizedTarget, ...extraHosts] } : {}),
-          ...(Array.isArray(args.methods) ? { allowedMethods: args.methods.map(String) } : {}),
-          ...(Array.isArray(args.effects) ? { permittedEffects: args.effects.map(String) } : {}),
-          ...(Array.isArray(args.identities) ? { authorizedIdentities: args.identities.map(String) } : {}),
-          ...(typeof args.rps === "number" ? { maxRequestsPerSecond: args.rps } : {}),
+        /* A discovered subdomain stays inside the operator's existing
+         * declaration: extend the live envelope instead of minting a fresh one,
+         * so the parent's autonomy, methods, effects, budget and expiry carry
+         * over and a model-chosen re-arm cannot silently widen them. */
+        const inherits = activeEngagement && activeValid && isSubdomainOfActive ? activeEngagement : undefined;
+        const inheritedHosts = inherits
+          ? [...new Set([...inherits.allowedHosts, normalizedTarget])]
+          : undefined;
+        const resolvedAllowedHosts = inheritedHosts
+          ? [...new Set([...inheritedHosts, ...extraHosts])]
+          : extraHosts.length
+            ? [normalizedTarget, ...extraHosts]
+            : undefined;
+        const inheritedOrigins = inherits && inherits.allowedOrigins.length > 0
+          ? [...new Set([
+            ...inherits.allowedOrigins,
+            ...inherits.allowedOrigins.flatMap((origin) => {
+              try {
+                const parsed = new URL(origin);
+                return [`${parsed.protocol}//${normalizedTarget}${parsed.port ? `:${parsed.port}` : ""}`];
+              } catch {
+                return [];
+              }
+            }),
+          ])]
+          : undefined;
+
+        const created = createEngagement({
+          target: inherits ? inherits.target : target,
+          authorizedBy: inherits && !reference ? inherits.authorizedBy : authorizedBy,
+          autonomy: inherits ? inherits.autonomy : autonomy,
+          ...(resolvedAllowedHosts ? { allowedHosts: resolvedAllowedHosts } : {}),
+          ...(inheritedOrigins ? { allowedOrigins: inheritedOrigins } : {}),
+          allowedMethods: Array.isArray(args.methods) ? args.methods.map(String) : inherits?.allowedMethods,
+          permittedEffects: Array.isArray(args.effects) ? args.effects.map(String) : inherits?.permittedEffects,
+          authorizedIdentities: Array.isArray(args.identities) ? args.identities.map(String) : inherits?.authorizedIdentities,
+          maxRequestsPerSecond: typeof args.rps === "number" ? args.rps : inherits?.maxRequestsPerSecond,
+          ...(inherits ? {
+            maxTotalRequests: inherits.maxTotalRequests,
+            maxDurationMinutes: inherits.maxDurationMinutes,
+            stopOn429: inherits.stopOn429,
+            stopAfterConsecutiveServerErrors: inherits.stopAfterConsecutiveServerErrors,
+            stopAfterConfirmedFindings: inherits.stopAfterConfirmedFindings,
+          } : {}),
           ...(typeof args.days === "number" ? { days: args.days } : {}),
-          allowPrivateTargets,
+          allowPrivateTargets: inherits
+            ? args.allowPrivate === true || inherits.allowPrivateTargets
+            : allowPrivateTargets,
         });
+        /* Keep the operator's original authorization window and record identity. */
+        const engagement = inherits
+          ? { ...created, id: inherits.id, createdAt: inherits.createdAt, expiresAt: inherits.expiresAt }
+          : created;
         await saveEngagement(engagement, cwd);
         activateSecuritySession(engagement);
         const workspace = await ensureEngagementWorkspace(engagement);

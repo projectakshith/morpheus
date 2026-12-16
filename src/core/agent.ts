@@ -5,7 +5,7 @@ import { createTools } from "../tools/index";
 import { createBatchEditTool } from "../tools/edit";
 import { truncateOutput } from "../tools/construct";
 import { createMcpTools, listConfiguredMcpServers } from "../tools/mcp";
-import { isParallelToolOptionError, Operator } from "../provider/operator";
+import { isParallelToolOptionError, Operator, type StreamEvent } from "../provider/operator";
 import { gatherContext, buildSystemPrompt } from "./context";
 import { resolveRequestedRepository } from "./repositoryLookup";
 import { createCodingToolCatalog } from "./codingTools";
@@ -105,6 +105,132 @@ function isHistorySizeError(error: unknown): boolean {
   if (!match) return false;
   return match[1] === "413" ||
     /context_length_exceeded|maximum context length|context (?:window|length) (?:exceeded|is too small)|(?:request|payload|prompt|input) (?:body |is )?too (?:large|long)/i.test(match[2]);
+}
+
+const FAST_RETRY_COUNT = 3;
+const COOLDOWN_BASE_MS = 30_000;
+const COOLDOWN_MAX_MS = 300_000;
+const MAX_STREAM_RETRIES = FAST_RETRY_COUNT + 6;
+const NON_RETRYABLE_HTTP_STATUS = /^\[Operator HTTP (400|401|403|404|413|422)\]/;
+const TRANSIENT_FAILURE = /overload|rate.?limit|too many requests|\b429\b|timed? out|timeout|temporar|try again|connection (?:reset|closed)|socket hang up|ECONNRESET|ECONNREFUSED|EPIPE|fetch failed|\b50[234]\b|service unavailable|bad gateway|gateway time-?out|Stream ended/i;
+
+export function isRetryableStreamError(err: unknown): boolean {
+  if (err instanceof Error && err.name === "AbortError") return false;
+  const msg = err instanceof Error ? err.message : String(err);
+  if (NON_RETRYABLE_HTTP_STATUS.test(msg)) return false;
+  // The gateway's parallel-tool hint rejection is handled by disabling the hint,
+  // not by replaying the same request.
+  if (msg.startsWith("[Upstream Error]") && isParallelToolOptionError(msg)) return false;
+  // A 200 SSE chunk can carry a permanent provider failure (unknown model, bad
+  // key, content policy). Only replay upstream errors that look transient.
+  if (msg.startsWith("[Upstream Error]")) return TRANSIENT_FAILURE.test(msg);
+  return true;
+}
+
+export function nextAutoRetryDelayMs(attempt: number): number {
+  if (attempt < FAST_RETRY_COUNT) {
+    return 1000 * 2 ** attempt;
+  }
+  const cooldownRound = attempt - FAST_RETRY_COUNT;
+  return Math.min(COOLDOWN_MAX_MS, COOLDOWN_BASE_MS * 2 ** cooldownRound);
+}
+
+async function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    const abortErr = new Error("Aborted");
+    abortErr.name = "AbortError";
+    throw abortErr;
+  }
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      const abortErr = new Error("Aborted");
+      abortErr.name = "AbortError";
+      reject(abortErr);
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+/**
+ * Retries transient stream failures (truncated responses, transport resets, 5xx)
+ * as long as no model output has reached the caller yet. HTTP-level retries are
+ * handled by the operator; this layer covers streams that die mid-body.
+ */
+export async function consumeStreamWithAutoRetry(
+  createStream: () => AsyncIterable<StreamEvent>,
+  onEvent: (event: StreamEvent) => void,
+  options: {
+    abortSignal?: AbortSignal;
+    onRetry?: (info: { attempt: number; delayMs: number; error: string } | null) => void;
+    sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+  } = {}
+): Promise<void> {
+  const sleep = options.sleep ?? sleepWithAbort;
+  let attempt = 0;
+  let retryNotified = false;
+  /** Clear a pending retry banner exactly once, so the UI is not spammed per token. */
+  const clearRetry = () => {
+    if (!retryNotified) return;
+    retryNotified = false;
+    options.onRetry?.(null);
+  };
+
+  while (true) {
+    let emittedModelOutput = false;
+    try {
+      for await (const event of createStream()) {
+        if (options.abortSignal?.aborted) {
+          clearRetry();
+          return;
+        }
+        // Reasoning is streamed straight to the caller here, so a retry would
+        // duplicate it; treat it as committed output just like text/tool calls.
+        if ((event.type === "text" && event.text) ||
+            (event.type === "tool_call" && event.toolCall) ||
+            (event.type === "reasoning" && event.reasoning)) {
+          emittedModelOutput = true;
+        }
+        if (emittedModelOutput) clearRetry();
+        onEvent(event);
+      }
+      clearRetry();
+      return;
+    } catch (err: unknown) {
+      if (options.abortSignal?.aborted || emittedModelOutput || !isRetryableStreamError(err)) {
+        clearRetry();
+        throw err;
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      if (attempt >= MAX_STREAM_RETRIES) {
+        clearRetry();
+        throw err;
+      }
+      // Operator.fetchWithRetry already ran fast retries for HTTP/network errors; jump to cooldown.
+      if (attempt === 0 && (msg.startsWith("[Operator HTTP ") || msg.includes("fetch failed"))) {
+        attempt = FAST_RETRY_COUNT;
+      }
+      const isStreamTruncation = /Stream ended unexpectedly|Stream ended before a terminal|stream truncated/i.test(msg);
+      const delayMs = isStreamTruncation
+        ? Math.min(15_000, nextAutoRetryDelayMs(attempt))
+        : nextAutoRetryDelayMs(attempt);
+      attempt += 1;
+      retryNotified = true;
+      options.onRetry?.({ attempt, delayMs, error: msg });
+      try {
+        await sleep(delayMs, options.abortSignal);
+      } catch (sleepErr: unknown) {
+        // Aborted during the cooldown: drop the banner so the session does not
+        // stay stuck showing a retry that will never happen.
+        clearRetry();
+        throw sleepErr;
+      }
+    }
+  }
 }
 
 const FILE_MUTATION_TOOLS = new Set(["write_file", "edit_file", "edit_files"]);
@@ -455,7 +581,20 @@ export async function runAgent(
     }, () => options.maxTotalTokens !== undefined
       ? Math.max(0, explorationTokenBudget - promptTokens - completionTokens - reservedWorkerTokens)
       : Number.MAX_SAFE_INTEGER,
-      securityMode ? undefined : createWorkerRoute(operator.getBaseURL(), operator.getModel(), prompt))
+      createWorkerRoute(operator.getBaseURL(), operator.getModel(), prompt),
+      async (paths, reason, signal) => {
+        if (options.permissionMode === "fullAccess") return true;
+        if (!options.onPermissionRequest) return false;
+        let cancelled = false;
+        const decision = await options.onPermissionRequest({
+          id: `delegate_${randomUUID()}`,
+          tool: "delegate_tasks",
+          args: { files: paths },
+          reason,
+          cancel: () => { cancelled = true; },
+        });
+        return !cancelled && !signal?.aborted && decision === "allow";
+      })
     : undefined;
 
   const makeLocalTools = () => createTools(
@@ -470,6 +609,7 @@ export async function runAgent(
     {
       delegateTool,
       access: options.toolAccess,
+      sessionId: options.sessionId,
       allowedWritePaths: options.allowedWritePaths,
       readOutputBudgetBytes: () => activeReadOutputBudgetBytes,
       useRipgrep: compactCoding,
@@ -777,66 +917,80 @@ export async function runAgent(
       while (true) {
         try {
           requestPurpose = retriedWithoutOldHistory ? "context_recovery" : "model_step";
-          const stream = operator.chatStream({
-            system: currentSystemPrompt,
-            messages: requestMessages,
-            tools: stepTools,
-            parallelToolCalls,
-            abortSignal: options.abortSignal,
-          });
-
           let leadingFilterBuffer = "";
           let leadingFilterDone = false;
 
-          for await (const event of stream) {
-            receivedProviderEvent = true;
-            if (options.abortSignal?.aborted) {
-              wasAborted = true;
-              break;
-            }
+          await consumeStreamWithAutoRetry(
+            () => operator.chatStream({
+              system: currentSystemPrompt,
+              messages: requestMessages,
+              tools: stepTools,
+              parallelToolCalls,
+              abortSignal: options.abortSignal,
+            }),
+            (event) => {
+              if (event.type !== "route") receivedProviderEvent = true;
+              if (options.abortSignal?.aborted) {
+                wasAborted = true;
+                return;
+              }
 
-            if (event.type === "text" && event.text) {
-              if (!leadingFilterDone) {
-                leadingFilterBuffer += event.text;
-                if (leadingFilterBuffer.startsWith("[")) {
-                  const closeIdx = leadingFilterBuffer.indexOf("]");
-                  if (closeIdx !== -1) {
-                    const tag = leadingFilterBuffer.slice(0, closeIdx + 1);
-                    if (/^\[transcript\s+[^\]]+\]/i.test(tag)) {
-                      leadingFilterBuffer = leadingFilterBuffer.slice(closeIdx + 1).replace(/^[\r\n]+/, "");
-                    }
-                    leadingFilterDone = true;
-                    if (leadingFilterBuffer) {
+              if (event.type === "text" && event.text) {
+                if (!leadingFilterDone) {
+                  leadingFilterBuffer += event.text;
+                  if (leadingFilterBuffer.startsWith("[")) {
+                    const closeIdx = leadingFilterBuffer.indexOf("]");
+                    if (closeIdx !== -1) {
+                      const tag = leadingFilterBuffer.slice(0, closeIdx + 1);
+                      if (/^\[transcript\s+[^\]]+\]/i.test(tag)) {
+                        leadingFilterBuffer = leadingFilterBuffer.slice(closeIdx + 1).replace(/^[\r\n]+/, "");
+                      }
+                      leadingFilterDone = true;
+                      if (leadingFilterBuffer) {
+                        assistantContent += leadingFilterBuffer;
+                        options.onTextDelta?.(leadingFilterBuffer);
+                        leadingFilterBuffer = "";
+                      }
+                    } else if (leadingFilterBuffer.length > 64) {
+                      leadingFilterDone = true;
                       assistantContent += leadingFilterBuffer;
                       options.onTextDelta?.(leadingFilterBuffer);
                       leadingFilterBuffer = "";
                     }
-                  } else if (leadingFilterBuffer.length > 64) {
+                  } else {
                     leadingFilterDone = true;
                     assistantContent += leadingFilterBuffer;
                     options.onTextDelta?.(leadingFilterBuffer);
                     leadingFilterBuffer = "";
                   }
                 } else {
-                  leadingFilterDone = true;
-                  assistantContent += leadingFilterBuffer;
-                  options.onTextDelta?.(leadingFilterBuffer);
-                  leadingFilterBuffer = "";
+                  assistantContent += event.text;
+                  options.onTextDelta?.(event.text);
                 }
-              } else {
-                assistantContent += event.text;
-                options.onTextDelta?.(event.text);
+              } else if (event.type === "reasoning" && event.reasoning) {
+                options.onReasoningDelta?.(event.reasoning);
+              } else if (event.type === "tool_call" && event.toolCall) {
+                toolCalls.push(event.toolCall);
+              } else if (event.type === "usage" && event.usage) {
+                /* Provider usage events are request snapshots; keep the final snapshot once per request. */
+                requestUsage = event.usage;
+              } else if (event.type === "finish") {
+                finishReason = event.finishReason;
+              } else if (event.type === "route" && event.route) {
+                options.onRouteChange?.({ route: event.route, failoverFrom: event.failoverFrom });
               }
-            } else if (event.type === "reasoning" && event.reasoning) {
-              options.onReasoningDelta?.(event.reasoning);
-            } else if (event.type === "tool_call" && event.toolCall) {
-              toolCalls.push(event.toolCall);
-            } else if (event.type === "usage" && event.usage) {
-              /* Provider usage events are request snapshots; keep the final snapshot once per request. */
-              requestUsage = event.usage;
-            } else if (event.type === "finish") {
-              finishReason = event.finishReason;
+            },
+            {
+              abortSignal: options.abortSignal,
+              onRetry: (info) => {
+                requestUsage = undefined;
+                if (info) void logger.logRetry(stepCount, info);
+                options.onRetry?.(info);
+              },
             }
+          );
+          if (options.abortSignal?.aborted) {
+            wasAborted = true;
           }
 
           if (!leadingFilterDone && leadingFilterBuffer) {
@@ -1253,6 +1407,8 @@ export async function runAgent(
                 result = { output: "[Workspace changed while approval was pending. Request approval again in the current workspace.]", isError: true, status: "cancelled" };
               } else {
                 result = await executeToolSafely(targetTool, parsedArgs, approvedCwd, actionController.signal, toolCall.id, options.sessionId);
+                callGuard.record(toolName, parsedArgs, approvalStep, toolCall.id, result.output, result.isError,
+                  typeof result.metadata?.revision === "string" ? result.metadata.revision : undefined);
               }
               await logger.logToolResult(approvalStep, toolName, result.output, result.isError);
               options.onPermissionResult?.(toolName, { output: result.output, status: result.status, metadata: { ...result.metadata, isError: result.isError } }, toolCall.id);
@@ -1458,30 +1614,44 @@ export async function runAgent(
     try {
       if (!finalPrepared.fits) throw new Error("Required context exceeds the model capacity even after projection; original session results are preserved.");
       requestPurpose = "synthesis";
-      const finalStream = operator.chatStream({
-        system: currentSystemPrompt,
-        messages: compactedMessages,
-        tools: {},
-        abortSignal: options.abortSignal,
-      });
+      await consumeStreamWithAutoRetry(
+        () => operator.chatStream({
+          system: currentSystemPrompt,
+          messages: compactedMessages,
+          tools: {},
+          abortSignal: options.abortSignal,
+        }),
+        (event) => {
+          if (options.abortSignal?.aborted) {
+            wasAborted = true;
+            return;
+          }
 
-      for await (const event of finalStream) {
-        if (options.abortSignal?.aborted) {
-          wasAborted = true;
-          break;
+          if (event.type === "text" && event.text) {
+            fullResponse += event.text;
+            options.onTextDelta?.(event.text);
+          } else if (event.type === "reasoning" && event.reasoning) {
+            options.onReasoningDelta?.(event.reasoning);
+          } else if (event.type === "usage" && event.usage) {
+            /* Usage chunks can repeat cumulative provider snapshots during streaming. */
+            finalRequestUsage = event.usage;
+          } else if (event.type === "finish") {
+            finalFinishReason = event.finishReason;
+          } else if (event.type === "route" && event.route) {
+            options.onRouteChange?.({ route: event.route, failoverFrom: event.failoverFrom });
+          }
+        },
+        {
+          abortSignal: options.abortSignal,
+          onRetry: (info) => {
+            finalRequestUsage = undefined;
+            if (info) void logger.logRetry(stepCount, info);
+            options.onRetry?.(info);
+          },
         }
-
-        if (event.type === "text" && event.text) {
-          fullResponse += event.text;
-          options.onTextDelta?.(event.text);
-        } else if (event.type === "reasoning" && event.reasoning) {
-          options.onReasoningDelta?.(event.reasoning);
-        } else if (event.type === "usage" && event.usage) {
-          /* Usage chunks can repeat cumulative provider snapshots during streaming. */
-          finalRequestUsage = event.usage;
-        } else if (event.type === "finish") {
-          finalFinishReason = event.finishReason;
-        }
+      );
+      if (options.abortSignal?.aborted) {
+        wasAborted = true;
       }
 
       const completedUsage = finalRequestUsage;
