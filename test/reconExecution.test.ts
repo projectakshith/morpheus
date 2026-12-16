@@ -243,6 +243,26 @@ test("an exhausted budget blocks the next execution without spawning", async () 
   assert.equal(ran, false);
 });
 
+test("sequential provider runs never exhaust concurrency capacity", async () => {
+  const ledger = new BudgetLedger({ requests: 5000, durationMs: 86_400_000, dataBytes: 1_073_741_824, concurrency: 4, targets: 1000 });
+  const { deps } = await harness({ ledger, stdout: "" });
+  for (let index = 0; index < 3; index++) {
+    const result = await executeReconCapability({
+      capability: "dns.resolve",
+      invocationId: `inv-seq-${index}`,
+      arguments: { names: ["example.edu"] },
+    }, deps);
+    assert.equal(
+      result.diagnostics.some(item => item.code === "BUDGET_EXCEEDED"),
+      false,
+      `run ${index} must not hit the concurrency budget`
+    );
+    assert.notEqual(result.status, "blocked");
+  }
+  assert.equal(ledger.snapshot().available.concurrency, 4);
+  assert.equal(ledger.snapshot().consumed.concurrency, 0);
+});
+
 test("drivers build shell-free argv and never accept raw flags", () => {
   const dns = dnsxDriver.build({ names: ["example.edu"], recordTypes: ["a", "txt"] }, {});
   assert.deepEqual(dns.argv.slice(0, 4), ["-json", "-silent", "-resp", "-timeout"]);

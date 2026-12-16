@@ -76,7 +76,11 @@ export class BudgetLedger {
     }
     reservation.state = "committed";
     reservation.actual = copy(actual);
-    this.#consumed = add(this.#consumed, actual);
+    // Concurrency is an in-flight capacity bound, not cumulative spend. Committing
+    // a run retires its concurrency reservation without permanently charging it;
+    // otherwise a couple of provider calls would exhaust the engagement's
+    // concurrency allowance for the rest of the process.
+    this.#consumed = add(this.#consumed, { ...actual, concurrency: 0 });
     return structuredClone(reservation);
   }
 

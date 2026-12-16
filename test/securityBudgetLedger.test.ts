@@ -24,6 +24,19 @@ test("budget reservations are atomic and release or commit exactly once", () => 
   assert.throws(() => ledger.commit("run-1", committed.actual!), /not reserved/);
 });
 
+test("committing a reservation retires concurrency without consuming it permanently", () => {
+  const ledger = new BudgetLedger(capacity);
+  ledger.reserve("run-1", { requests: 10, durationMs: 5_000, dataBytes: 1000, concurrency: 2, targets: 3 });
+  assert.equal(ledger.snapshot().available.concurrency, 2, "in-flight reservation still bounds concurrency");
+  ledger.commit("run-1", { requests: 6, durationMs: 4_000, dataBytes: 800, concurrency: 2, targets: 3 });
+  assert.equal(ledger.snapshot().consumed.concurrency, 0, "concurrency is not cumulative spend");
+  assert.equal(ledger.snapshot().available.concurrency, 4, "committed concurrency is returned to the pool");
+  ledger.reserve("run-2", { requests: 10, durationMs: 5_000, dataBytes: 1000, concurrency: 4, targets: 3 });
+  ledger.commit("run-2", { requests: 10, durationMs: 5_000, dataBytes: 1000, concurrency: 4, targets: 3 });
+  assert.equal(ledger.snapshot().available.concurrency, 4);
+  assert.equal(ledger.snapshot().consumed.requests, 16, "other budgets still accumulate");
+});
+
 test("over-capacity and over-actual reservations are rejected without mutation", () => {
   const ledger = new BudgetLedger(capacity);
   const before = ledger.snapshot();
