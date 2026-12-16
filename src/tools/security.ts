@@ -2,7 +2,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import { createHash, randomUUID } from "node:crypto";
-import { checkTarget, loadEngagement, type Engagement } from "../core/engagement";
+import { checkTarget, type Engagement } from "../core/engagement";
+import { loadArmedEngagement } from "../core/securitySession";
 import { assertPublicResolution } from "../core/network";
 import { defaultEvidenceDbPath, SQLiteEvidenceStore } from "../security/evidence/db";
 import type { ToolDefinition, ToolInvocationContext } from "../core/types";
@@ -456,9 +457,10 @@ export function createSecurityReconTool(): ToolDefinition {
       required: ["mode", "target"],
     },
     execute: async (args, cwd, signal, invocation) => {
-      const engagement = await loadEngagement(cwd ?? process.cwd());
+      const armed = await loadArmedEngagement(cwd ?? process.cwd());
+      const engagement = armed.engagement;
       if (!engagement) {
-        return "Error: no engagement scope found. Create .morpheus/engagement.json with /attack before probing.";
+        return `Error: ${armed.reason}. Arm the engagement with /attack or arm_engagement before probing.`;
       }
       const mode = String(args.mode ?? "").toLowerCase();
       if (mode !== "headers" && mode !== "paths" && mode !== "subdomains") {

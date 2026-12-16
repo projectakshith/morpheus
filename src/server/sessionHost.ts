@@ -461,7 +461,7 @@ export class SessionHost {
    */
   private async emitSecurityState(): Promise<void> {
     const session = getSecuritySession();
-    if (!session.active) {
+    if (!session.active || !session.engagementId) {
       if (!this.disposed) this.emit({ type: "security.state", snapshot: null });
       return;
     }

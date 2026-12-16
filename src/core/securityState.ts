@@ -5,6 +5,7 @@ import type { ToolDefinition } from "./types";
 import { formatError } from "../utils/errors";
 import { commitFileSnapshot } from "../utils/atomicFile";
 import { loadEngagement } from "./engagement";
+import { loadArmedEngagement } from "./securitySession";
 import { sanitizePromptValue } from "./securityPrompt";
 import { buildSecurityReport, type ReportFormat } from "../security/report";
 import { SQLiteEvidenceStore, defaultEvidenceDbPath } from "../security/evidence/db";
@@ -943,8 +944,11 @@ export function createSecurityStateTool(onState?: (state: SecurityState) => void
     },
     execute: async (args, cwd = process.cwd()) => {
       try {
-        const engagement = await loadEngagement(cwd);
-        if (!engagement) return "Error: no engagement scope found. Run `/attack <host> --auth <reference>` before updating the test ledger.";
+        const armed = await loadArmedEngagement(cwd);
+        const engagement = armed.engagement;
+        if (!engagement) {
+          return `Error: ${armed.reason}. Call arm_engagement with the target to establish scope (an old workspace engagement is not adopted automatically).`;
+        }
         setSecurityStateSecretPolicy(engagement.autonomy === "unrestricted");
         let state = await loadSecurityState(engagement.id, cwd);
         const before = state;
@@ -1161,8 +1165,11 @@ export function createSecurityReportTool(): ToolDefinition {
     },
     execute: async (args, cwd = process.cwd()) => {
       try {
-        const engagement = await loadEngagement(cwd);
-        if (!engagement) return "Error: no engagement scope found. Arm an engagement before generating a report.";
+        const armed = await loadArmedEngagement(cwd);
+        const engagement = armed.engagement;
+        if (!engagement) {
+          return `Error: ${armed.reason}. Arm the engagement for this session before generating a report.`;
+        }
         const formatValue = String(args.format ?? "markdown").trim().toLowerCase();
         if (formatValue !== "markdown" && formatValue !== "sarif" && formatValue !== "json") {
           return `Error: format must be markdown, sarif, or json.`;

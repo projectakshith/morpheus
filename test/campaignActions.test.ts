@@ -14,9 +14,15 @@ import {
   applySubstitute,
   createSecurityStateTool,
   emptySecurityState,
+  createSecurityReportTool,
   loadSecurityState,
   saveSecurityState,
 } from "../src/core/securityState";
+import {
+  activateSecuritySession,
+  beginSecuritySession,
+  deactivateSecuritySession,
+} from "../src/core/securitySession";
 import { evaluateStageGate, formatStageGate } from "../src/security/campaign/stageGate";
 import { checklistProgress } from "../src/security/campaign/state";
 import { readCampaignLog } from "../src/security/campaign/log";
@@ -231,6 +237,50 @@ test("security_state tool actions persist, append checkpoints, and campaign_log 
     assert.match(raw, /advanced to PASSIVE OSINT/);
     const badFilter = outputOf(await recall.execute({ stage: "nowhere" }, dir));
     assert.match(badFilter, /stage must be one of/);
+  });
+});
+
+test("a new attack session does not adopt an old workspace engagement", async () => {
+  await withDir(async (dir) => {
+    const oldEngagement = createEngagement({ target: "old.example.com", authorizedBy: "OLD" }, NOW);
+    await saveEngagement(oldEngagement, dir);
+    await saveSecurityState({
+      ...emptySecurityState(oldEngagement.id, NOW),
+      objective: "Assess old.example.com secret old objective",
+      findings: [{ id: "FIND-OLD", title: "Old finding", evidenceRefs: ["evidence/old.json"], rationale: "old", status: "confirmed" }],
+    }, dir);
+    try {
+      // Bare /attack: attack mode active, target pending, no engagementId.
+      beginSecuritySession();
+      const ledgerTool = createSecurityStateTool();
+      const read = await ledgerTool.execute({ action: "read" }, dir);
+      const readText = outputOf(read);
+      assert.match(readText, /No engagement is armed for this attack session/);
+      assert.doesNotMatch(readText, /old\.example\.com|FIND-OLD|secret old objective/);
+
+      const write = await ledgerTool.execute({ action: "set_objective", objective: "new objective" }, dir);
+      assert.match(outputOf(write), /No engagement is armed for this attack session/);
+      assert.equal((await loadSecurityState(oldEngagement.id, dir)).objective, "Assess old.example.com secret old objective");
+
+      const log = await createCampaignLogTool().execute({ raw: true }, dir);
+      assert.match(outputOf(log), /No engagement is armed for this attack session/);
+      const report = await createSecurityReportTool().execute({ format: "markdown" }, dir);
+      assert.match(outputOf(report), /No engagement is armed for this attack session/);
+
+      // A different engagement id in the same workspace is not this session's scope.
+      const other = createEngagement({ target: "new.example.com", authorizedBy: "NEW" }, NOW);
+      activateSecuritySession(other);
+      const mismatch = await ledgerTool.execute({ action: "read" }, dir);
+      assert.match(outputOf(mismatch), /not armed for this attack session/);
+      assert.doesNotMatch(outputOf(mismatch), /old\.example\.com/);
+
+      // Explicitly activating the saved engagement works.
+      activateSecuritySession(oldEngagement);
+      const armed = await ledgerTool.execute({ action: "read" }, dir);
+      assert.match(outputOf(armed), /Assess old\.example\.com secret old objective/);
+    } finally {
+      deactivateSecuritySession();
+    }
   });
 });
 

@@ -1,5 +1,5 @@
 import type { ToolDefinition } from "../core/types";
-import { loadEngagement } from "../core/engagement";
+import { loadArmedEngagement } from "../core/securitySession";
 import { readCampaignLog } from "../security/campaign/log";
 import { deriveCheckpoints, formatCheckpointTimeline } from "../security/campaign/checkpoints";
 import { CAMPAIGN_EVENT_KINDS, STAGE_IDS, isStageId, type CampaignEventKind } from "../security/campaign/types";
@@ -32,8 +32,11 @@ export function createCampaignLogTool(): ToolDefinition {
     },
     execute: async (args, cwd = process.cwd()) => {
       try {
-        const engagement = await loadEngagement(cwd);
-        if (!engagement) return "Error: no engagement scope found. Arm an engagement before reading the campaign log.";
+        const armed = await loadArmedEngagement(cwd);
+        const engagement = armed.engagement;
+        if (!engagement) {
+          return `Error: ${armed.reason}. Arm an engagement for this session before reading the campaign log.`;
+        }
         let stage: typeof STAGE_IDS[number] | undefined;
         if (args.stage !== undefined && args.stage !== null && String(args.stage).trim() !== "") {
           const raw = String(args.stage).trim().toLowerCase();
