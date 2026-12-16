@@ -1,5 +1,6 @@
 import type { Engagement } from "./engagement";
 import type { RepresentationStyle } from "./representation";
+import type { PersonaMode, PersonaVoice } from "./persona";
 
 export type MessageRole = "system" | "user" | "assistant" | "tool";
 
@@ -178,6 +179,8 @@ export interface AgentContext {
   rules?: Rule[];
   activeSkills?: Skill[];
   representation?: RepresentationStyle;
+  persona?: PersonaMode;
+  personaVoice?: PersonaVoice;
 }
 
 export interface AgentOptions {

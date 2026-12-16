@@ -19,6 +19,7 @@ export class HelpCommand implements CommandHandler {
 • \`/neo\` or \`/status\` - open neo proxy router inspector and status window
 • \`/usage\` or \`/tokens\` - open dedicated token usage, quotas, and pricing dashboard
 • \`/style [off|ste80|hybrid]\` - set the representation and output style
+• \`/persona [off|edge|vulgar]\` - set the agent voice; persona never relaxes safety or verification
 • \`/diff\` - view current git working tree modifications against head
 • \`/session\` - view active session details and token metrics
 • \`/sessions\` - list recent persistent sessions in this repository

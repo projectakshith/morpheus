@@ -22,6 +22,7 @@ const BUILTIN_COMMANDS: CommandDef[] = [
   { name: "/diff", description: "Review accumulated file edits and diffs" },
   { name: "/settings", description: "Open runtime configuration settings" },
   { name: "/style", description: "Set representation style: off, ste80, or hybrid", hasArgs: true },
+  { name: "/persona", description: "Set agent persona: off, edge, or vulgar", aliases: ["/voice", "/attitude"], hasArgs: true },
   { name: "/session", description: "Show current session or start /session new", hasArgs: true },
   { name: "/sessions", description: "Browse and resume past sessions" },
   { name: "/resume", description: "Browse and resume past sessions", hasArgs: true },

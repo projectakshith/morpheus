@@ -5,6 +5,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { PermissionMode, SubagentRole } from "./types";
 import type { RepresentationStyle } from "./representation";
+import { isPersonaMode, isPersonaVoice, type PersonaMode, type PersonaVoice } from "./persona";
 
 export type SubagentModelMap = Partial<Record<SubagentRole | string, string>>;
 
@@ -119,6 +120,54 @@ export async function saveRepresentationStyle(
     `${JSON.stringify({ ...existing, representationStyle: style }, null, 2)}\n`,
     "utf8"
   );
+  await fsp.chmod(tmpPath, 0o600);
+  await fsp.rename(tmpPath, filePath);
+}
+
+export function loadPersonaMode(filePath = settingsPath()): PersonaMode | undefined {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as { personaMode?: unknown };
+    return isPersonaMode(parsed.personaMode) ? parsed.personaMode : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export async function savePersonaMode(mode: PersonaMode, filePath = settingsPath()): Promise<void> {
+  let existing: Record<string, unknown> = {};
+  try {
+    const value = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    if (value && typeof value === "object" && !Array.isArray(value)) existing = value as Record<string, unknown>;
+  } catch {
+    // A missing or malformed config should not prevent saving this setting.
+  }
+  const tmpPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
+  await fsp.mkdir(path.dirname(filePath), { recursive: true });
+  await fsp.writeFile(tmpPath, `${JSON.stringify({ ...existing, personaMode: mode }, null, 2)}\n`, "utf8");
+  await fsp.chmod(tmpPath, 0o600);
+  await fsp.rename(tmpPath, filePath);
+}
+
+export function loadPersonaVoice(filePath = settingsPath()): PersonaVoice | undefined {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as { personaVoice?: unknown };
+    return isPersonaVoice(parsed.personaVoice) ? parsed.personaVoice : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export async function savePersonaVoice(voice: PersonaVoice, filePath = settingsPath()): Promise<void> {
+  let existing: Record<string, unknown> = {};
+  try {
+    const value = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    if (value && typeof value === "object" && !Array.isArray(value)) existing = value as Record<string, unknown>;
+  } catch {
+    // A missing or malformed config should not prevent saving this setting.
+  }
+  const tmpPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
+  await fsp.mkdir(path.dirname(filePath), { recursive: true });
+  await fsp.writeFile(tmpPath, `${JSON.stringify({ ...existing, personaVoice: voice }, null, 2)}\n`, "utf8");
   await fsp.chmod(tmpPath, 0o600);
   await fsp.rename(tmpPath, filePath);
 }

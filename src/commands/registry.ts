@@ -7,6 +7,7 @@ import { loginCommand } from "./login";
 import { authCommand } from "./auth";
 import { settingsCommand } from "./settings";
 import { styleCommand } from "./style";
+import { personaCommand } from "./persona";
 import { stopCommand } from "./stop";
 import { queueCommand } from "./queue";
 import { skillsCommand } from "./skills";
@@ -39,6 +40,7 @@ export class CommandRegistry {
     this.register(authCommand);
     this.register(settingsCommand);
     this.register(styleCommand);
+    this.register(personaCommand);
     this.register(stopCommand);
     this.register(queueCommand);
     this.register(skillsCommand);
