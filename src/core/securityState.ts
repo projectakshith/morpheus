@@ -8,6 +8,25 @@ import { loadEngagement } from "./engagement";
 import { sanitizePromptValue } from "./securityPrompt";
 import { buildSecurityReport, type ReportFormat } from "../security/report";
 import { SQLiteEvidenceStore, defaultEvidenceDbPath } from "../security/evidence/db";
+import {
+  checklistProgress,
+  parseBlockers,
+  parseChecklist,
+  parseFingerprintFacts,
+  parseSkippedStages,
+  parseSubstitutes,
+  seedChecklist,
+} from "../security/campaign/state";
+import { stageDef } from "../security/campaign/stages";
+import {
+  isStageId,
+  type Blocker,
+  type ChecklistItem,
+  type FingerprintFact,
+  type StageId,
+  type StageSkip,
+  type Substitution,
+} from "../security/campaign/types";
 
 /**
  * Mirrors security-state cases into durable ledger intents (idempotent by
@@ -97,6 +116,18 @@ export interface SecurityState {
   cases: SecurityCase[];
   updatedAt: string;
   findings: SecurityFinding[];
+  /** Active stage in the offensive roadmap (src/security/campaign/stages.ts). */
+  stage: StageId;
+  /** Per-stage checklist items; seeded for every stage so progress is always defined. */
+  checklist: ChecklistItem[];
+  /** Structured blockers: what the model needs from the operator, why, and an alternative. */
+  blockers: Blocker[];
+  /** Observed stack facts that select context packs and CVE lookups. */
+  fingerprintFacts: FingerprintFact[];
+  /** Audit trail of substituted (downgraded) approaches. */
+  substitutes: Substitution[];
+  /** Stages explicitly skipped, with reasons. */
+  skipped: StageSkip[];
 }
 
 export interface SecurityCaseInput {
@@ -123,7 +154,7 @@ export interface SecurityStatePatch {
 }
 
 const STATE_FILE = path.join(".morpheus", "security-state.json");
-const MAX_STATE_BYTES = 32_000;
+const MAX_STATE_BYTES = 48_000;
 const MAX_CASES = 40;
 const MAX_LIST = 24;
 const MAX_TEXT = 500;
@@ -214,8 +245,27 @@ function bounded(state: SecurityState): SecurityState {
   return state;
 }
 
-function normalize(state: SecurityState): SecurityState {
-  if (state.version !== 1 || !Number.isSafeInteger(state.revision) || state.revision < 0) {
+/** Loose shape accepted by `normalize`: persisted ledgers may predate newer fields. */
+interface RawSecurityState {
+  version?: unknown;
+  revision?: unknown;
+  engagementId?: unknown;
+  objective?: unknown;
+  coverage?: unknown;
+  nextSteps?: unknown;
+  cases?: unknown;
+  findings?: unknown;
+  updatedAt?: unknown;
+  stage?: unknown;
+  checklist?: unknown;
+  blockers?: unknown;
+  fingerprintFacts?: unknown;
+  substitutes?: unknown;
+  skipped?: unknown;
+}
+
+function normalize(state: RawSecurityState): SecurityState {
+  if (state.version !== 1 || !Number.isSafeInteger(state.revision) || (state.revision as number) < 0) {
     throw new Error("Unsupported security state.");
   }
   if (!state.engagementId || typeof state.engagementId !== "string") throw new Error("Security state is missing an engagement id.");
@@ -223,11 +273,17 @@ function normalize(state: SecurityState): SecurityState {
   if (!Array.isArray(state.findings)) throw new Error("Security state findings must be an array.");
   return bounded({
     version: 1,
-    revision: state.revision,
+    revision: state.revision as number,
     engagementId: state.engagementId,
     objective: clean(state.objective, MAX_TEXT, "objective", true),
     coverage: list(state.coverage, "coverage"),
     nextSteps: list(state.nextSteps, "nextSteps"),
+    stage: isStageId(state.stage) ? state.stage : "scope",
+    checklist: parseChecklist(state.checklist ?? []),
+    blockers: parseBlockers(state.blockers ?? []),
+    fingerprintFacts: parseFingerprintFacts(state.fingerprintFacts ?? []),
+    substitutes: parseSubstitutes(state.substitutes ?? []),
+    skipped: parseSkippedStages(state.skipped ?? []),
     cases: state.cases.map(parseCase),
     findings: state.findings.map((raw) => {
       const finding = raw as Partial<SecurityFinding>;
@@ -267,6 +323,12 @@ export function emptySecurityState(engagementId: string, now: Date = new Date())
     cases: [],
     findings: [],
     updatedAt: now.toISOString(),
+    stage: "scope",
+    checklist: seedChecklist(),
+    blockers: [],
+    fingerprintFacts: [],
+    substitutes: [],
+    skipped: [],
   };
 }
 
@@ -307,6 +369,12 @@ export async function loadSecurityState(engagementId: string, cwd: string = proc
         nextSteps: Array.isArray(record.nextSteps) ? record.nextSteps as string[] : [],
         cases: Array.isArray(record.cases) ? record.cases as SecurityCase[] : [],
         findings: Array.isArray(record.findings) ? record.findings as SecurityFinding[] : [],
+        stage: record.stage,
+        checklist: record.checklist,
+        blockers: record.blockers,
+        fingerprintFacts: record.fingerprintFacts,
+        substitutes: record.substitutes,
+        skipped: record.skipped,
         updatedAt: String(record.updatedAt ?? ""),
       });
     }
@@ -388,6 +456,12 @@ export async function loadLatestCheckpoint(engagementId: string, cwd: string = p
         nextSteps: Array.isArray(parsed.state.nextSteps) ? parsed.state.nextSteps : [],
         cases: Array.isArray(parsed.state.cases) ? parsed.state.cases : [],
         findings: Array.isArray(parsed.state.findings) ? parsed.state.findings : [],
+        stage: parsed.state.stage,
+        checklist: parsed.state.checklist,
+        blockers: parsed.state.blockers,
+        fingerprintFacts: parsed.state.fingerprintFacts,
+        substitutes: parsed.state.substitutes,
+        skipped: parsed.state.skipped,
         updatedAt: String(parsed.state.updatedAt ?? ""),
       });
       checkpoints.push({ savedAt, state });
@@ -508,9 +582,16 @@ export function updateSecurityState(
 export function formatSecurityStateBlock(state: SecurityState, full = false): string {
   const cases = full ? state.cases : state.cases.slice(-10);
   const findings = full ? state.findings : state.findings.slice(-10);
+  const stage = state.stage ?? "scope";
+  const progress = checklistProgress(state, stage);
+  const mark: Record<string, string> = { done: "[x]", skipped: "[~]", running: "[>]", blocked: "[!]", todo: "[ ]" };
   const lines = [
     `<security-state revision="${state.revision}">`,
     `objective: ${sanitizePromptValue(state.objective || "not set", MAX_TEXT)}`,
+    `stage: ${stageDef(stage).name} · gate ${progress.done}/${progress.total}`,
+    ...(full
+      ? [`checklist: ${progress.items.map((item) => `${mark[item.state] ?? "[ ]"} ${sanitizePromptValue(item.label, 100)}${item.reason ? ` (${sanitizePromptValue(item.reason, 80)})` : ""}`).join(" | ")}`]
+      : []),
     `coverage: ${state.coverage.length ? state.coverage.map((item) => sanitizePromptValue(item, MAX_REF)).join("; ") : "none"}`,
     `next steps: ${state.nextSteps.length ? state.nextSteps.map((item) => sanitizePromptValue(item, MAX_REF)).join("; ") : "none"}`,
     "cases:",
@@ -532,6 +613,15 @@ export function formatSecurityStateBlock(state: SecurityState, full = false): st
       const evidence = item.evidenceRefs.length ? item.evidenceRefs.map((ref) => sanitizePromptValue(ref, MAX_REF)).join(", ") : "none";
       lines.push(
         `- ${sanitizePromptValue(item.id, 40)} [${item.status}] ${sanitizePromptValue(item.title, MAX_TEXT)} | rationale: ${sanitizePromptValue(item.rationale || "not recorded", MAX_TEXT)} | evidence: ${evidence}`
+      );
+    }
+  }
+  const openBlockers = (state.blockers ?? []).filter((blocker) => blocker.status === "open");
+  if (openBlockers.length) {
+    lines.push("blockers:");
+    for (const blocker of openBlockers) {
+      lines.push(
+        `- ${sanitizePromptValue(blocker.id, 40)} [${blocker.class}${blocker.gatesStage ? ", gates stage" : ""}] ${sanitizePromptValue(blocker.summary, MAX_TEXT)} | wanted: ${sanitizePromptValue(blocker.wanted, MAX_TEXT)}${blocker.alternative ? ` | alternative: ${sanitizePromptValue(blocker.alternative, MAX_TEXT)}` : ""}`
       );
     }
   }

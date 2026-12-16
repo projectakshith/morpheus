@@ -16,6 +16,10 @@ import { loadRefusalSystemPrompt } from "./refusalPrompt";
 import { formatEngagementBlock, formatPendingScopeBlock, withSecurityRouter } from "./securityPrompt";
 import { playbookHint } from "../security/playbooks/index";
 import { loadSecurityState, formatSecurityStateBlock } from "./securityState";
+import { readCampaignLog } from "../security/campaign/log";
+import { buildCampaignDigest } from "../security/campaign/digest";
+import { isLedgerRelevantTool } from "../security/campaign/health";
+import type { CampaignEvent } from "../security/campaign/types";
 import { identifyMessages, prepareHistoryContext, formatTaskState, normalizeWorkJournal, workJournalAccepted, type TaskState } from "./history";
 import { createHistoryTools } from "./historyTools";
 import { SessionLogger, type RequestPurpose } from "./logger";
@@ -462,6 +466,11 @@ export async function runAgent(
   let currentSecurityState = securityEngagement
     ? await loadSecurityState(securityEngagement.id, cwd).catch(() => null)
     : null;
+  let campaignEvents: CampaignEvent[] = securityEngagement
+    ? await readCampaignLog(cwd, securityEngagement.id, { limit: 60 }).catch(() => [])
+    : [];
+  /* Activity tool calls since the last ledger write; drives ledger health. */
+  let probesSinceLedgerWrite = 0;
   const workflow = compactCoding ? undefined : getWorkflow(classifyTaskArchetype(prompt));
   let baseContext = gatherContext(cwd, compactCoding);
   const matchedSkills = compactCoding ? [] : matchSkills(prompt, baseContext.skills ?? []);
@@ -615,6 +624,13 @@ export async function runAgent(
       useRipgrep: compactCoding,
       onSecurityState: (state) => {
         currentSecurityState = state;
+        probesSinceLedgerWrite = 0;
+        const engagementId = securityEngagement?.id;
+        if (engagementId) {
+          void readCampaignLog(cwd, engagementId, { limit: 60 })
+            .then((events) => { campaignEvents = events; })
+            .catch(() => {});
+        }
       },
       operatorMessages: [...history.filter((message) => message.role === "user").map((message) => String(message.content ?? "")), prompt],
       getActiveEngagement: () => securityEngagement,
@@ -623,6 +639,8 @@ export async function runAgent(
       onEngagementArmed: async (engagement) => {
         securityEngagement = engagement;
         currentSecurityState = await loadSecurityState(engagement.id, cwd);
+        campaignEvents = await readCampaignLog(cwd, engagement.id, { limit: 60 }).catch(() => []);
+        probesSinceLedgerWrite = 0;
       },
     }
   );
@@ -717,6 +735,16 @@ export async function runAgent(
           : formatPendingScopeBlock()
       );
       notes.push(playbookHint(currentSecurityState));
+      if (securityEngagement && currentSecurityState) {
+        notes.push(
+          buildCampaignDigest({
+            engagement: securityEngagement,
+            state: currentSecurityState,
+            events: campaignEvents,
+            probesSinceWrite: probesSinceLedgerWrite,
+          })
+        );
+      }
       if (securityEngagement) {
         notes.push(
           currentSecurityState
@@ -1307,6 +1335,7 @@ export async function runAgent(
     for (const [callIndex, toolCall] of toolCalls.entries()) {
       await startParallelBatch(callIndex);
       const toolName = toolCall.function.name;
+      if (securityMode && isLedgerRelevantTool(toolName)) probesSinceLedgerWrite += 1;
       let parsedArgs: Record<string, unknown> = {};
       let argumentError: string | undefined;
       try {
