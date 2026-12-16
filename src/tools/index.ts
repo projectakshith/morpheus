@@ -20,6 +20,7 @@ import {
   createProviderTools,
 } from "./providerTools";
 import { createSecurityStateTool } from "../core/securityState";
+import { createCampaignLogTool } from "./campaignLog";
 import { createFieldGuideTool } from "../security/playbooks/index";
 import { createQueryCveTool } from "./cve";
 import { createArmEngagementTool } from "./armEngagement";
@@ -124,6 +125,7 @@ export function createTools(
     tools.provider_status = createProviderStatusTool();
     tools.provider_install_plan = createProviderInstallPlanTool();
     tools.security_state = createSecurityStateTool(options.onSecurityState);
+    tools.campaign_log = createCampaignLogTool();
     tools.field_guide = createFieldGuideTool();
     tools.query_cve = createQueryCveTool();
   }

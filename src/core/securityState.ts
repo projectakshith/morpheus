@@ -9,6 +9,13 @@ import { sanitizePromptValue } from "./securityPrompt";
 import { buildSecurityReport, type ReportFormat } from "../security/report";
 import { SQLiteEvidenceStore, defaultEvidenceDbPath } from "../security/evidence/db";
 import {
+  BLOCKER_CLASSES,
+  FINGERPRINT_CONFIDENCE,
+  FINGERPRINT_KEYS,
+  MAX_BLOCKERS,
+  MAX_FINGERPRINT_FACTS,
+  MAX_SUBSTITUTES,
+  checklistItemId,
   checklistProgress,
   parseBlockers,
   parseChecklist,
@@ -17,11 +24,21 @@ import {
   parseSubstitutes,
   seedChecklist,
 } from "../security/campaign/state";
-import { stageDef } from "../security/campaign/stages";
+import { nextStage, stageDef, stageIndex } from "../security/campaign/stages";
+import { evaluateStageGate, formatStageGate } from "../security/campaign/stageGate";
+import { appendCampaignEvent, readCampaignLog } from "../security/campaign/log";
+import { deriveCampaignEvents } from "../security/campaign/milestones";
 import {
+  CHECKLIST_STATES,
+  MILESTONE_KINDS,
+  STAGE_IDS,
   isStageId,
   type Blocker,
+  type BlockerClass,
+  type CampaignEvent,
+  type CampaignEventKind,
   type ChecklistItem,
+  type ChecklistState,
   type FingerprintFact,
   type StageId,
   type StageSkip,
@@ -635,19 +652,243 @@ function arrayArg(value: unknown, label: string): string[] {
   return value.map((item) => clean(item, MAX_REF, label));
 }
 
+/* ------------------------------------------------------------------ */
+/* Campaign actions: checklist, stage gates, blockers, substitutes,    */
+/* fingerprint facts. Pure functions returning the next ledger state.  */
+/* ------------------------------------------------------------------ */
+
+function withRevision(previous: SecurityState, next: SecurityState, now: Date): SecurityState {
+  return { ...next, revision: previous.revision + 1, updatedAt: now.toISOString() };
+}
+
+/** Full seeded checklist with any stored progress re-applied. */
+export function ensureChecklistItems(state: Pick<SecurityState, "checklist">): ChecklistItem[] {
+  const seeded = seedChecklist();
+  const existing = new Map((state.checklist ?? []).map((item) => [item.id, item]));
+  return seeded.map((item) => existing.get(item.id) ?? item);
+}
+
+export function applyChecklistUpdate(
+  state: SecurityState,
+  input: { itemId?: unknown; status?: unknown; reason?: unknown; refs?: unknown },
+  now: number = Date.now()
+): SecurityState {
+  const all = ensureChecklistItems(state);
+  const wantedStatus = String(input.status ?? "").trim().toLowerCase();
+  if (!(CHECKLIST_STATES as readonly string[]).includes(wantedStatus)) {
+    throw new Error(`status must be one of: ${CHECKLIST_STATES.join(", ")}.`);
+  }
+  const rawId = String(input.itemId ?? "").trim();
+  const stage = state.stage ?? "scope";
+  let index = all.findIndex((item) => item.id === rawId);
+  if (index < 0 && rawId && !rawId.includes(":")) {
+    const scoped = checklistItemId(stage, rawId);
+    index = all.findIndex((item) => item.id === scoped);
+  }
+  if (index < 0) {
+    const available = all.filter((item) => item.stage === stage).map((item) => `${item.id} (${item.label})`).join("; ");
+    throw new Error(`Unknown checklist item '${rawId}'. Current stage items: ${available}`);
+  }
+  const status = wantedStatus as ChecklistState;
+  const reason = input.reason !== undefined && String(input.reason).trim() ? clean(input.reason, 300, "reason") : undefined;
+  if ((status === "skipped" || status === "blocked") && !reason) {
+    throw new Error(`A reason is required when marking a checklist item ${status}.`);
+  }
+  const current = all[index];
+  const extraRefs = Array.isArray(input.refs) ? input.refs.map((ref) => clean(ref, MAX_REF, "evidenceRefs")) : [];
+  const refs = [...new Set([...current.refs, ...extraRefs])].slice(0, 12);
+  const updated: ChecklistItem = { ...current, state: status, refs };
+  if (reason) updated.reason = reason;
+  else delete updated.reason;
+  all[index] = updated;
+  return { ...state, checklist: all };
+}
+
+export function applyAdvanceStage(
+  state: SecurityState,
+  input: { events?: CampaignEvent[]; to?: unknown; now?: number } = {}
+): SecurityState {
+  const stage = state.stage ?? "scope";
+  const gate = evaluateStageGate({ state, events: input.events ?? [], now: input.now });
+  if (gate.next === null) {
+    throw new Error(`${stageDef(stage).name} is the final stage; there is no next stage to advance to.`);
+  }
+  if (!gate.allowed) {
+    throw new Error(formatStageGate(gate));
+  }
+  const target = input.to === undefined || input.to === null || String(input.to).trim() === ""
+    ? gate.next
+    : String(input.to).trim().toLowerCase();
+  if (!isStageId(target)) throw new Error(`targetStage must be one of: ${STAGE_IDS.join(", ")}.`);
+  if (stageIndex(target) !== stageIndex(stage) + 1) {
+    throw new Error(`advance_stage moves to the next stage only (${stageDef(gate.next).name}); use skip_stage with a reason to leave a stage one at a time.`);
+  }
+  return { ...state, stage: target };
+}
+
+export function applySkipStage(
+  state: SecurityState,
+  input: { reason?: unknown; now?: number } = {}
+): SecurityState {
+  const stage = state.stage ?? "scope";
+  const next = nextStage(stage);
+  if (!next) throw new Error(`${stageDef(stage).name} is the final stage; there is nothing to skip.`);
+  const reason = clean(input.reason, 300, "reason");
+  return {
+    ...state,
+    stage: next,
+    skipped: [...(state.skipped ?? []), { stage, reason, at: input.now ?? Date.now() }],
+  };
+}
+
+function nextNumberedId(ids: Array<{ id: string }>, prefix: string): string {
+  const pattern = new RegExp(`^${prefix}-(\\d+)$`);
+  const highest = ids.reduce((max, item) => {
+    const match = pattern.exec(item.id);
+    return match ? Math.max(max, Number(match[1])) : max;
+  }, 0);
+  return `${prefix}-${highest + 1}`;
+}
+
+export function applyRaiseBlocker(
+  state: SecurityState,
+  input: { blockerClass?: unknown; summary?: unknown; wanted?: unknown; alternative?: unknown; gatesStage?: unknown },
+  now: number = Date.now()
+): SecurityState {
+  const cls = String(input.blockerClass ?? "").trim().toLowerCase();
+  if (!(BLOCKER_CLASSES as readonly string[]).includes(cls)) {
+    throw new Error(`blockerClass must be one of: ${BLOCKER_CLASSES.join(", ")}.`);
+  }
+  const blockers = [...(state.blockers ?? [])];
+  if (blockers.length >= MAX_BLOCKERS) throw new Error(`security state accepts at most ${MAX_BLOCKERS} blockers.`);
+  const alternative = input.alternative !== undefined && String(input.alternative).trim()
+    ? clean(input.alternative, 300, "alternative")
+    : undefined;
+  const blocker: Blocker = {
+    id: nextNumberedId(blockers, "BLK"),
+    class: cls as BlockerClass,
+    stage: state.stage ?? "scope",
+    summary: clean(input.summary, 300, "summary"),
+    wanted: clean(input.wanted, 300, "wanted"),
+    ...(alternative ? { alternative } : {}),
+    gatesStage: input.gatesStage === true,
+    status: "open",
+    createdAt: now,
+  };
+  blockers.push(blocker);
+  return { ...state, blockers };
+}
+
+export function applyResolveBlocker(
+  state: SecurityState,
+  input: { blockerId?: unknown; resolution?: unknown },
+  _now: number = Date.now()
+): SecurityState {
+  const id = clean(input.blockerId, 40, "blockerId");
+  const blockers = state.blockers ?? [];
+  const index = blockers.findIndex((blocker) => blocker.id === id);
+  if (index < 0) {
+    const open = blockers.filter((blocker) => blocker.status === "open").map((blocker) => blocker.id).join(", ") || "none";
+    throw new Error(`Unknown blocker id '${id}'. Open blockers: ${open}.`);
+  }
+  if (blockers[index].status !== "open") {
+    throw new Error(`Blocker ${id} is already ${blockers[index].status}.`);
+  }
+  const resolution = clean(input.resolution, 300, "resolution");
+  return {
+    ...state,
+    blockers: blockers.map((blocker, position) =>
+      position === index ? { ...blocker, status: "resolved" as const, resolution } : blocker
+    ),
+  };
+}
+
+export function applySubstitute(
+  state: SecurityState,
+  input: { originally?: unknown; instead?: unknown; sameHypothesis?: unknown; reason?: unknown },
+  now: number = Date.now()
+): SecurityState {
+  if (input.sameHypothesis !== true) {
+    throw new Error("substitute records same-hypothesis alternatives only. When the alternative tests a weaker or different hypothesis, costs more, or blocks the stage gate, call raise_blocker and ask the operator instead.");
+  }
+  const substitutes = [...(state.substitutes ?? [])];
+  if (substitutes.length >= MAX_SUBSTITUTES) throw new Error(`security state accepts at most ${MAX_SUBSTITUTES} substitutions.`);
+  const substitution: Substitution = {
+    id: nextNumberedId(substitutes, "SUB"),
+    stage: state.stage ?? "scope",
+    originally: clean(input.originally, 300, "originally"),
+    instead: clean(input.instead, 300, "instead"),
+    sameHypothesis: true,
+    reason: clean(input.reason, 300, "reason"),
+    createdAt: now,
+  };
+  substitutes.push(substitution);
+  return { ...state, substitutes };
+}
+
+export function applyAddFingerprint(
+  state: SecurityState,
+  input: { fingerprintKey?: unknown; fingerprintValue?: unknown; confidence?: unknown; source?: unknown },
+  _now: number = Date.now()
+): SecurityState {
+  const key = String(input.fingerprintKey ?? "").trim().toLowerCase();
+  if (!(FINGERPRINT_KEYS as readonly string[]).includes(key)) {
+    throw new Error(`fingerprintKey must be one of: ${FINGERPRINT_KEYS.join(", ")}.`);
+  }
+  const value = clean(input.fingerprintValue, 120, "fingerprintValue");
+  const confidenceRaw = String(input.confidence ?? "medium").trim().toLowerCase();
+  if (!(FINGERPRINT_CONFIDENCE as readonly string[]).includes(confidenceRaw)) {
+    throw new Error(`confidence must be one of: ${FINGERPRINT_CONFIDENCE.join(", ")}.`);
+  }
+  const confidence = confidenceRaw as FingerprintFact["confidence"];
+  const source = input.source !== undefined && String(input.source).trim() ? clean(input.source, 60, "source") : "security_state";
+  const facts = [...(state.fingerprintFacts ?? [])];
+  const existing = facts.findIndex((fact) => fact.key === key && fact.value.toLowerCase() === value.toLowerCase());
+  if (existing >= 0) {
+    facts[existing] = { ...facts[existing], confidence, source };
+  } else {
+    if (facts.length >= MAX_FINGERPRINT_FACTS) throw new Error(`security state accepts at most ${MAX_FINGERPRINT_FACTS} fingerprint facts.`);
+    facts.push({ key: key as FingerprintFact["key"], value, source, confidence });
+  }
+  return { ...state, fingerprintFacts: facts };
+}
+
 export function createSecurityStateTool(onState?: (state: SecurityState) => void): ToolDefinition {
   return {
     name: "security_state",
     description:
-      "Durable security test ledger for the current engagement. Read or update the objective, coverage, next steps, test cases, and findings. Use this after each meaningful test so the investigation survives compaction. Never store credentials or raw secrets.",
+      "Durable security test ledger and campaign plan for the current engagement. Read or update the objective, coverage, next steps, test cases, findings, stage checklist, blockers, substitutions and fingerprint facts, and advance stages. Use this after each meaningful test so the investigation survives compaction. Every write appends a checkpoint to the campaign log. Never store credentials or raw secrets.",
     parameters: {
       type: "object",
       properties: {
         action: {
           type: "string",
-          description: "read, set_objective, add_coverage, add_next_steps, retire_next_steps, upsert_case, update_case, add_findings, update_finding, or read_findings.",
-          enum: ["read", "set_objective", "add_coverage", "add_next_steps", "retire_next_steps", "upsert_case", "update_case", "add_findings", "update_finding", "read_findings"],
+          description: "read, set_objective, add_coverage, add_next_steps, retire_next_steps, upsert_case, update_case, add_findings, update_finding, read_findings, update_checklist, advance_stage, skip_stage, raise_blocker, resolve_blocker, substitute, add_fingerprint, or record_milestone.",
+          enum: [
+            "read", "set_objective", "add_coverage", "add_next_steps", "retire_next_steps",
+            "upsert_case", "update_case", "add_findings", "update_finding", "read_findings",
+            "update_checklist", "advance_stage", "skip_stage", "raise_blocker", "resolve_blocker",
+            "substitute", "add_fingerprint", "record_milestone",
+          ],
         },
+        milestoneKind: { type: "string", description: "Milestone event kind for record_milestone: assets found, surface mapped, or evidence added.", enum: [...MILESTONE_KINDS] },
+        itemId: { type: "string", description: "Checklist item id for update_checklist, e.g. 'enumerate:dns' (or 'dns' for the current stage)." },
+        reason: { type: "string", description: "Why: required for skip_stage and when skipping or blocking a checklist item; substitution reason." },
+        targetStage: { type: "string", description: "Optional explicit next stage for advance_stage; must be the stage after the current one.", enum: [...STAGE_IDS] },
+        blockerId: { type: "string", description: "Existing blocker id for resolve_blocker." },
+        blockerClass: { type: "string", description: "capability, credential, scope, decision, or evidence for raise_blocker.", enum: [...BLOCKER_CLASSES] },
+        summary: { type: "string", description: "One-line blocker summary for raise_blocker." },
+        wanted: { type: "string", description: "What is needed from the operator for raise_blocker." },
+        alternative: { type: "string", description: "Alternative considered and why it is worse, for raise_blocker." },
+        gatesStage: { type: "boolean", description: "True when the blocker prevents the current stage from exiting, for raise_blocker." },
+        resolution: { type: "string", description: "How the blocker was cleared, for resolve_blocker." },
+        originally: { type: "string", description: "Original preferred action, for substitute." },
+        instead: { type: "string", description: "Same-hypothesis alternative actually taken, for substitute." },
+        sameHypothesis: { type: "boolean", description: "For substitute this must be true; a weaker or different hypothesis needs raise_blocker instead." },
+        fingerprintKey: { type: "string", description: "Fact kind for add_fingerprint: server, framework, cookie, language, waf, tls, body, or header.", enum: [...FINGERPRINT_KEYS] },
+        fingerprintValue: { type: "string", description: "Observed value for add_fingerprint." },
+        confidence: { type: "string", description: "low, medium, or high for add_fingerprint.", enum: [...FINGERPRINT_CONFIDENCE] },
+        source: { type: "string", description: "Optional observation source for add_fingerprint (e.g. http_probe, header)." },
         objective: { type: "string", description: "Engagement objective for set_objective." },
         items: { type: "array", items: { type: "string" }, description: "Coverage or next-step items for add_coverage/add_next_steps/retire_next_steps." },
         caseId: { type: "string", description: "Existing case id for update_case." },
@@ -662,8 +903,8 @@ export function createSecurityStateTool(onState?: (state: SecurityState) => void
         observed: { type: "string", description: "Observed result." },
         status: {
           type: "string",
-          description: "planned, running, confirmed, rejected, or blocked for cases; finding state for update_finding.",
-          enum: [...SECURITY_CASE_STATUSES, ...SECURITY_FINDING_STATUSES],
+          description: "planned, running, confirmed, rejected, or blocked for cases; finding state for update_finding; todo, running, done, blocked, or skipped for update_checklist.",
+          enum: [...new Set([...SECURITY_CASE_STATUSES, ...SECURITY_FINDING_STATUSES, ...CHECKLIST_STATES])],
         },
         evidenceRefs: { type: "array", items: { type: "string" }, description: "Redacted evidence references or file paths." },
         findings: {
@@ -706,6 +947,11 @@ export function createSecurityStateTool(onState?: (state: SecurityState) => void
         if (!engagement) return "Error: no engagement scope found. Run `/attack <host> --auth <reference>` before updating the test ledger.";
         setSecurityStateSecretPolicy(engagement.autonomy === "unrestricted");
         let state = await loadSecurityState(engagement.id, cwd);
+        const before = state;
+        const nowDate = new Date();
+        const nowMs = nowDate.getTime();
+        let mutationSummary = "";
+        let milestoneEvent: { kind: CampaignEventKind; summary: string; refs: string[] } | undefined;
         const action = String(args.action ?? "").trim();
         if (action === "read") {
           onState?.(state);
@@ -778,11 +1024,88 @@ export function createSecurityStateTool(onState?: (state: SecurityState) => void
           });
         } else if (action === "read_findings") {
           return { output: formatSecurityStateBlock(state, true), metadata: { revision: state.revision, cases: state.cases.length, findings: state.findings.length } };
+        } else if (action === "update_checklist") {
+          const next = applyChecklistUpdate(state, { itemId: args.itemId, status: args.status, reason: args.reason, refs: args.evidenceRefs }, nowMs);
+          mutationSummary = `checklist ${String(args.itemId ?? "")} → ${String(args.status ?? "")}`;
+          state = withRevision(before, next, nowDate);
+        } else if (action === "advance_stage") {
+          const events = await readCampaignLog(cwd, engagement.id, { limit: 300 }).catch(() => []);
+          const next = applyAdvanceStage(state, { events, to: args.targetStage, now: nowMs });
+          mutationSummary = `advanced to ${stageDef(next.stage).name}`;
+          state = withRevision(before, next, nowDate);
+        } else if (action === "skip_stage") {
+          const next = applySkipStage(state, { reason: args.reason, now: nowMs });
+          mutationSummary = `skipped ${stageDef(before.stage ?? "scope").name} → ${stageDef(next.stage).name}`;
+          state = withRevision(before, next, nowDate);
+        } else if (action === "raise_blocker") {
+          const next = applyRaiseBlocker(state, {
+            blockerClass: args.blockerClass,
+            summary: args.summary,
+            wanted: args.wanted,
+            alternative: args.alternative,
+            gatesStage: args.gatesStage,
+          }, nowMs);
+          const raised = next.blockers[next.blockers.length - 1];
+          mutationSummary = `blocker ${raised?.id ?? ""} [${String(args.blockerClass ?? "")}${args.gatesStage === true ? ", gates stage" : ""}]: ${String(args.summary ?? "")}`;
+          state = withRevision(before, next, nowDate);
+        } else if (action === "resolve_blocker") {
+          const next = applyResolveBlocker(state, { blockerId: args.blockerId, resolution: args.resolution }, nowMs);
+          mutationSummary = `resolved ${String(args.blockerId ?? "")}: ${String(args.resolution ?? "")}`;
+          state = withRevision(before, next, nowDate);
+        } else if (action === "substitute") {
+          const next = applySubstitute(state, {
+            originally: args.originally,
+            instead: args.instead,
+            sameHypothesis: args.sameHypothesis,
+            reason: args.reason,
+          }, nowMs);
+          mutationSummary = `substitute ${String(args.instead ?? "")}`;
+          state = withRevision(before, next, nowDate);
+        } else if (action === "add_fingerprint") {
+          const next = applyAddFingerprint(state, {
+            fingerprintKey: args.fingerprintKey,
+            fingerprintValue: args.fingerprintValue,
+            confidence: args.confidence,
+            source: args.source,
+          }, nowMs);
+          mutationSummary = `fingerprint ${String(args.fingerprintKey ?? "")}=${String(args.fingerprintValue ?? "")}`;
+          state = withRevision(before, next, nowDate);
+        } else if (action === "record_milestone") {
+          const rawKind = String(args.milestoneKind ?? "").trim();
+          if (!(MILESTONE_KINDS as readonly string[]).includes(rawKind)) {
+            throw new Error(`milestoneKind must be one of: ${MILESTONE_KINDS.join(", ")}.`);
+          }
+          const summary = clean(args.summary, 300, "summary");
+          const refs = Array.isArray(args.evidenceRefs) ? args.evidenceRefs.map((ref) => clean(ref, MAX_REF, "evidenceRefs")) : [];
+          milestoneEvent = { kind: rawKind as CampaignEventKind, summary, refs };
+          mutationSummary = `${rawKind}: ${summary}`;
+          state = withRevision(before, { ...state }, nowDate);
         } else {
           throw new Error(`Unknown action: ${action}.`);
         }
         const filePath = await saveSecurityState(state, cwd, state.revision - 1);
         onState?.(state);
+        try {
+          if (milestoneEvent) {
+            await appendCampaignEvent(cwd, engagement.id, {
+              rev: state.revision,
+              ts: nowMs,
+              kind: milestoneEvent.kind,
+              stage: state.stage ?? "scope",
+              summary: milestoneEvent.summary,
+              refs: milestoneEvent.refs,
+            });
+          } else {
+            const ids = [args.caseId, args.findingId].filter((id) => typeof id === "string" && id.trim()).map(String);
+            const summary = mutationSummary || [action, ...ids].join(" ");
+            const events = deriveCampaignEvents(before, state, { action: summary });
+            for (const event of events) {
+              await appendCampaignEvent(cwd, engagement.id, { ...event, rev: state.revision, ts: nowMs });
+            }
+          }
+        } catch {
+          // Checkpoint logging must never fail a successful ledger write.
+        }
         let ledgerNote = "";
         let ledgerSynced: number | undefined;
         let ledgerError: string | undefined;

@@ -33,6 +33,7 @@ export const CAMPAIGN_EVENT_KINDS = [
   "case.updated",
   "finding.added",
   "finding.promoted",
+  "finding.updated",
   "blocker.raised",
   "blocker.resolved",
   "scope.amended",
@@ -42,6 +43,9 @@ export const CAMPAIGN_EVENT_KINDS = [
 ] as const;
 
 export type CampaignEventKind = (typeof CAMPAIGN_EVENT_KINDS)[number];
+
+/** Event kinds the model records directly with `security_state record_milestone`. */
+export const MILESTONE_KINDS = ["asset.found", "surface.mapped", "evidence.added"] as const;
 
 /** One appended line in the campaign log. Sanitised before it is written. */
 export interface CampaignEvent {

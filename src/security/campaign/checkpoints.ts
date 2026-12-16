@@ -20,6 +20,7 @@ const MARK_BY_KIND: Record<CampaignEventKind, CheckpointMark> = {
   "case.updated": "milestone",
   "finding.added": "milestone",
   "finding.promoted": "milestone",
+  "finding.updated": "milestone",
   "blocker.raised": "blocker",
   "blocker.resolved": "blocker",
   "scope.amended": "alert",
