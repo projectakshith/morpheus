@@ -2,6 +2,7 @@ import type { AgentStopReason, Finding, RefusalRecord, TokenUsage } from "../cor
 import type { Thread, FileEditRecord } from "../core/thread";
 import type { AutocompleteResult } from "../autocomplete/types";
 import type { QuestionSpec } from "../core/questions";
+import type { SecuritySnapshot } from "../security/campaign/snapshot";
 
 export const PROTOCOL_VERSION = 1;
 
@@ -30,6 +31,8 @@ export interface SessionSnapshot {
   threads: Thread[];
   fileEdits: FileEditRecord[];
   findings: Finding[];
+  /** Attack-mode campaign state: recorded stage, gate checklist, blockers, checkpoints. */
+  security?: SecuritySnapshot;
   usage?: TokenUsage;
   workspace: WorkspaceInfo;
   seq: number;
@@ -62,6 +65,7 @@ export type EventBody =
   | { type: "file.edited"; record: FileEditRecord }
   | { type: "refusal"; threadId: string; refusal: RefusalRecord }
   | { type: "findings"; findings: Finding[] }
+  | { type: "security.state"; snapshot: SecuritySnapshot | null }
   | { type: "thread.upserted"; thread: Thread }
   | { type: "thread.removed"; threadId: string }
   | { type: "usage"; usage: TokenUsage }

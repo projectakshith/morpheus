@@ -625,6 +625,7 @@ export async function runAgent(
       onSecurityState: (state) => {
         currentSecurityState = state;
         probesSinceLedgerWrite = 0;
+        options.onSecurityState?.(state);
         const engagementId = securityEngagement?.id;
         if (engagementId) {
           void readCampaignLog(cwd, engagementId, { limit: 60 })
@@ -641,6 +642,7 @@ export async function runAgent(
         currentSecurityState = await loadSecurityState(engagement.id, cwd);
         campaignEvents = await readCampaignLog(cwd, engagement.id, { limit: 60 }).catch(() => []);
         probesSinceLedgerWrite = 0;
+        if (currentSecurityState) options.onSecurityState?.(currentSecurityState);
       },
     }
   );

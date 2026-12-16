@@ -18,6 +18,7 @@ import { applyEvent } from "../protocol/reducer";
 import type { EventBody, MorpheusEvent, SessionSnapshot } from "../protocol/types";
 import { savePreferredModel, savePreferredReasoningEffort } from "../core/userSettings";
 import { loadEngagement } from "../core/engagement";
+import { loadSecuritySnapshot } from "../security/campaign/snapshot";
 import { backgroundTasks } from "../core/backgroundTasks";
 import { deactivateSecuritySession, getSecuritySession, setSecuritySession, type SecuritySessionState } from "../core/securitySession";
 import { validateAnswers, type QuestionSpec } from "../core/questions";
@@ -456,6 +457,24 @@ export class SessionHost {
     this.listeners.clear();
   }
 
+  /**
+   * Publish the campaign snapshot so the HUD shows the recorded stage, gate
+   * checklist, blockers and checkpoints instead of guessing progress from tool
+   * names. Cheap no-op outside attack mode or when no scope is armed.
+   */
+  private async emitSecurityState(): Promise<void> {
+    const session = getSecuritySession();
+    if (!session.active) return;
+    const cwd = this.taskState.workspace ?? this.state.cwd;
+    try {
+      const snapshot = await loadSecuritySnapshot(cwd, { engagementId: session.engagementId });
+      if (this.disposed) return;
+      this.emit({ type: "security.state", snapshot });
+    } catch {
+      // Keep the last snapshot; a failed read must never break the turn.
+    }
+  }
+
   private emit(body: EventBody): void {
     const event = { ...body, seq: this.state.seq + 1, sessionId: this.state.id, ts: Date.now() } as MorpheusEvent;
     this.state = applyEvent(this.state, event);
@@ -623,6 +642,7 @@ export class SessionHost {
       const agentOptions: AgentOptions = {
         taskState: this.taskState,
         onTaskState: state => { this.taskState = state; void this.persist(); },
+        onSecurityState: () => { void this.emitSecurityState(); },
         onHistoryCheckpoint: checkpoint => { this.historyCheckpoint = checkpoint; },
         requestHistoryFallback: this.requestHistoryFallback,
         onRequestHistoryFallback: fallback => {
@@ -744,6 +764,7 @@ export class SessionHost {
 
       endThinking();
       this.securityMode = { ...getSecuritySession() };
+      await this.emitSecurityState();
       this.history = identifyMessages(result.messages);
       if (result.findings && result.findings !== this.state.findings) {
         this.emit({ type: "findings", findings: result.findings });

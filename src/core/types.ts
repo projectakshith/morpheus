@@ -188,6 +188,8 @@ export interface AgentOptions {
   taskState?: import("./history").TaskState;
   onHistoryUpdate?: (messages: ChatMessage[]) => void;
   onTaskState?: (state: import("./history").TaskState) => void;
+  /** Fired after each attack-mode ledger write (and when scope is armed), so the host can publish the campaign snapshot. */
+  onSecurityState?: (state: import("./securityState").SecurityState) => void;
   onHistoryCheckpoint?: (checkpoint: import("./history").HistoryCheckpoint) => void;
   requestHistoryFallback?: import("./history").RequestHistoryFallback;
   onRequestHistoryFallback?: (fallback: import("./history").RequestHistoryFallback) => void;

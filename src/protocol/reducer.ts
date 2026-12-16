@@ -41,6 +41,10 @@ export function applyEvent(state: SessionSnapshot, event: MorpheusEvent): Sessio
       next.findings = event.findings;
       return next;
 
+    case "security.state":
+      next.security = event.snapshot ?? undefined;
+      return next;
+
     case "thread.upserted": {
       const exists = state.threads.some((t) => t.id === event.thread.id);
       next.threads = exists
