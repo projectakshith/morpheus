@@ -1,4 +1,5 @@
 import type { ToolDefinition } from "../core/types";
+import { formatCveLeads, liveCveLookup, offlineCveLeads, type FetchLike } from "../security/campaign/cveLive";
 
 export interface CveRecord {
   cveId: string;
@@ -15,7 +16,7 @@ export interface CveRecord {
  * Small, curated offline advisory catalog. Results are reference material, not
  * proof that a deployment is affected or that the catalog is complete/current.
  */
-const VERIFIED_ADVISORIES: CveRecord[] = [
+export const VERIFIED_ADVISORIES: CveRecord[] = [
   {
     cveId: "CVE-2021-41773",
     sourceUrl: "https://nvd.nist.gov/vuln/detail/CVE-2021-41773",
@@ -89,11 +90,21 @@ export function searchAdvisories(query: string, component?: string): CveRecord[]
   });
 }
 
-export function createQueryCveTool(): ToolDefinition {
+export interface QueryCveToolOptions {
+  /** Allow live OSV/NVD lookup when an exact component + version is supplied. Defaults to true. */
+  live?: boolean;
+  cacheDir?: string;
+  fetchImpl?: FetchLike;
+  now?: () => number;
+  ttlMs?: number;
+}
+
+export function createQueryCveTool(options: QueryCveToolOptions = {}): ToolDefinition {
+  const now = () => options.now?.() ?? Date.now();
   return {
     name: "query_cve",
     description:
-      "Search a small curated offline advisory catalog. It may be incomplete or stale; results are reference material and do not establish that a deployment is vulnerable. Verify against primary sources before reporting.",
+      "Search the small curated offline advisory catalog, and when an exact component + version is supplied also look up live advisories (OSV when an ecosystem is given, otherwise NVD host advisories). Requires an exact observed version — never guess one. Results are leads, not proof a deployment is vulnerable; confirm the version and test before reporting.",
     parallelSafe: true,
     parameters: {
       type: "object",
@@ -104,7 +115,15 @@ export function createQueryCveTool(): ToolDefinition {
         },
         component: {
           type: "string",
-          description: "Optional component filter (e.g. 'apache', 'spring', 'express', 'log4j')",
+          description: "Optional component filter (e.g. 'apache', 'spring', 'express', 'log4j'); with version, enables live lookup",
+        },
+        version: {
+          type: "string",
+          description: "Exact observed version (e.g. '1.18.0') for live lookup; omit rather than guess",
+        },
+        ecosystem: {
+          type: "string",
+          description: "Optional OSV ecosystem for live lookup: npm, PyPI, Maven, Go, RubyGems, NuGet, crates.io, Packagist",
         },
       },
       required: ["query"],
@@ -112,21 +131,45 @@ export function createQueryCveTool(): ToolDefinition {
     execute: async (args) => {
       const query = String(args.query ?? "");
       const component = args.component ? String(args.component) : undefined;
+      const version = args.version ? String(args.version).trim() : "";
+      const ecosystem = args.ecosystem ? String(args.ecosystem) : undefined;
+      const sections: string[] = [];
       const results = searchAdvisories(query, component);
 
       if (results.length === 0) {
-        return `No match in the limited offline catalog for '${query}'${component ? ` for component '${component}'` : ""}. This does not establish whether a vulnerability exists.`;
+        sections.push(`No match in the limited offline catalog for '${query}'${component ? ` for component '${component}'` : ""}. This does not establish whether a vulnerability exists.`);
+      } else {
+        const formatted = results.map((r) => [
+          `### ${r.cveId} [${r.severity} - CVSS ${r.cvss}]`,
+          `**Component:** ${r.component} (${r.affectedVersions})`,
+          `**Source:** ${r.sourceUrl}`,
+          `**Summary:** ${r.summary}`,
+          `**Required Preconditions:**\n${r.prerequisites.map((p) => `- ${p}`).join("\n")}`,
+        ].join("\n")).join("\n\n---\n\n");
+        sections.push(`Found ${results.length} match(es) in the limited offline catalog; verify details against primary sources:\n\n${formatted}`);
       }
 
-      const formatted = results.map((r) => [
-        `### ${r.cveId} [${r.severity} - CVSS ${r.cvss}]`,
-        `**Component:** ${r.component} (${r.affectedVersions})`,
-        `**Source:** ${r.sourceUrl}`,
-        `**Summary:** ${r.summary}`,
-        `**Required Preconditions:**\n${r.prerequisites.map((p) => `- ${p}`).join("\n")}`,
-      ].join("\n")).join("\n\n---\n\n");
+      if (component && version) {
+        const offline = offlineCveLeads(component, version, now());
+        if (offline.length) {
+          sections.push(`Offline version-matched lead(s) for ${component} ${version}: ${offline.map((lead) => `${lead.cveId} (${lead.source})`).join(", ")}.`);
+        }
+        if (options.live !== false) {
+          try {
+            const outcome = await liveCveLookup(
+              { component, version, ecosystem },
+              { fetchImpl: options.fetchImpl, cacheDir: options.cacheDir, now: options.now, ttlMs: options.ttlMs }
+            );
+            sections.push(formatCveLeads(outcome, now()));
+          } catch (error) {
+            sections.push(`Live lookup skipped: ${error instanceof Error ? error.message : String(error)}`);
+          }
+        }
+      } else if (version && !component) {
+        sections.push("Live lookup skipped: provide component and version together.");
+      }
 
-      return `Found ${results.length} match(es) in the limited offline catalog; verify details against primary sources:\n\n${formatted}`;
+      return sections.join("\n\n");
     },
   };
 }

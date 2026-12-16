@@ -20,6 +20,7 @@ import { readCampaignLog, appendCampaignEvent } from "../security/campaign/log";
 import { buildCampaignDigest } from "../security/campaign/digest";
 import { isLedgerRelevantTool } from "../security/campaign/health";
 import { filterToolsForStage, isToolAllowedInStage, stageBlockedToolMessage } from "../security/campaign/gating";
+import { buildPackContext } from "../security/campaign/packs";
 import { createRequestStageToolsTool } from "../tools/stageTools";
 import type { CampaignEvent } from "../security/campaign/types";
 import { identifyMessages, prepareHistoryContext, formatTaskState, normalizeWorkJournal, workJournalAccepted, type TaskState } from "./history";
@@ -746,13 +747,20 @@ export async function runAgent(
       exists: (name) => Boolean(tools[name]),
     });
   }
+  const packContextForState = () => buildPackContext(currentSecurityState?.fingerprintFacts ?? []);
+  const allowedToolsForState = (): Set<string> => {
+    const allowed = new Set(grantedStageTools);
+    // Fingerprint packs extend the active stage's surface with the tools their tests need.
+    for (const tool of packContextForState().tools) allowed.add(tool);
+    return allowed;
+  };
   const suppressedInvalidTools = new Set<string>();
   const visibleTools = (): Record<string, ToolDefinition> => {
     const base = Object.fromEntries(
       Object.entries(codingCatalog?.visible() ?? baseVisibleTools()).filter(([name]) => !suppressedInvalidTools.has(name))
     );
     if (!securityMode) return base;
-    return filterToolsForStage(base, currentSecurityState?.stage ?? "scope", grantedStageTools);
+    return filterToolsForStage(base, currentSecurityState?.stage ?? "scope", allowedToolsForState());
   };
   const buildRunSystemPrompt = () => {
     const systemPrompt = buildSystemPrompt({
@@ -780,6 +788,7 @@ export async function runAgent(
             engagement: securityEngagement,
             state: currentSecurityState,
             events: campaignEvents,
+            packs: packContextForState().packIds,
             probesSinceWrite: probesSinceLedgerWrite,
           })
         );
@@ -1386,7 +1395,7 @@ export async function runAgent(
       const targetTool = compactCoding ? stepTools[toolName] : tools[toolName];
       const stageBlocked = Boolean(
         securityMode && targetTool && !compactCoding &&
-        !isToolAllowedInStage(toolName, currentSecurityState?.stage ?? "scope", grantedStageTools)
+        !isToolAllowedInStage(toolName, currentSecurityState?.stage ?? "scope", allowedToolsForState())
       );
       if (targetTool && !argumentError) {
         parsedArgs = completeGroundedMcpArguments(targetTool, parsedArgs, prompt, baseContext.isGit ? cwd : undefined);

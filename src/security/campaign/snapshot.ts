@@ -3,6 +3,7 @@ import { loadEngagement } from "../../core/engagement";
 import { loadSecurityState, type SecurityState } from "../../core/securityState";
 import { STAGES, stageDef } from "./stages";
 import { checklistProgress } from "./state";
+import { buildPackContext } from "./packs";
 import { deriveCheckpoints, type Checkpoint } from "./checkpoints";
 import { formatLedgerHealth, ledgerHealth } from "./health";
 import { readCampaignLog } from "./log";
@@ -96,7 +97,7 @@ export function securitySnapshotFromState(input: SecuritySnapshotInput): Securit
       })),
     checkpoints: deriveCheckpoints(events, 20),
     fingerprintFacts: (state.fingerprintFacts ?? []).map((fact) => ({ key: fact.key, value: fact.value })),
-    packs: input.packs ?? [],
+    packs: input.packs ?? buildPackContext(state.fingerprintFacts ?? []).packIds,
     coverage: state.coverage,
     nextSteps: state.nextSteps,
     ledger: { status: health.status, label: formatLedgerHealth(health), behind: health.behind },
