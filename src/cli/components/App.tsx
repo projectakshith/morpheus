@@ -32,6 +32,7 @@ import { modelApiHeaders } from "../../provider/modelApiAuth";
 import { cancelThemeTransition, getActiveThemeName, theme, transitionTheme } from "../theme";
 import { useThemeTick } from "../hooks/useThemeTick";
 import { useSecuritySession } from "../modes/security/useSecuritySession";
+import { SecurityHud } from "../modes/security/SecurityHud";
 import type { Thread, ThreadStep, AppProps, FeedLine, RightLine } from "../types";
 import { MATRIX_QUOTES, buildFullScreenIntro, type HeroParallax } from "./MatrixIntro";
 import { buildThreadFeedLines } from "./ThreadFeed";
@@ -188,6 +189,7 @@ export function App({
     setThreads,
     fileEdits,
     findings,
+    securitySnapshot,
     sessionId,
     sessionCwd,
     sessionTitle,
@@ -899,20 +901,32 @@ export function App({
             </Box>
 
             {isSplitLayout && rightWidth > 0 && (
-              <SessionRail
-                width={rightWidth}
-                height={effectiveWorkspaceHeight}
-                status={status}
-                model={currentModel}
-                baseURL={baseURL}
-                isLocal={isLocal}
-                stepCount={stepCount}
-                maxSteps={stepBudget}
-                elapsedSeconds={elapsedSeconds}
-                usage={usage}
-                threads={threads}
-                fileEdits={fileEdits}
-              />
+              security.active ? (
+                <SecurityHud
+                  width={rightWidth}
+                  height={effectiveWorkspaceHeight}
+                  threads={threads}
+                  findings={findings}
+                  engagement={null}
+                  target={security.target}
+                  security={securitySnapshot}
+                />
+              ) : (
+                <SessionRail
+                  width={rightWidth}
+                  height={effectiveWorkspaceHeight}
+                  status={status}
+                  model={currentModel}
+                  baseURL={baseURL}
+                  isLocal={isLocal}
+                  stepCount={stepCount}
+                  maxSteps={stepBudget}
+                  elapsedSeconds={elapsedSeconds}
+                  usage={usage}
+                  threads={threads}
+                  fileEdits={fileEdits}
+                />
+              )
             )}
           </>
         )}

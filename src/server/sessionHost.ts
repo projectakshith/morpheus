@@ -420,11 +420,14 @@ export class SessionHost {
       },
       ...ui,
     };
+    const wasSecurityActive = target.securityMode.active;
     const handled = await commandRegistry.dispatch(text, ctx);
     if (handled) {
       target.securityMode = { ...getSecuritySession() };
       target.refreshWorkspace();
       void target.persist();
+      // Publish when entering, updating or leaving attack mode; keep coding commands quiet.
+      if (wasSecurityActive || target.securityMode.active) void target.emitSecurityState();
     }
     return handled;
   }
@@ -464,7 +467,10 @@ export class SessionHost {
    */
   private async emitSecurityState(): Promise<void> {
     const session = getSecuritySession();
-    if (!session.active) return;
+    if (!session.active) {
+      if (!this.disposed) this.emit({ type: "security.state", snapshot: null });
+      return;
+    }
     const cwd = this.taskState.workspace ?? this.state.cwd;
     try {
       const snapshot = await loadSecuritySnapshot(cwd, { engagementId: session.engagementId });
@@ -578,6 +584,7 @@ export class SessionHost {
 
     this.emit({ type: "turn.started", threadId, index: this.indexFor(threadId), prompt: promptWithImageLabels(prompt, images), model });
     this.emit({ type: "status", status: "running", queued: this.queue.length });
+    if (getSecuritySession().active) void this.emitSecurityState();
 
     const authProblem = await this.deps.checkAuth?.(model, this.deps.baseURL);
     if (authProblem) {

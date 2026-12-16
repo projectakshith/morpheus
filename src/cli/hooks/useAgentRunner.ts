@@ -228,6 +228,7 @@ export function useAgentRunner({
     setThreads,
     fileEdits: snapshot.fileEdits,
     findings: snapshot.findings,
+    securitySnapshot: snapshot.security,
     sessionId: snapshot.id,
     sessionCwd: snapshot.cwd,
     sessionTitle: snapshot.title,

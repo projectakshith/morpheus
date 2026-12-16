@@ -42,7 +42,9 @@ export function applyEvent(state: SessionSnapshot, event: MorpheusEvent): Sessio
       return next;
 
     case "security.state":
-      next.security = event.snapshot ?? undefined;
+      // Omit the key entirely when cleared so snapshots deep-equal the server's stored state.
+      if (event.snapshot) next.security = event.snapshot;
+      else delete next.security;
       return next;
 
     case "thread.upserted": {

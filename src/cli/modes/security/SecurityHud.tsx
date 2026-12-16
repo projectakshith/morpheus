@@ -102,6 +102,10 @@ export function SecurityHud({ width, height, threads, findings, engagement, targ
       )
     );
     lines.push(padded(`authorized by ${scope.authorizedBy}`, inner, theme.muted));
+  } else if (security) {
+    lines.push(padded(security.target, inner, theme.text, true));
+    const updated = security.updatedAt.slice(11, 16) || security.updatedAt;
+    lines.push(padded(`campaign rev ${security.revision} · updated ${updated}`, inner, theme.muted));
   } else {
     lines.push(padded(target ?? "no scope", inner, theme.muted));
     lines.push(padded("/attack <host> --auth <ref>", inner, theme.warning));
