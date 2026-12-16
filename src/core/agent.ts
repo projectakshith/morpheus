@@ -16,9 +16,11 @@ import { loadRefusalSystemPrompt } from "./refusalPrompt";
 import { formatEngagementBlock, formatPendingScopeBlock, withSecurityRouter } from "./securityPrompt";
 import { playbookHint } from "../security/playbooks/index";
 import { loadSecurityState, formatSecurityStateBlock } from "./securityState";
-import { readCampaignLog } from "../security/campaign/log";
+import { readCampaignLog, appendCampaignEvent } from "../security/campaign/log";
 import { buildCampaignDigest } from "../security/campaign/digest";
 import { isLedgerRelevantTool } from "../security/campaign/health";
+import { filterToolsForStage, isToolAllowedInStage, stageBlockedToolMessage } from "../security/campaign/gating";
+import { createRequestStageToolsTool } from "../tools/stageTools";
 import type { CampaignEvent } from "../security/campaign/types";
 import { identifyMessages, prepareHistoryContext, formatTaskState, normalizeWorkJournal, workJournalAccepted, type TaskState } from "./history";
 import { createHistoryTools } from "./historyTools";
@@ -471,6 +473,8 @@ export async function runAgent(
     : [];
   /* Activity tool calls since the last ledger write; drives ledger health. */
   let probesSinceLedgerWrite = 0;
+  /* Tools the operator explicitly unlocked from another stage for this run. */
+  const grantedStageTools = new Set<string>();
   const workflow = compactCoding ? undefined : getWorkflow(classifyTaskArchetype(prompt));
   let baseContext = gatherContext(cwd, compactCoding);
   const matchedSkills = compactCoding ? [] : matchSkills(prompt, baseContext.skills ?? []);
@@ -713,9 +717,42 @@ export async function runAgent(
       },
     )
     : undefined;
+  if (securityMode) {
+    tools.request_stage_tools = createRequestStageToolsTool({
+      stage: () => currentSecurityState?.stage ?? "scope",
+      approve: async (request) => {
+        const engagementId = securityEngagement?.id;
+        if (engagementId) {
+          void appendCampaignEvent(cwd, engagementId, {
+            rev: currentSecurityState?.revision ?? 0,
+            kind: "stage.tools.requested",
+            stage: request.stage,
+            summary: `requested ${request.tools.join(", ")}: ${request.reason}`,
+            refs: request.tools,
+          }).catch(() => {});
+        }
+        if (!options.onPermissionRequest) return "deny";
+        let cancelled = false;
+        const decision = await options.onPermissionRequest({
+          id: `stage_tools_${randomUUID()}`,
+          tool: "request_stage_tools",
+          args: { tools: request.tools, reason: request.reason, stage: request.stage },
+          reason: `Grant attack tools from another stage for this run: ${request.tools.join(", ")} — ${request.reason}`,
+          cancel: () => { cancelled = true; },
+        });
+        return !cancelled && decision === "allow" ? "allow" : "deny";
+      },
+      grant: (names) => { for (const name of names) grantedStageTools.add(name); },
+      exists: (name) => Boolean(tools[name]),
+    });
+  }
   const suppressedInvalidTools = new Set<string>();
   const visibleTools = (): Record<string, ToolDefinition> => {
-    return Object.fromEntries(Object.entries(codingCatalog?.visible() ?? baseVisibleTools()).filter(([name]) => !suppressedInvalidTools.has(name)));
+    const base = Object.fromEntries(
+      Object.entries(codingCatalog?.visible() ?? baseVisibleTools()).filter(([name]) => !suppressedInvalidTools.has(name))
+    );
+    if (!securityMode) return base;
+    return filterToolsForStage(base, currentSecurityState?.stage ?? "scope", grantedStageTools);
   };
   const buildRunSystemPrompt = () => {
     const systemPrompt = buildSystemPrompt({
@@ -1347,6 +1384,10 @@ export async function runAgent(
       }
 
       const targetTool = compactCoding ? stepTools[toolName] : tools[toolName];
+      const stageBlocked = Boolean(
+        securityMode && targetTool && !compactCoding &&
+        !isToolAllowedInStage(toolName, currentSecurityState?.stage ?? "scope", grantedStageTools)
+      );
       if (targetTool && !argumentError) {
         parsedArgs = completeGroundedMcpArguments(targetTool, parsedArgs, prompt, baseContext.isGit ? cwd : undefined);
         parsedArgs = withReadRevision(toolName, parsedArgs, cwd, visibleRevisions);
@@ -1378,6 +1419,9 @@ export async function runAgent(
         outputStr = "[Tool cancelled before execution.]";
       } else if (argumentError) {
         outputStr = argumentError;
+        isError = true;
+      } else if (stageBlocked) {
+        outputStr = stageBlockedToolMessage(toolName, currentSecurityState?.stage ?? "scope");
         isError = true;
       } else if (targetTool && missingArguments.length > 0) {
         if (!compactCoding && !WORKSPACE_TOOLS.has(toolName)) {
