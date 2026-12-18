@@ -75,6 +75,65 @@ export function sessionJournalPath(sessionId: string): string {
   return path.join(SESSIONS_DIR, `${safeSessionId(sessionId)}.events.jsonl`);
 }
 
+export interface DurableWorkJournal {
+  schemaVersion: 1;
+  sessionId: string;
+  revision: number;
+  journal: import("./history").WorkJournal;
+}
+
+export function workJournalPath(sessionId: string): string {
+  return path.join(SESSIONS_DIR, `${safeSessionId(sessionId)}.work.json`);
+}
+
+/** Atomic compare-and-write; older snapshots can never replace a newer revision. */
+export async function saveWorkJournal(sessionId: string, value: unknown): Promise<import("./history").WorkJournal> {
+  const { normalizeWorkJournal, mergeWorkJournals } = await import("./history");
+  await fs.mkdir(SESSIONS_DIR, { recursive: true, mode: 0o700 });
+  const filePath = workJournalPath(sessionId);
+  const lockPath = `${filePath}.lock`;
+  let lock: Awaited<ReturnType<typeof fs.open>> | undefined;
+  for (let attempt = 0; attempt < 200; attempt++) {
+    try {
+      lock = await fs.open(lockPath, "wx", 0o600);
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      await new Promise((resolve) => setTimeout(resolve, Math.min(5 + attempt, 50)));
+    }
+  }
+  if (!lock) throw new Error("Timed out acquiring work journal lock");
+  try {
+    let current: DurableWorkJournal | null = null;
+    try {
+      const parsed = JSON.parse(await fs.readFile(filePath, "utf8")) as DurableWorkJournal;
+      if (parsed.schemaVersion === 1 && parsed.sessionId === sessionId) current = parsed;
+    } catch { /* First write or an unreadable prior record. */ }
+    const incoming = normalizeWorkJournal(value);
+    const merged = mergeWorkJournals(incoming, current?.journal);
+    if (current && current.revision > incoming.revision) return current.journal;
+    const record: DurableWorkJournal = { schemaVersion: 1, sessionId, revision: merged.revision, journal: merged };
+    const tempPath = `${filePath}.tmp_${process.pid}_${Date.now()}`;
+    await fs.writeFile(tempPath, JSON.stringify(record), { encoding: "utf8", mode: 0o600 });
+    await fs.rename(tempPath, filePath);
+    return merged;
+  } finally {
+    await lock.close();
+    await fs.unlink(lockPath).catch(() => undefined);
+  }
+}
+
+export async function loadWorkJournal(sessionId: string): Promise<import("./history").WorkJournal | null> {
+  try {
+    const record = JSON.parse(await fs.readFile(workJournalPath(sessionId), "utf8")) as DurableWorkJournal;
+    if (record.schemaVersion !== 1 || record.sessionId !== sessionId) return null;
+    const { normalizeWorkJournal } = await import("./history");
+    return normalizeWorkJournal(record.journal);
+  } catch {
+    return null;
+  }
+}
+
 export async function appendSessionJournalEntry(entry: SessionJournalEntry): Promise<void> {
   await fs.mkdir(SESSIONS_DIR, { recursive: true, mode: 0o700 });
   await fs.appendFile(sessionJournalPath(entry.sessionId), `${JSON.stringify(entry)}\n`, { encoding: "utf8", mode: 0o600 });

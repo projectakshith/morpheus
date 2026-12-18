@@ -1,0 +1,110 @@
+[
+  {
+    "check_type": "terraform",
+    "results": {
+      "failed_checks": [
+        {
+          "check_id": "CKV_AWS_24",
+          "bc_check_id": "BC_AWS_NETWORKING_1",
+          "check_name": "Ensure no security groups allow ingress from 0.0.0.0:0 to port 22",
+          "check_result": {
+            "result": "FAILED",
+            "evaluated_keys": [
+              "ingress/[0]/from_port",
+              "ingress/[0]/to_port",
+              "ingress/[0]/cidr_blocks",
+              "ingress/[0]/ipv6_cidr_blocks"
+            ]
+          },
+          "code_block": null,
+          "file_path": "/main.tf",
+          "file_abs_path": "/workspace/main.tf",
+          "repo_file_path": "/main.tf",
+          "file_line_range": [
+            5,
+            12
+          ],
+          "resource": "aws_security_group.sg",
+          "evaluations": null,
+          "check_class": "checkov.terraform.checks.resource.aws.SecurityGroupUnrestrictedIngress22",
+          "fixed_definition": null,
+          "entity_tags": null,
+          "caller_file_path": null,
+          "caller_file_line_range": null,
+          "resource_address": null,
+          "severity": null,
+          "bc_category": null,
+          "benchmarks": null,
+          "description": null,
+          "short_description": null,
+          "vulnerability_details": null,
+          "connected_node": null,
+          "guideline": "https://docs.prismacloud.io/en/enterprise-edition/policy-reference/aws-policies/aws-networking-policies/networking-1-port-security",
+          "details": [],
+          "check_len": null,
+          "definition_context_file_path": "/private/tmp/ck2/main.tf"
+        },
+        {
+          "check_id": "CKV_AWS_23",
+          "bc_check_id": "BC_AWS_NETWORKING_31",
+          "check_name": "Ensure every security group and rule has a description",
+          "check_result": {
+            "result": "FAILED",
+            "evaluated_keys": [
+              "ingress/[0]"
+            ]
+          },
+          "code_block": null,
+          "file_path": "/main.tf",
+          "file_abs_path": "/workspace/main.tf",
+          "repo_file_path": "/main.tf",
+          "file_line_range": [
+            5,
+            12
+          ],
+          "resource": "aws_security_group.sg",
+          "evaluations": null,
+          "check_class": "checkov.terraform.checks.resource.aws.SecurityGroupRuleDescription",
+          "fixed_definition": null,
+          "entity_tags": null,
+          "caller_file_path": null,
+          "caller_file_line_range": null,
+          "resource_address": null,
+          "severity": null,
+          "bc_category": null,
+          "benchmarks": null,
+          "description": null,
+          "short_description": null,
+          "vulnerability_details": null,
+          "connected_node": null,
+          "guideline": "https://docs.prismacloud.io/en/enterprise-edition/policy-reference/aws-policies/aws-networking-policies/networking-31",
+          "details": [],
+          "check_len": null,
+          "definition_context_file_path": "/private/tmp/ck2/main.tf"
+        }
+      ]
+    },
+    "summary": {
+      "passed": 5,
+      "failed": 2,
+      "skipped": 0,
+      "parsing_errors": 0,
+      "resource_count": 2,
+      "checkov_version": "3.4.6"
+    }
+  },
+  {
+    "check_type": "terraform_plan",
+    "results": {
+      "failed_checks": []
+    },
+    "summary": {
+      "passed": 0,
+      "failed": 0,
+      "skipped": 0,
+      "parsing_errors": 1,
+      "resource_count": 0,
+      "checkov_version": "3.4.6"
+    }
+  }
+]

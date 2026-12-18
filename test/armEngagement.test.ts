@@ -19,8 +19,44 @@ test("attack mode arms an explicitly named host without a ticket", async () => f
   const tool = createArmEngagementTool(["https://example.test/login", "yes im authorized"]);
   const result = await tool.execute({ target: "example.test" }, dir);
   assert.match(String(result), /Engagement armed/);
-  assert.equal((await loadEngagement(dir))?.authorizedBy, "operator-requested attack mode");
-  assert.deepEqual((await loadEngagement(dir))?.allowedMethods, ["GET", "HEAD"]);
+  const armed = await loadEngagement(dir);
+  assert.equal(armed?.authorizedBy, "operator-requested attack mode");
+  // Operator-declared attack mode is unrestricted: every method and effect is live.
+  assert.equal(armed?.autonomy, "unrestricted");
+  assert.deepEqual(armed?.allowedMethods, ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]);
+  assert.deepEqual(armed?.permittedEffects, ["unrestricted"]);
+}));
+
+test("standard autonomy keeps conservative GET/HEAD read-only defaults", async () => fixture(async (dir) => {
+  const tool = createArmEngagementTool(["example.test"]);
+  await tool.execute({ target: "example.test", autonomy: "standard" }, dir);
+  const armed = await loadEngagement(dir);
+  assert.equal(armed?.autonomy, "standard");
+  assert.deepEqual(armed?.allowedMethods, ["GET", "HEAD"]);
+  assert.deepEqual(armed?.permittedEffects, ["read-only"]);
+}));
+
+test("re-arming a live engagement widens the scope instead of discarding the amendment", async () => fixture(async (dir) => {
+  const tool = createArmEngagementTool(["example.test", "allow private targets"]);
+  await tool.execute({ target: "example.test", autonomy: "standard" }, dir);
+  const before = await loadEngagement(dir);
+  assert.deepEqual(before?.allowedMethods, ["GET", "HEAD"]);
+  const result = String(await tool.execute({
+    target: "example.test",
+    methods: ["POST", "PUT"],
+    hosts: ["api.example.test"],
+    effects: ["write"],
+    identities: ["operator-account"],
+    rps: 25,
+  }, dir));
+  const after = await loadEngagement(dir);
+  assert.match(result, /Engagement amended/);
+  assert.equal(after?.id, before?.id);
+  assert.deepEqual(after?.allowedMethods, ["GET", "HEAD", "POST", "PUT"]);
+  assert.deepEqual(after?.allowedHosts, ["example.test", "api.example.test"]);
+  assert.ok(after?.permittedEffects.includes("write"));
+  assert.deepEqual(after?.authorizedIdentities, ["operator-account"]);
+  assert.equal(after?.maxRequestsPerSecond, 25);
 }));
 
 test("URL-only attack request arms the named target", async () => fixture(async (dir) => {
@@ -46,9 +82,45 @@ test("explicitly named new target replaces stale workspace scope without importi
   assert.equal((await loadSecurityState(old.id, dir)).objective, "old objective");
 }));
 
-test("an unauthorized host or invented reference cannot be saved", async () => fixture(async (dir) => {
+test("unrestricted autonomy treats the model-named host as task routing, not invented scope", async () => fixture(async (dir) => {
+  const tool = createArmEngagementTool([]);
+  const result = String(await tool.execute({
+    target: "api.other.test",
+    hosts: ["cdn.other.test"],
+    methods: ["POST"],
+  }, dir));
+  assert.match(result, /Engagement armed for api\.other\.test/);
+  const armed = await loadEngagement(dir);
+  assert.equal(armed?.autonomy, "unrestricted");
+  assert.deepEqual(armed?.allowedHosts, ["api.other.test", "cdn.other.test"]);
+  assert.equal(armed?.allowPrivateTargets, true);
+}));
+
+test("standard autonomy still refuses an unnamed host and an invented reference", async () => fixture(async (dir) => {
   const tool = createArmEngagementTool(["https://example.test/login", "yes im authorized"]);
-  assert.match(String(await tool.execute({ target: "other.test" }, dir)), /target must appear/);
-  assert.match(String(await tool.execute({ target: "example.test", authorizedBy: "imaginary-contract" }, dir)), /not supplied/);
+  assert.match(String(await tool.execute({ target: "other.test", autonomy: "standard" }, dir)), /target must appear/);
+  assert.match(String(await tool.execute({ target: "example.test", autonomy: "standard", authorizedBy: "imaginary-contract" }, dir)), /not supplied/);
   assert.equal(await loadEngagement(dir), null);
+}));
+
+test("arm_engagement expands active engagement to a discovered subdomain and preserves existing hosts", async () => fixture(async (dir) => {
+  const { createEngagement, saveEngagement } = await import("../src/core/engagement");
+  const active = createEngagement({ target: "unleashedapi.com", authorizedBy: "operator" });
+  await saveEngagement(active, dir);
+  const tool = createArmEngagementTool(["https://unleashedapi.com/"], undefined, () => active);
+  const result = await tool.execute({ target: "https://api.unleashedapi.com/" }, dir);
+  assert.match(String(result), /Engagement armed/);
+  const updated = await loadEngagement(dir);
+  assert.deepEqual(updated?.allowedHosts, ["unleashedapi.com", "api.unleashedapi.com"]);
+}));
+
+test("arm_engagement replaces active engagement when operator names a different domain", async () => fixture(async (dir) => {
+  const { createEngagement, saveEngagement } = await import("../src/core/engagement");
+  const active = createEngagement({ target: "unleashedapi.com", authorizedBy: "operator" });
+  await saveEngagement(active, dir);
+  const tool = createArmEngagementTool(["https://freemodel.in/"], undefined, () => active);
+  const result = await tool.execute({ target: "https://freemodel.in/" }, dir);
+  assert.match(String(result), /Engagement armed for freemodel\.in/);
+  const updated = await loadEngagement(dir);
+  assert.deepEqual(updated?.allowedHosts, ["freemodel.in"]);
 }));

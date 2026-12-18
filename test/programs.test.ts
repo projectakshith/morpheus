@@ -9,6 +9,7 @@ import {
   MATRIX_PROGRAMS,
 } from "../src/core/programs/index";
 import { createDelegateTasksTool, resolveSubagentOptions } from "../src/core/subagents";
+import { extractSubagentCards } from "../src/cli/components/SubagentPanel";
 
 test("Matrix Programs: registry lists all programs with correct operational roles", () => {
   const all = getAllPrograms();
@@ -190,4 +191,176 @@ test("delegate_tasks rejects invalid program names with helpful error", async ()
   );
 
   assert.ok(result.includes("Error: tasks[0].program 'invalid_program' is not a recognized Matrix program"));
+});
+
+test("delegate_tasks falls back to parentModel when configured worker model is unavailable", async () => {
+  const policy = resolveSubagentOptions({
+    models: { oracle: "missing/oracle-model" },
+  });
+  const attemptedModels: string[] = [];
+
+  const tool = createDelegateTasksTool(
+    policy,
+    "parent-model",
+    async ({ model }) => {
+      attemptedModels.push(model);
+      if (model === "missing/oracle-model") {
+        return {
+          text: "",
+          steps: 0,
+          messages: [],
+          usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0, reported: false },
+          stopReason: "error",
+          error: "Model 'missing/oracle-model' is unavailable (404)",
+        };
+      }
+      return {
+        text: "Oracle review completed on fallback model.",
+        steps: 2,
+        messages: [],
+        usage: { promptTokens: 12, completionTokens: 8, totalTokens: 20 },
+        stopReason: "completed",
+      };
+    },
+    () => 50_000
+  );
+
+  const result = await tool.execute(
+    { tasks: [{ program: "oracle", task: "Check boundary cases" }] },
+    process.cwd()
+  );
+
+  assert.deepEqual(attemptedModels, ["missing/oracle-model", "parent-model"]);
+  assert.ok(result.includes("Oracle · review · parent-model"));
+  assert.ok(result.includes("fell back to 'parent-model'"));
+  assert.ok(result.includes("Oracle review completed on fallback model."));
+});
+
+test("delegate_tasks allows parallel implement workers on disjoint files and rejects overlapping files", async () => {
+  const policy = resolveSubagentOptions({ maxParallel: 3 });
+  let active = 0;
+  let peak = 0;
+
+  const tool = createDelegateTasksTool(
+    policy,
+    "parent-model",
+    async () => {
+      active++;
+      peak = Math.max(peak, active);
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      active--;
+      return {
+        text: "Updated.",
+        steps: 1,
+        messages: [],
+        usage: { promptTokens: 5, completionTokens: 5, totalTokens: 10 },
+        stopReason: "completed",
+      };
+    },
+    () => 50_000
+  );
+
+  const disjointResult = await tool.execute(
+    {
+      tasks: [
+        { role: "implement", task: "Edit a.ts", files: ["src/a.ts"] },
+        { role: "implement", task: "Edit b.ts", files: ["src/b.ts"] },
+      ],
+    },
+    process.cwd()
+  );
+
+  assert.equal(peak, 2);
+  assert.ok(disjointResult.includes("Status: completed"));
+
+  const overlapResult = await tool.execute(
+    {
+      tasks: [
+        { role: "implement", task: "Edit a.ts first", files: ["src/a.ts"] },
+        { role: "implement", task: "Edit a.ts second", files: ["src/a.ts"] },
+      ],
+    },
+    process.cwd()
+  );
+  assert.ok(overlapResult.includes("cannot target overlapping file"));
+});
+
+test("delegate_tasks requests approval for outside-workspace implement files", async () => {
+  const policy = resolveSubagentOptions();
+  let approvedPaths: string[] = [];
+  let sawOutsideFlag = false;
+
+  const tool = createDelegateTasksTool(
+    policy,
+    "parent-model",
+    async ({ allowOutsideWorkspace }) => {
+      sawOutsideFlag = Boolean(allowOutsideWorkspace);
+      return {
+        text: "Edited external file.",
+        steps: 1,
+        messages: [],
+        usage: { promptTokens: 5, completionTokens: 5, totalTokens: 10 },
+        stopReason: "completed",
+      };
+    },
+    () => 50_000,
+    undefined,
+    async (paths) => {
+      approvedPaths = paths;
+      return true;
+    }
+  );
+
+  const result = await tool.execute(
+    { tasks: [{ role: "implement", task: "Edit sibling file", files: ["../sibling.txt"] }] },
+    process.cwd()
+  );
+
+  assert.deepEqual(approvedPaths, ["../sibling.txt"]);
+  assert.equal(sawOutsideFlag, true);
+  assert.ok(result.includes("Edited external file."));
+});
+
+test("extractSubagentCards renders program icons and per-worker statuses", () => {
+  const cards = extractSubagentCards(
+    {
+      id: "t1",
+      userMessage: "analyze",
+      status: "done",
+      steps: [
+        {
+          id: "s1",
+          type: "tool",
+          name: "delegate_tasks",
+          args: {
+            tasks: [
+              { program: "merovingian", task: "Map package import graph" },
+              { program: "oracle", task: "Design edge-case tests" },
+            ],
+          },
+          output: [
+            "## Assignment 1",
+            "### Merovingian · explore · main",
+            "Status: completed",
+            "usage: 1200 tokens",
+            "",
+            "## Assignment 2",
+            "### Oracle · review · missing",
+            "Status: failed",
+            "usage: 0 tokens",
+          ].join("\n"),
+        },
+      ],
+    },
+    []
+  );
+
+  assert.equal(cards.length, 2);
+  assert.equal(cards[0].icon, "⬡");
+  assert.equal(cards[0].name, "Merovingian");
+  assert.equal(cards[0].status, "completed");
+  assert.equal(cards[0].tokens, 1200);
+  assert.equal(cards[1].icon, "◎");
+  assert.equal(cards[1].name, "Oracle");
+  assert.equal(cards[1].status, "failed");
 });

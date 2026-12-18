@@ -16,7 +16,12 @@ import {
   setSecuritySession,
 } from "../core/securitySession";
 import { loadSecurityState } from "../core/securityState";
+import { buildSecurityReport, dedupeFindings, isConfirmedReportStatus, type LedgerSnapshot } from "../security/report";
+import { SQLiteEvidenceStore, defaultEvidenceDbPath } from "../security/evidence/db";
+import { ensureEngagementWorkspace } from "../core/workspace";
 import { readPlaybook, chapters, domains } from "../security/playbooks/index";
+import { loadSecuritySnapshot } from "../security/campaign/snapshot";
+import { formatAttackPlan, formatCheckpointsView } from "../security/campaign/plan";
 import { formatError } from "../utils/errors";
 
 const USAGE = [
@@ -26,6 +31,8 @@ const USAGE = [
   "       `/attack reset`  — clear saved engagement scope from workspace",
   "       `/attack loot`   — view captured unredacted credentials and sensitive tokens",
   "       `/attack report` — generate structured executive report with findings",
+  "       `/attack plan`   — show the stage checklist, gate, blockers and tools",
+  "       `/attack checkpoints` — show the campaign checkpoint timeline",
   "",
   "Only name hosts you own or are authorized to test. The scope is written to `.morpheus/engagement.json` and every recon call checks it.",
 ].join("\n");
@@ -50,15 +57,62 @@ function addThread(ctx: CommandContext, response: string): void {
 
 interface AttackArgs {
   target: string;
-  subcommand: "status" | "loot" | "report" | "probe" | "drill" | "resume" | "reset" | "none";
+  subcommand: "status" | "loot" | "report" | "probe" | "drill" | "resume" | "reset" | "plan" | "checkpoints" | "none";
   goal?: string;
   depth?: string;
   auth: string;
   methods: string[];
+  effects: string[];
+  hosts: string[];
+  scopeFile: string;
+  autonomy: "standard" | "unrestricted";
   rps: number;
   days: number;
   allowPrivate: boolean;
   model: string;
+}
+
+/**
+ * Read a downloaded program scope (HackerOne / Bugcrowd / plain list) and pull
+ * the hostnames out of it. Wildcards are preserved. Nothing here decides
+ * authorization — the operator downloaded the program file; this only saves
+ * them from retyping 40 hosts and from silently missing one.
+ */
+export async function readScopeFile(filePath: string): Promise<{ hosts: string[]; entries: number }> {
+  const raw = await fs.readFile(filePath, "utf8");
+  const text = raw.trim();
+  const found = new Set<string>();
+  const consider = (value: string) => {
+    const candidate = value.trim().replace(/^[*.]*/, (prefix) => (prefix.includes("*") ? "*." : ""));
+    const normalized = candidate.replace(/[),;"'<>\]]+$/, "");
+    const wildcard = normalized.startsWith("*.");
+    const bare = wildcard ? normalized.slice(2) : normalized;
+    let host = "";
+    try {
+      host = new URL(bare.includes("://") ? bare : `https://${bare}`).hostname.toLowerCase();
+    } catch {
+      return;
+    }
+    if (!/^[a-z0-9.-]+$/.test(host) || !host.includes(".")) return;
+    found.add(wildcard ? `*.${host}` : host);
+  };
+
+  if (text.startsWith("{") || text.startsWith("[")) {
+    const stack: unknown[] = [JSON.parse(text)];
+    while (stack.length) {
+      const value = stack.pop();
+      if (typeof value === "string") consider(value);
+      else if (Array.isArray(value)) stack.push(...value);
+      else if (value && typeof value === "object") stack.push(...Object.values(value as Record<string, unknown>));
+    }
+  } else {
+    for (const line of text.split(/\r?\n/)) {
+      if (!line.trim() || /^#/.test(line.trim())) continue;
+      const token = line.split(/[\s,;]+/).find((part) => /\./.test(part) && !/^[a-z]+:/i.test(part));
+      if (token) consider(token);
+    }
+  }
+  return { hosts: [...found].sort(), entries: found.size };
 }
 
 function parseArgs(tokens: string[]): AttackArgs {
@@ -66,8 +120,12 @@ function parseArgs(tokens: string[]): AttackArgs {
     target: "",
     subcommand: "none",
     auth: "",
-    methods: ["GET", "HEAD"],
-    rps: 5,
+    methods: [],
+    effects: [],
+    hosts: [],
+    scopeFile: "",
+    autonomy: "unrestricted",
+    rps: 10,
     days: 30,
     allowPrivate: false,
     model: "",
@@ -81,6 +139,10 @@ function parseArgs(tokens: string[]): AttackArgs {
       parsed.subcommand = "loot";
     } else if (token === "report" || token === "summary") {
       parsed.subcommand = "report";
+    } else if (token === "plan") {
+      parsed.subcommand = "plan";
+    } else if (token === "checkpoints" || token === "timeline") {
+      parsed.subcommand = "checkpoints";
     } else if (token === "probe") {
       parsed.subcommand = "probe";
     } else if (token === "drill") {
@@ -97,6 +159,14 @@ function parseArgs(tokens: string[]): AttackArgs {
       parsed.auth = tokens[++index] ?? "";
     } else if (token === "--methods") {
       parsed.methods = (tokens[++index] ?? "").split(",").map((value) => value.trim()).filter(Boolean);
+    } else if (token === "--effects") {
+      parsed.effects = (tokens[++index] ?? "").split(",").map((value) => value.trim()).filter(Boolean);
+    } else if (token === "--hosts") {
+      parsed.hosts = (tokens[++index] ?? "").split(",").map((value) => value.trim()).filter(Boolean);
+    } else if (token === "--scope-file") {
+      parsed.scopeFile = tokens[++index] ?? "";
+    } else if (token === "--standard") {
+      parsed.autonomy = "standard";
     } else if (token === "--rps") {
       parsed.rps = Number(tokens[++index]);
     } else if (token === "--days") {
@@ -159,31 +229,115 @@ export class AttackCommand implements CommandHandler {
         return true;
       }
       const state = await loadSecurityState(engagement.id, cwd);
-      const lines = [
+      // Durable ledger snapshot, when an evidence database already exists for
+      // this workspace. Reporting never creates one just to read it.
+      let ledger: LedgerSnapshot | undefined;
+      const dbPath = defaultEvidenceDbPath(cwd);
+      try {
+        await fs.access(dbPath);
+        const store = new SQLiteEvidenceStore(dbPath);
+        store.initSync();
+        try {
+          ledger = {
+            facts: store.listFacts(engagement.id, 200),
+            coverage: store.listCoverage(engagement.id),
+            intents: store.listIntents(engagement.id),
+          };
+        } finally {
+          store.close();
+        }
+      } catch {
+        ledger = undefined;
+      }
+      const generatedAt = new Date();
+      const report = buildSecurityReport(state, generatedAt, ledger ? { ledger } : {});
+      const header = [
         `# Security Assessment Report: ${engagement.target}`,
-        `**Authorization:** ${engagement.authorizedBy} | **Generated:** ${new Date().toISOString()}`,
+        `**Authorization:** ${engagement.authorizedBy} | **Generated:** ${generatedAt.toISOString()}`,
         `**Allowed Scope:** ${engagement.allowedHosts.join(", ")} (${engagement.allowedMethods.join(", ")})`,
         "",
-        "## Executive Summary",
-        `Objective: ${state.objective || "General attack surface assessment and vulnerability discovery"}`,
-        `Coverage: ${state.coverage.length} routes/operations tested.`,
-        `Findings: ${state.findings.length} confirmed issues.`,
-        "",
-        "## Findings Ledger",
-      ];
-      if (state.findings.length === 0) {
-        lines.push("- No confirmed findings recorded in the active ledger.");
-      } else {
-        for (const f of state.findings) {
-          lines.push(`- **[${f.severity ?? "UNKNOWN"}] ${f.title}** (${f.status})`);
-          if (f.evidenceRefs.length) lines.push(`  - Evidence: ${f.evidenceRefs.join(", ")}`);
+      ].join("\n");
+      const markdownDoc = `${header}\n${report.markdown}`;
+      const workspace = await ensureEngagementWorkspace(engagement);
+      const reportPath = path.join(workspace.dir, "report.md");
+      const sarifPath = path.join(workspace.dir, "report.sarif");
+      const jsonPath = path.join(workspace.dir, "report.json");
+      await fs.writeFile(reportPath, markdownDoc, { encoding: "utf8", mode: 0o600 });
+      await fs.writeFile(sarifPath, report.sarif, { encoding: "utf8", mode: 0o600 });
+      await fs.writeFile(jsonPath, report.json, { encoding: "utf8", mode: 0o600 });
+      /* One document per finding, written as it is confirmed, in the folder the
+       * operator actually triages from. Only deduplicated winners get a doc:
+       * confirmed-family in vulns/confirmed/, candidates in vulns/potential/. */
+      const { unique } = dedupeFindings(state.findings);
+      const written: string[] = [];
+      for (const finding of unique) {
+        const folder = isConfirmedReportStatus(finding.status)
+          ? "confirmed"
+          : finding.status === "candidate" || finding.status === "needs-validation"
+            ? "potential"
+            : null;
+        const slug = finding.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60) || "finding";
+        const file = folder ? path.join(workspace.dir, "vulns", folder, `${finding.id}-${slug}.md`) : null;
+        // Promotion/demotion cleanup: a finding that moved between
+        // potential/ and confirmed/ (or stopped qualifying) must not leave
+        // its previous document behind alongside the new one.
+        for (const dirName of ["confirmed", "potential"]) {
+          const dir = path.join(workspace.dir, "vulns", dirName);
+          const entries = await fs.readdir(dir).catch(() => [] as string[]);
+          for (const entry of entries) {
+            if (!entry.startsWith(`${finding.id}-`)) continue;
+            const candidate = path.join(dir, entry);
+            if (candidate !== file) await fs.rm(candidate, { force: true });
+          }
         }
+        if (!folder || !file) continue;
+        await fs.mkdir(path.dirname(file), { recursive: true });
+        await fs.writeFile(file, [
+          `# ${finding.title}`,
+          "",
+          `- **Severity:** ${finding.severity ?? "unknown"}`,
+          `- **State:** ${finding.status}`,
+          `- **Finding id:** ${finding.id}`,
+          `- **Engagement:** ${engagement.id} · ${engagement.target}`,
+          `- **Recorded:** ${generatedAt.toISOString()}`,
+          "",
+          "## Rationale",
+          finding.rationale || "not recorded",
+          "",
+          "## Evidence",
+          ...(finding.evidenceRefs.length ? finding.evidenceRefs.map((ref) => `- ${ref}`) : ["- none recorded"]),
+          "",
+          "## Scope under which this was observed",
+          `- hosts: ${engagement.allowedHosts.join(", ")}`,
+          `- methods: ${engagement.allowedMethods.join(", ")}`,
+          `- effects: ${engagement.permittedEffects.join(", ")}`,
+          "",
+        ].join("\n"), { encoding: "utf8", mode: 0o600 });
+        written.push(file);
       }
-      lines.push("", "## Test Cases Evaluated");
-      for (const c of state.cases) {
-        lines.push(`- **${c.id} [${c.status}]**: ${c.hypothesis} on \`${c.method} ${c.path || c.asset}\` (observed: ${c.observed || "inconclusive"})`);
+      addThread(ctx, [
+        markdownDoc,
+        "",
+        `Report written: ${reportPath}`,
+        `SARIF written: ${sarifPath}`,
+        `JSON written: ${jsonPath}`,
+        ...(written.length ? [`Finding documents (${written.length}):`, ...written.map((file) => `- ${file}`)] : []),
+      ].join("\n"));
+      return true;
+    }
+
+    if (args.subcommand === "plan" || args.subcommand === "checkpoints") {
+      const engagement = await loadEngagement(cwd);
+      if (!engagement) {
+        addThread(ctx, "No active engagement. Run `/attack <host>` first to declare scope.");
+        return true;
       }
-      addThread(ctx, lines.join("\n"));
+      const snapshot = await loadSecuritySnapshot(cwd, { engagementId: engagement.id });
+      if (!snapshot) {
+        addThread(ctx, "No campaign state found for this workspace engagement yet.");
+        return true;
+      }
+      addThread(ctx, args.subcommand === "plan" ? formatAttackPlan(snapshot) : formatCheckpointsView(snapshot));
       return true;
     }
 
@@ -209,6 +363,10 @@ export class AttackCommand implements CommandHandler {
           "Execution started; the objective remains active across follow-up turns.",
         ].join("\n")
       );
+      ctx.setTaskObjective?.(objective, [
+        "Execute Layer 1 reconnaissance mapping",
+        "Continue with the next highest-value in-scope check",
+      ]);
       ctx.startTurn?.(objective);
       return true;
     }
@@ -237,6 +395,10 @@ export class AttackCommand implements CommandHandler {
           "Execution started; the goal remains active across follow-up turns.",
         ].join("\n")
       );
+      ctx.setTaskObjective?.(objective, [
+        "Formulate a falsifiable attack hypothesis",
+        "Run the primary probe with a negative control",
+      ]);
       ctx.startTurn?.(objective);
       return true;
     }
@@ -359,31 +521,53 @@ export class AttackCommand implements CommandHandler {
     }
 
     try {
+      let scopeFileHosts: string[] = [];
+      let scopeFileNote = "";
+      if (args.scopeFile) {
+        const resolved = path.resolve(cwd, args.scopeFile);
+        const parsed = await readScopeFile(resolved);
+        scopeFileHosts = parsed.hosts;
+        scopeFileNote = `\nprogram scope: ${path.basename(resolved)} → ${parsed.entries} host(s)`;
+      }
       const engagement = createEngagement({
         target: args.target,
         authorizedBy: args.auth || "operator-declared via /attack",
-        allowedMethods: args.methods,
+        autonomy: args.autonomy,
+        ...(args.methods.length ? { allowedMethods: args.methods } : {}),
+        ...(args.effects.length ? { permittedEffects: args.effects } : {}),
+        ...(args.hosts.length || scopeFileHosts.length
+          ? { allowedHosts: [args.target, ...args.hosts, ...scopeFileHosts] }
+          : {}),
         maxRequestsPerSecond: args.rps,
         allowPrivateTargets: args.allowPrivate,
         days: args.days,
       });
       await saveEngagement(engagement, cwd);
       activateSecuritySession(engagement);
+      const workspace = await ensureEngagementWorkspace(engagement);
+      const objective = `Assess ${engagement.target}, map the in-scope attack surface, record evidence-backed candidates and negative results, and continue autonomously through the next highest-value read-only checks until the objective is demonstrated or an explicit blocker is recorded.`;
       addThread(
         ctx,
         [
           `attack mode armed for **${engagement.target}**`,
           `authorized by: ${engagement.authorizedBy}`,
+          `autonomy: **${engagement.autonomy}** · effects: ${engagement.permittedEffects.join(", ")}`,
           `methods: ${engagement.allowedMethods.join(", ")} · ${engagement.maxRequestsPerSecond} rps`,
           `private targets: ${engagement.allowPrivateTargets ? "allowed" : "blocked"}`,
           ...(getSecuritySession().model ? [`model route: ${getSecuritySession().model}`] : []),
           `expires: ${engagement.expiresAt.slice(0, 10)}`,
           `scope file: ${path.relative(cwd, engagementPath(cwd))}`,
+          `workspace: \`${workspace.dir}\`${workspace.created ? " (created)" : " (reused)"}${scopeFileNote}`,
           "",
           "The coordinator loads `security-engagement`. Recon runs through `security_recon`; raw responses stay in the evidence folder.",
-          `Next: describe the target, for example \"map ${engagement.target} and report access-control gaps\".`,
+          "Assessment started; the objective remains active across follow-up turns.",
         ].join("\n")
       );
+      ctx.setTaskObjective?.(objective, [
+        "Map the in-scope attack surface",
+        "Continue with the next highest-value read-only check",
+      ]);
+      ctx.startTurn?.(objective);
     } catch (error) {
       addThread(ctx, `Could not arm the engagement: ${formatError(error)}\n\n${USAGE}`);
     }
@@ -481,6 +665,21 @@ export class OffenseSpecCommand implements CommandHandler {
   }
 }
 
+export class CheckpointsCommand implements CommandHandler {
+  public readonly name = "checkpoints";
+  public readonly description = "Show the campaign checkpoint timeline for the armed engagement";
+  public readonly aliases = ["/checkpoints", "/timeline"];
+
+  public matches(trimmed: string): boolean {
+    return /^\/(?:checkpoints|timeline)(?:\s|$)/i.test(trimmed);
+  }
+
+  public async execute(_trimmed: string, ctx: CommandContext): Promise<boolean> {
+    return attackCommand.execute("/attack checkpoints", ctx);
+  }
+}
+
 export const attackCommand = new AttackCommand();
 export const normalCommand = new NormalCommand();
 export const offenseSpecCommand = new OffenseSpecCommand();
+export const checkpointsCommand = new CheckpointsCommand();

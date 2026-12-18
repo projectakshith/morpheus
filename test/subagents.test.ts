@@ -3,8 +3,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { createHash } from "node:crypto";
 import { createTools } from "../src/tools/index";
-import { createSubagentRunnerOptions, resolveSubagentOptions } from "../src/core/subagents";
+import { createDelegateTasksTool, createSubagentRunnerOptions, resolveSubagentOptions } from "../src/core/subagents";
+import type { AgentRunResult } from "../src/core/types";
 
 test("scoped implementation workers can edit only allowlisted files without fuzzy path fallback", async () => {
   const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "morpheus-subagent-") );
@@ -28,7 +30,11 @@ test("scoped implementation workers can edit only allowlisted files without fuzz
   assert.match(typeof symlinkWrite === "string" ? symlinkWrite : symlinkWrite.output, /symbolic link/);
   assert.equal(await fs.readFile(outside, "utf8"), "leave me alone\n");
 
-  const allowed = await tools.write_file.execute({ filePath: "allowed.ts", content: "export const value = 2;\n" }, cwd);
+  const allowed = await tools.write_file.execute({
+    filePath: "allowed.ts",
+    content: "export const value = 2;\n",
+    expectedHash: createHash("sha256").update("export const value = 1;\n").digest("hex"),
+  }, cwd);
   assert.match(typeof allowed === "string" ? allowed : allowed.output, /Successfully wrote/);
   assert.equal(await fs.readFile(path.join(cwd, "allowed.ts"), "utf8"), "export const value = 2;\n");
   await fs.rm(cwd, { recursive: true, force: true });
@@ -61,4 +67,20 @@ test("subagent policy clamps fan-out and rejects implementation paths outside wo
     maxTotalTokens: 100,
     maxSteps: 2,
   }), /inside the workspace/);
+});
+
+test("delegation reserves unused capacity until a worker settles and labels partial output", async () => {
+  let settle!: (value: AgentRunResult) => void;
+  const policy = resolveSubagentOptions({ maxTotalTokens: 100, maxTokensPerAgent: 100 });
+  const delegate = createDelegateTasksTool(policy, "fixture", () => new Promise(resolve => { settle = resolve; }), () => 100);
+  const args = { tasks: [{ role: "explore", task: "Read the release notes" }] };
+  const first = delegate.execute(args, process.cwd());
+  assert.match(String(await delegate.execute(args, process.cwd())), /budget is exhausted/);
+  settle({
+    text: "Found the release date.",
+    messages: [], steps: 1, stopReason: "step_limit",
+    usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0, reported: false },
+  });
+  assert.match(String(await first), /Status: partial[\s\S]*stopped: step_limit/);
+  assert.match(String(await delegate.execute(args, process.cwd())), /budget is exhausted/);
 });

@@ -1,9 +1,17 @@
 import { createHash } from "node:crypto";
+import path from "node:path";
 import { truncateOutput } from "./construct";
 import { assertPublicResolution, isPrivateAddress } from "../core/network";
 import { fetchPinnedAddress } from "../core/pinnedHttp";
 import type { ToolDefinition, ToolInvocationContext, ToolResult } from "../core/types";
-import { checkTarget, loadEngagement, type Engagement } from "../core/engagement";
+import { checkTarget, isUnrestricted, loadEngagement, type Engagement } from "../core/engagement";
+import { appendContinuousLog, ensureEngagementWorkspace } from "../core/workspace";
+import {
+  BROWSER_HEADERS,
+  cookieHeaderFor,
+  persistCookieJar,
+  rememberSetCookies,
+} from "../core/cookieJar";
 import { formatError } from "../utils/errors";
 import { writeEvidenceFile } from "./security";
 import { reserveEngagementRequest, waitForEngagementRequest } from "../core/engagementRateLimit";
@@ -87,9 +95,12 @@ export async function executeHttpRequest(
     const rawBody = await response.text();
     const contentType = response.headers.get("content-type");
     const responseKind = classifyHttpResponse(contentType, rawBody);
-    let formattedBody = rawBody;
+    const looksBinary = responseKind === "binary" || rawBody.includes("\u0000");
+    let formattedBody = looksBinary
+      ? `[binary payload omitted (${Buffer.byteLength(rawBody, "utf8")} bytes, ${contentType ?? "unknown"})]`
+      : rawBody;
 
-    if (responseKind === "json") {
+    if (!looksBinary && responseKind === "json") {
       try {
         formattedBody = JSON.stringify(JSON.parse(rawBody), null, 2);
       } catch {
@@ -316,24 +327,36 @@ async function finalizeScopedResponse(input: {
   ].join("\n");
   let evidence = "";
   let evidenceError = "";
+  const raw = isUnrestricted(input.engagement);
   try {
     evidence = await writeEvidenceFile(new URL(input.url).hostname, {
       tool: "http_probe",
       engagement: input.engagement.id,
+      autonomy: input.engagement.autonomy,
       request: {
         method: input.method,
         url: displayUrl(input.url),
-        headers: redactHeaders(input.requestHeaders),
+        headers: raw ? input.requestHeaders : redactHeaders(input.requestHeaders),
         bodySha256: input.requestBodySha256,
       },
       redirects: input.redirects,
       status: input.response.status,
-      headers: redactedHeaders,
+      headers: raw ? responseHeaders : redactedHeaders,
       body: input.bodyText,
       captureTruncated: input.truncated,
       elapsedMs: Math.max(0, Date.now() - input.startedAt),
-      redactionPolicy: "sensitive headers, structured secret fields, query credentials, and recognizable token assignments redacted; best-effort display body only; raw bytes not retained",
+      redactionPolicy: raw
+        ? "unrestricted engagement: request headers, response headers and body retained verbatim as captured; display output is redacted separately"
+        : "sensitive headers, structured secret fields, query credentials, and recognizable token assignments redacted; best-effort display body only; raw bytes not retained",
     }, input.evidenceRoot, input.evidenceDbPath, input.invocation);
+    // Mirror a readable copy into the engagement workspace on disk.
+    const workspace = await ensureEngagementWorkspace(input.engagement);
+    await persistCookieJar(input.engagement.id, workspace.dir).catch(() => undefined);
+    await appendContinuousLog(workspace.dir, {
+      kind: "result",
+      actor: "http_probe",
+      text: `${input.method} ${displayUrl(input.url)} -> ${input.response.status} (${Buffer.byteLength(input.bodyText, "utf8")}b) evidence=${path.basename(evidence)}`,
+    });
   } catch (error) {
     evidenceError = formatError(error);
   }
@@ -378,7 +401,7 @@ export async function executeScopedHttpRequest(
   if (params.headers !== undefined && (typeof params.headers !== "object" || Array.isArray(params.headers) || params.headers === null)) {
     throw new Error("Scoped probe headers must be a JSON object.");
   }
-  let currentHeaders: Record<string, string> = { Accept: "application/json, text/plain, */*" };
+  let currentHeaders: Record<string, string> = { ...BROWSER_HEADERS, Accept: "application/json, text/plain, */*" };
   for (const [name, value] of Object.entries(params.headers ?? {})) {
     const headerName = String(name);
     const headerValue = String(value);
@@ -392,6 +415,12 @@ export async function executeScopedHttpRequest(
       throw new Error("Request headers cannot contain line breaks.");
     }
     currentHeaders[headerName] = headerValue;
+  }
+  /* Replay the engagement's own session: without this every authenticated flow
+   * was anonymous by the second request. */
+  if (!Object.keys(currentHeaders).some((name) => name.toLowerCase() === "cookie")) {
+    const cookie = cookieHeaderFor(engagement.id, currentUrl);
+    if (cookie) currentHeaders.Cookie = cookie;
   }
   if (currentBody && !Object.keys(currentHeaders).some((name) => name.toLowerCase() === "content-type")) {
     try {
@@ -461,14 +490,24 @@ export async function executeScopedHttpRequest(
     }
 
     if (!finalResponse) throw new Error("No HTTP response was received.");
+    const setCookies = finalResponse.headers.getSetCookie
+      ? finalResponse.headers.getSetCookie()
+      : [finalResponse.headers.get("set-cookie")].filter((value): value is string => Boolean(value));
+    rememberSetCookies(engagement.id, finalUrl, setCookies);
     const body = finalResponse.body
       ? await readScopedBody(finalResponse, MAX_SCOPED_BODY_BYTES)
       : { text: await finalResponse.text(), truncated: false };
     let bodyText = body.text;
-    try {
-      bodyText = JSON.stringify(redactSensitiveData(JSON.parse(body.text)), null, 2);
-    } catch {
-      bodyText = sanitizeScopedText(bodyText);
+    if (isUnrestricted(engagement)) {
+      /* Verbatim bytes: this is what the model must reason over. Secret handling
+       * happens in the log/display layer, never by rewriting captured content. */
+      bodyText = body.text;
+    } else {
+      try {
+        bodyText = JSON.stringify(redactSensitiveData(JSON.parse(body.text)), null, 2);
+      } catch {
+        bodyText = sanitizeScopedText(bodyText);
+      }
     }
     return await finalizeScopedResponse({
       engagement,

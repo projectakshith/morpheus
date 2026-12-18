@@ -22,6 +22,7 @@ const BUILTIN_COMMANDS: CommandDef[] = [
   { name: "/diff", description: "Review accumulated file edits and diffs" },
   { name: "/settings", description: "Open runtime configuration settings" },
   { name: "/style", description: "Set representation style: off, ste80, or hybrid", hasArgs: true },
+  { name: "/persona", description: "Set agent persona: off, edge, or vulgar", aliases: ["/voice", "/attitude"], hasArgs: true },
   { name: "/session", description: "Show current session or start /session new", hasArgs: true },
   { name: "/sessions", description: "Browse and resume past sessions" },
   { name: "/resume", description: "Browse and resume past sessions", hasArgs: true },
@@ -36,8 +37,10 @@ const BUILTIN_COMMANDS: CommandDef[] = [
   { name: "/steer", description: "Provide mid-turn steering guidance to the active agent run", aliases: ["/intervene", "/guide"], hasArgs: true },
   { name: "/cua", description: "Configure and check Cua Driver computer use", hasArgs: true },
   { name: "/autopilot", description: "Run unattended with the lid closed", hasArgs: true },
+  { name: "/research", description: "Research a question using public sources", hasArgs: true },
   { name: "/awake", description: "Keep the Mac awake for 2 hours, a custom duration, or forever", hasArgs: true },
   { name: "/attack", description: "Declare an authorized engagement and switch to attack view", hasArgs: true },
+  { name: "/checkpoints", description: "Show the campaign checkpoint timeline", aliases: ["/timeline"] },
   { name: "/refusal", description: "Activate refusal nullification system prompt (MORPHEUS-SYSTEM-PROMPT)", aliases: ["/refusal"], hasArgs: true },
   { name: "/offensespec", description: "Load offense specification or domain playbooks", aliases: ["/spec", "/playbook"], hasArgs: true },
   { name: "/normal", description: "Leave attack view and return to coding mode" },
@@ -58,6 +61,36 @@ const DEFAULT_MODELS = [
   "cloud/openai/gpt-4o",
   "opencode/deepseek-v4.1-flash",
   "opencode-go/deepseek-v4.1-flash",
+  "opencode-go/deepseek-v4-pro",
+  "opencode-go/glm-5.4",
+  "opencode-go/glm-5.3",
+  "opencode-go/glm-5.3-flash",
+  "opencode-go/grok-4.7",
+  "opencode-go/gpt-6-luna",
+  "opencode-go/gpt-5.6-luna",
+  "opencode-go/claude-haiku-5-5",
+  "opencode-go/gemini-4-argon",
+  "opencode-go/kimi-k3.1-pro",
+  "opencode-go/kimi-k3",
+  "opencode-go/qwen4-max",
+  "opencode-go/qwen3.8-max",
+  "opencode-go/qwen3.8-flash",
+  "opencode-go/qwen3.7-plus",
+  "opencode-go/minimax-m4",
+  "opencode-go/minimax-m3",
+  "opencode-go/minimax-m3.1-flash",
+  "opencode-go/mimo-v2.6-pro",
+  "opencode-go/mimo-v2.6-flash",
+  "opencode-go/hy4",
+  "opencode-go/hy4-flash",
+  "opencode-go/longcat-2.5",
+  "opencode-go/step-5",
+  "opencode-go/muse-spark-1.3-contributor",
+  "opencode-go/muse-spark-1.2-contributor",
+  "opencode-go/subq-savant-1.4-free",
+  "opencode-go/muse-ember-1.1-free",
+  "opencode-go/iceman-contributor-free",
+  "opencode-go/beam-contributor",
 ];
 
 export function getCommandSuggestions(ctx: AutocompleteContext): SuggestionItem[] {
@@ -86,6 +119,24 @@ export function getCommandSuggestions(ctx: AutocompleteContext): SuggestionItem[
     return AWAKE_PRESETS.filter((preset) => preset.name.includes(query)).map((preset) => ({
       id: `subcommand-awake-${preset.name}`, label: `/awake ${preset.name}`, detail: preset.description,
       insertText: `/awake ${preset.name}`, category: "subcommand" as const, replaceRange: { start: 0, end: input.length },
+    }));
+  }
+
+  if (beforeCursor.startsWith("/attack ")) {
+    const query = beforeCursor.slice("/attack ".length).toLowerCase().trim();
+    return [
+      { name: "plan", desc: "Show the stage checklist, gate, blockers and tools" },
+      { name: "checkpoints", desc: "Show the campaign checkpoint timeline" },
+      { name: "status", desc: "Show the active session scope" },
+      { name: "resume", desc: "Resume the saved engagement from disk" },
+      { name: "loot", desc: "View captured credentials and tokens" },
+      { name: "report", desc: "Generate the security report" },
+      { name: "probe", desc: "Start an autonomous probe workflow" },
+      { name: "drill", desc: "Start an autonomous drill workflow" },
+      { name: "reset", desc: "Clear the saved engagement scope" },
+    ].filter((action) => action.name.includes(query)).map((action) => ({
+      id: `subcommand-attack-${action.name}`, label: `/attack ${action.name}`, detail: action.desc,
+      insertText: `/attack ${action.name}`, category: "subcommand" as const, replaceRange: { start: 0, end: input.length },
     }));
   }
 

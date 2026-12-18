@@ -1,3 +1,5 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { resolvePath, exists } from "../utils/filesystem";
@@ -252,6 +254,71 @@ export function createGrepTool(cwd: string = process.cwd()): ToolDefinition {
       } catch (err: unknown) {
         return `Error: ${formatError(err)}`;
       }
+    },
+  };
+}
+
+const execSearch = promisify(execFile);
+
+export function createRipgrepTool(cwd: string = process.cwd()): ToolDefinition {
+  return {
+    name: "grep_code",
+    description: "Search file contents with ripgrep (rg). Returns paths, line numbers, and matching text. Use a single regex with | for related clues. Request independent searches alongside read_file, list_dir, or outline_code in the same response.",
+    parameters: {
+      type: "object",
+      properties: {
+        pattern: { type: "string", minLength: 1, description: "Ripgrep regex. Uses smart case." },
+        searchPath: { type: "string", description: "File or directory to search. Defaults to the workspace." },
+        globs: { type: "array", items: { type: "string" }, description: "Optional ripgrep path filters, such as *.ts or !test/**." },
+        maxMatches: { type: "integer", minimum: 1, maximum: 100, description: "Total matching lines to return. Defaults to 30." },
+      },
+      required: ["pattern"],
+      additionalProperties: false,
+    },
+    execute: async ({ pattern, searchPath = ".", globs = [], maxMatches = 30 }, _cwd, signal) => {
+      const relative = path.relative(cwd, resolvePath(searchPath, cwd));
+      const target = !relative ? "." : path.isAbsolute(relative) ? relative : `.${path.sep}${relative}`;
+      const args = [
+        "--no-config", "--color", "never", "--no-heading", "--with-filename", "--null", "--line-number", "--smart-case",
+        "--max-columns", "240", "--max-columns-preview", "--max-count", String(maxMatches),
+        ...globs.flatMap((glob: string) => ["--glob", glob]),
+        "--regexp", pattern, "--", target,
+      ];
+
+      let stdout: string;
+      let truncated = false;
+      try {
+        ({ stdout } = await execSearch("rg", args, { cwd, signal, timeout: 15_000, maxBuffer: 64 * 1024 }));
+      } catch (error) {
+        const failure = error as NodeJS.ErrnoException & { stdout?: string; stderr?: string; killed?: boolean };
+        if (signal?.aborted) return { output: "Search cancelled.", status: "cancelled", metadata: { effect: "none" } };
+        if (failure.code === "ENOENT") return { output: "Ripgrep (rg) is unavailable on PATH.", status: "unavailable" };
+        if (failure.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" && failure.stdout) {
+          stdout = failure.stdout.slice(0, failure.stdout.lastIndexOf("\n") + 1);
+          truncated = true;
+        } else if (Number(failure.code) === 1 && !failure.stderr) {
+          return `No matches found in ${searchPath}.`;
+        } else if (failure.killed) {
+          return { output: "Ripgrep search timed out. Narrow the search path or pattern.", status: "timed_out" };
+        } else {
+          return { output: `Ripgrep search failed: ${failure.stderr?.trim() || formatError(error)}`, status: "error" };
+        }
+      }
+
+      const lines = stdout.trimEnd().split("\n");
+      const capped = truncated || lines.length >= maxMatches;
+      const content: string[] = [];
+      let previousFile: string | undefined;
+      for (const line of lines.slice(0, maxMatches)) {
+        const separator = line.indexOf("\0");
+        if (separator < 0) continue;
+        const file = line.slice(0, separator);
+        if (file !== previousFile) content.push(`${file}:`);
+        content.push(`  ${line.slice(separator + 1).replace(":", ": ")}`);
+        previousFile = file;
+      }
+      if (capped) content.push("[Search output limited. Narrow the path or pattern for more matches.]");
+      return content.join("\n");
     },
   };
 }

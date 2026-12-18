@@ -1,0 +1,32 @@
+{
+  "package": "androidx.webkit",
+  "type": "interface",
+  "dex": "classes.dex",
+  "fields": [],
+  "methods": [
+    {
+      "signature": "onError(Landroidx/webkit/PrerenderException;)V",
+      "return-type": "void",
+      "arguments": ["PrerenderException"],
+      "lines": [],
+      "offset": "0x0",
+      "name": "onError",
+      "declaration": "\nvoid onError(PrerenderException prerenderException)",
+      "access-flags": 1025
+    },
+    {
+      "signature": "onPrerenderActivated()V",
+      "return-type": "void",
+      "arguments": [],
+      "lines": [],
+      "offset": "0x0",
+      "name": "onPrerenderActivated",
+      "declaration": "\nvoid onPrerenderActivated()",
+      "access-flags": 1025
+    }
+  ],
+  "imports": [],
+  "name": "androidx.webkit.PrerenderOperationCallback",
+  "declaration": "\npublic interface PrerenderOperationCallback",
+  "access-flags": 1537
+}

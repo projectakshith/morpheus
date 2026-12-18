@@ -125,7 +125,15 @@ export function fitCells(text: string, width: number): string {
 export function sanitizeOutputLine(line: string): string {
   const withoutAnsi = line.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "");
   const lastRedraw = withoutAnsi.split("\r").filter((part) => part.length > 0).pop() ?? "";
-  return lastRedraw.replace(/\t/g, "  ").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");
+  return lastRedraw.replace(/\t/g, "  ").replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");
+}
+
+export function stripControlChars(text: string): string {
+  return text
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "")
+    .replace(/\x1b(?!\[[0-9;]*m)/g, "")
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1a\x1c-\x1f\x7f-\x9f]/g, "");
 }
 
 export function wrapCells(text: string, width: number): string[] {

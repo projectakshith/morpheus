@@ -1,0 +1,202 @@
+{
+  "version": 1,
+  "packs": [
+    {
+      "id": "nginx",
+      "match": { "any": [
+        { "fact": "server", "contains": "nginx" },
+        { "fact": "server", "contains": "openresty" }
+      ] },
+      "confidence": "high",
+      "guides": ["network/surface"],
+      "lookup": ["nginx"],
+      "tools": ["http_probe", "web_content_discovery", "web_server_audit", "tls_assess"],
+      "tests": ["alias traversal / merge-slash path normalization", "off-by-slash location block bypass", "cross-origin read via misconfigured `add_header`"]
+    },
+    {
+      "id": "apache",
+      "match": { "any": [
+        { "fact": "server", "contains": "apache" }
+      ] },
+      "confidence": "high",
+      "guides": ["network/surface"],
+      "lookup": ["apache", "httpd"],
+      "tools": ["http_probe", "web_content_discovery", "web_server_audit"],
+      "tests": ["path traversal on 2.4.49 / 2.4.50 (CVE-2021-41773 / CVE-2021-42013)", "mod_status server-status exposure"]
+    },
+    {
+      "id": "express",
+      "match": { "any": [
+        { "fact": "framework", "equals": "express" },
+        { "fact": "cookie", "equals": "connect.sid" }
+      ] },
+      "confidence": "medium",
+      "guides": ["web/express"],
+      "lookup": ["express", "express-session"],
+      "tools": ["http_probe", "web_param_mining", "web_content_discovery", "api_operations"],
+      "tests": ["signed-cookie tamper on connect.sid", "prototype pollution via query parser", "mass assignment in JSON body"]
+    },
+    {
+      "id": "django",
+      "match": { "any": [
+        { "fact": "framework", "contains": "django" },
+        { "fact": "cookie", "equals": "csrftoken" }
+      ] },
+      "confidence": "medium",
+      "guides": ["web/django-flask"],
+      "lookup": ["django", "djangorestframework"],
+      "tools": ["http_probe", "web_param_mining", "web_content_discovery"],
+      "tests": ["ORM lookup injection through `__` field filters", "CSRF enforcement on state-changing routes", "debug error page disclosure"]
+    },
+    {
+      "id": "flask",
+      "match": { "any": [
+        { "fact": "framework", "contains": "flask" },
+        { "fact": "server", "contains": "werkzeug" }
+      ] },
+      "confidence": "medium",
+      "guides": ["web/django-flask"],
+      "lookup": ["flask", "werkzeug"],
+      "tools": ["http_probe", "web_param_mining", "web_content_discovery"],
+      "tests": ["Werkzeug debug console PIN brute-force surface", "Jinja2 SSTI via reflected parameters"]
+    },
+    {
+      "id": "spring",
+      "match": { "any": [
+        { "fact": "framework", "contains": "spring" },
+        { "fact": "body", "contains": "Whitelabel Error Page" },
+        { "fact": "header", "contains": "spring" }
+      ] },
+      "confidence": "high",
+      "guides": ["web/spring"],
+      "lookup": ["spring-framework", "spring-cloud-gateway", "spring-boot"],
+      "tools": ["http_probe", "web_param_mining", "api_operations"],
+      "tests": ["actuator env / heapdump exposure", "Spring4Shell data-binding class loader access on WAR + JDK9+", "SpEL injection in gateway actuator routes"]
+    },
+    {
+      "id": "nextjs",
+      "match": { "any": [
+        { "fact": "body", "contains": "__NEXT_DATA__" },
+        { "fact": "header", "equals": "x-powered-by: next.js" },
+        { "fact": "framework", "contains": "next" }
+      ] },
+      "confidence": "medium",
+      "guides": ["web/map"],
+      "lookup": ["next", "react"],
+      "tools": ["http_probe", "web_js_mining", "web_content_discovery"],
+      "tests": ["API route and build-manifest discovery from JS bundles", "SSRF through image optimizer route"]
+    },
+    {
+      "id": "graphql",
+      "match": { "any": [
+        { "fact": "body", "contains": "graphql" },
+        { "fact": "header", "contains": "graphql" }
+      ] },
+      "confidence": "medium",
+      "guides": ["api/rest-graphql"],
+      "lookup": ["graphql"],
+      "tools": ["api_graphql", "api_operations", "api_spec_import", "web_param_mining"],
+      "tests": ["introspection exposure", "field-suggestion leaks", "query batching / alias brute force", "depth-limit bypass"]
+    },
+    {
+      "id": "jwt",
+      "match": { "any": [
+        { "fact": "cookie", "contains": "jwt" },
+        { "fact": "header", "contains": "authorization" },
+        { "fact": "body", "contains": "bearer" }
+      ] },
+      "confidence": "medium",
+      "guides": ["auth/jwt"],
+      "lookup": ["jsonwebtoken", "jose", "pyjwt"],
+      "tools": ["jwt_verify", "auth_jwt_attack", "http_probe"],
+      "tests": ["alg=none acceptance", "weak HMAC secret crack", "kid path traversal / key confusion"]
+    },
+    {
+      "id": "oauth",
+      "match": { "any": [
+        { "fact": "body", "contains": "oauth" },
+        { "fact": "header", "contains": "www-authenticate" }
+      ] },
+      "confidence": "low",
+      "guides": ["auth/oauth-sso"],
+      "lookup": ["oauth2", "openid"],
+      "tools": ["http_probe", "web_content_discovery", "api_operations"],
+      "tests": ["redirect_uri validation bypass", "state parameter missing (login CSRF)", "scope elevation in token request"]
+    },
+    {
+      "id": "session-cookie",
+      "match": { "any": [
+        { "fact": "cookie", "equals": "jsessionid" },
+        { "fact": "cookie", "equals": "phpsessid" },
+        { "fact": "cookie", "equals": "asp.net_sessionid" }
+      ] },
+      "confidence": "medium",
+      "guides": ["auth/jwt"],
+      "lookup": ["session"],
+      "tools": ["http_probe", "web_param_mining", "auth_session_matrix"],
+      "tests": ["session fixation via supplied cookie", "cookie flags (HttpOnly / Secure / SameSite)", "session id entropy sampling"]
+    },
+    {
+      "id": "aws-metadata",
+      "match": { "any": [
+        { "fact": "body", "contains": "169.254.169.254" },
+        { "fact": "header", "contains": "x-amz-" }
+      ] },
+      "confidence": "medium",
+      "guides": ["infra/cloud-metadata", "cloud/infra"],
+      "lookup": ["aws"],
+      "tools": ["http_probe", "ssrf_probe", "dns_verify"],
+      "tests": ["IMDSv1 access via SSRF", "IAM role credential exposure in metadata"]
+    },
+    {
+      "id": "cloudflare",
+      "match": { "any": [
+        { "fact": "header", "contains": "cf-ray" },
+        { "fact": "waf", "contains": "cloudflare" }
+      ] },
+      "confidence": "high",
+      "guides": ["network/surface"],
+      "lookup": [],
+      "tools": ["http_probe", "dns_verify", "subdomains_passive", "osint_ctlogs"],
+      "tests": ["origin IP discovery from historical DNS or direct-IP bypass", "WAF rule gaps on non-standard methods"]
+    },
+    {
+      "id": "python",
+      "match": { "any": [
+        { "fact": "language", "equals": "python" },
+        { "fact": "server", "contains": "gunicorn" },
+        { "fact": "server", "contains": "uvicorn" }
+      ] },
+      "confidence": "medium",
+      "guides": ["web/django-flask"],
+      "lookup": ["gunicorn", "uvicorn"],
+      "tools": ["http_probe", "web_param_mining", "web_js_mining"],
+      "tests": ["path traversal through the static handler", "unsafe deserialization sinks reachable from request bodies"]
+    },
+    {
+      "id": "node",
+      "match": { "any": [
+        { "fact": "language", "equals": "node" },
+        { "fact": "header", "contains": "x-powered-by: node" }
+      ] },
+      "confidence": "medium",
+      "guides": ["web/express"],
+      "lookup": ["node", "express"],
+      "tools": ["http_probe", "web_param_mining", "web_js_mining"],
+      "tests": ["body-parser prototype pollution", "path traversal in static middleware"]
+    },
+    {
+      "id": "php",
+      "match": { "any": [
+        { "fact": "language", "equals": "php" },
+        { "fact": "cookie", "equals": "phpsessid" },
+        { "fact": "header", "contains": "x-powered-by: php" }
+      ] },
+      "confidence": "medium",
+      "guides": ["web/map"],
+      "lookup": ["php", "laravel", "wordpress"],
+      "tools": ["http_probe", "web_param_mining", "web_content_discovery"],
+      "tests": ["local/remote file inclusion via file parameters", "unsafe unserialize", "type juggling in auth comparisons"]
+    }
+  ]
+}

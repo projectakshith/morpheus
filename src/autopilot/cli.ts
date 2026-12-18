@@ -8,6 +8,7 @@ import { parseArgs } from "node:util";
 import { DEFAULT_AUTOPILOT_POLICY, executeAutopilot, type AutopilotPolicy, type AutopilotStatus } from "./runner";
 import { keepAwake, LID_NOTICE } from "./power";
 import { acquireClosedLid, setupClosedLid, type PowerLease } from "./closedLid";
+import type { PermissionMode } from "../core/types";
 
 const ROOT = path.join(os.homedir(), ".morpheus", "autopilot");
 const ACTIVE: AutopilotStatus[] = ["starting", "running"];
@@ -15,13 +16,14 @@ const USAGE = `usage: morpheus autopilot [start] "goal" [options]
        morpheus autopilot status [id]
        morpheus autopilot stop [id]
 
-Starts a detached job with full tool access. Closing Terminal does not stop it.
+Starts a detached job with guarded tool access. Closing Terminal does not stop it.
 Status and stop default to the most recently started job. Progress, checkpoints,
 and events.jsonl are saved in ~/.morpheus/autopilot/<id>/.
 
   -m, --model <id>       model (same default as the interactive CLI)
   --base-url <url>       model endpoint
   --local               use Ollama
+  --full-access         explicitly bypass tool approval for this job
   -s, --max-steps <n>    steps per cycle (default 100)
   --max-cycles <n>       continuation cycles (default 12)
   --max-tokens <n>       total weighted token budget (default 1000000)
@@ -41,6 +43,7 @@ interface Job {
   model: string;
   baseURL: string;
   isLocal: boolean;
+  permissionMode?: PermissionMode;
   policy: AutopilotPolicy;
   hours: number;
   keepAwake: boolean;
@@ -116,7 +119,7 @@ export async function runAutopilotCLI(argv: string[]): Promise<void> {
       fs.writeFileSync(path.join(dir, "stop"), "stop\n", { mode: 0o600 });
       console.log(`Stop requested for ${state.id}. The worker will cancel its active task.`);
     }
-    console.log(JSON.stringify({ ...state, goal: job.goal, cwd: job.cwd, model: job.model, files: dir }, null, 2));
+    console.log(JSON.stringify({ ...state, goal: job.goal, cwd: job.cwd, model: job.model, permissionMode: job.permissionMode ?? "guarded", files: dir }, null, 2));
     return;
   }
   const { values, positionals } = parseArgs({
@@ -126,6 +129,7 @@ export async function runAutopilotCLI(argv: string[]): Promise<void> {
       model: { type: "string", short: "m" },
       "base-url": { type: "string" },
       local: { type: "boolean", default: false },
+      "full-access": { type: "boolean", default: false },
       "max-steps": { type: "string", short: "s" },
       "max-cycles": { type: "string" },
       "max-tokens": { type: "string" },
@@ -150,6 +154,7 @@ export async function runAutopilotCLI(argv: string[]): Promise<void> {
   const endpoint = resolveEndpoint({ isLocal: values.local, model: values.model, baseURL: values["base-url"] });
   const job: Job = {
     id: randomUUID(), goal, cwd: process.cwd(), ...endpoint, isLocal: values.local,
+    permissionMode: values["full-access"] ? "fullAccess" : "guarded",
     policy, hours, keepAwake: !values["no-keep-awake"],
     closedLid: values["closed-lid"] || (process.platform === "darwin" && !values["no-keep-awake"]),
   };
@@ -162,6 +167,7 @@ export async function runAutopilotCLI(argv: string[]): Promise<void> {
   const log = fs.openSync(path.join(dir, "worker.log"), "a", 0o600);
   // The installed bin registers tsx itself; the detached worker does not depend on a parent loader.
   const entry = fileURLToPath(new URL("../../bin/morpheus.mjs", import.meta.url));
+  console.log(`Autopilot access mode: ${job.permissionMode === "fullAccess" ? "full access" : "guarded"}`);
   let child;
   try {
     child = spawn(process.execPath, [entry, "autopilot", "_run", job.id], {
@@ -193,7 +199,7 @@ export async function runAutopilotCLI(argv: string[]): Promise<void> {
     child.unref();
   }
   writeJSON(path.join(ROOT, "latest.json"), { id: job.id });
-  console.log(`Autopilot started: ${job.id}\nFull access · ${job.model} · ${job.cwd}\nProgress: ${dir}\nStatus: morpheus autopilot status\nStop:   morpheus autopilot stop`);
+  console.log(`Autopilot started: ${job.id}\n${job.model} · ${job.cwd}\nProgress: ${dir}\nStatus: morpheus autopilot status\nStop:   morpheus autopilot stop`);
   if (process.platform === "darwin" && job.keepAwake) console.log(LID_NOTICE);
 }
 
@@ -253,6 +259,7 @@ async function runWorker(id: string): Promise<void> {
     if (!job.isLocal && !controller.signal.aborted) await ensureNeoDaemon(job.baseURL);
     const result = await executeAutopilot(job.goal, {
       cwd: job.cwd, model: job.model, baseURL: job.baseURL, isLocal: job.isLocal,
+      permissionMode: job.permissionMode === "fullAccess" ? "fullAccess" : "guarded",
       sessionId: job.id, promptCacheKey: job.id, abortSignal: controller.signal,
       subagents: { models: loadSubagentModels() },
       onStepStart: (step) => { event("step", step); update({ step }); },

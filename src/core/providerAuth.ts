@@ -1,5 +1,11 @@
+import { getOpenCodeApiKey, isOpenCodeGoModel } from "../provider/opencodeGo";
+
 export async function checkProviderAuth(model: string, baseURL?: string): Promise<string | null> {
   try {
+    if (isOpenCodeGoModel(model)) {
+      if (getOpenCodeApiKey()) return null;
+      return `## Authentication Required for OpenCode Go\n\nOPENCODE_API_KEY is not configured locally.\n\n*Set \`OPENCODE_API_KEY=oc_sk_...\` in \`~/.morpheus/.env\`.*`;
+    }
     const neoBase = baseURL || "http://127.0.0.1:8787/v1";
     let providerId = "antigravity";
     if (model.startsWith("opencode/") || model.startsWith("opencode-go/")) {

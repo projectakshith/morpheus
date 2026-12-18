@@ -1,4 +1,4 @@
-import type { Engagement } from "./engagement";
+import { loadEngagement, type Engagement } from "./engagement";
 
 export interface SecuritySessionState {
   active: boolean;
@@ -52,4 +52,29 @@ export function deactivateSecuritySession(): void {
     refusalMode: undefined,
   };
   for (const listener of listeners) listener();
+}
+
+/**
+ * Resolve the engagement a tool may act on. While an attack session is active
+ * it must match the session's armed engagement: a bare `/attack` (pending
+ * scope) or a different engagement in the same workspace must never silently
+ * adopt a leftover `.morpheus/engagement.json` from an old target. Outside an
+ * active attack session (direct tool use in tests/scripts) the workspace
+ * engagement is returned as before.
+ */
+export async function loadArmedEngagement(
+  cwd: string
+): Promise<{ engagement: Engagement | null; reason?: string }> {
+  const session = getSecuritySession();
+  const engagement = await loadEngagement(cwd);
+  if (session.active) {
+    if (!session.engagementId) {
+      return { engagement: null, reason: "No engagement is armed for this attack session" };
+    }
+    if (!engagement || engagement.id !== session.engagementId) {
+      return { engagement: null, reason: "The workspace engagement is not armed for this attack session" };
+    }
+    return { engagement };
+  }
+  return engagement ? { engagement } : { engagement: null, reason: "No engagement scope found" };
 }

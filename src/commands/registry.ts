@@ -7,6 +7,7 @@ import { loginCommand } from "./login";
 import { authCommand } from "./auth";
 import { settingsCommand } from "./settings";
 import { styleCommand } from "./style";
+import { personaCommand } from "./persona";
 import { stopCommand } from "./stop";
 import { queueCommand } from "./queue";
 import { skillsCommand } from "./skills";
@@ -15,7 +16,7 @@ import { morpheusCommand } from "./morpheus";
 import { neoCommand } from "./neo";
 import { usageCommand } from "./usage";
 import { cuaCommand } from "./cua";
-import { attackCommand, normalCommand, offenseSpecCommand } from "./attack";
+import { attackCommand, checkpointsCommand, normalCommand, offenseSpecCommand } from "./attack";
 import { programsCommand } from "./programs";
 import { rewindCommand } from "./rewind";
 import { steerCommand } from "./steer";
@@ -23,6 +24,8 @@ import { autopilotCommand } from "./autopilot";
 import { awakeCommand } from "./awake";
 import { effortCommand } from "./effort";
 import { refusalCommand } from "./refusal";
+import { researchCommand } from "./research";
+import { thinkingCommand } from "./thinking";
 
 export class CommandRegistry {
   private handlers: CommandHandler[] = [];
@@ -37,6 +40,7 @@ export class CommandRegistry {
     this.register(authCommand);
     this.register(settingsCommand);
     this.register(styleCommand);
+    this.register(personaCommand);
     this.register(stopCommand);
     this.register(queueCommand);
     this.register(skillsCommand);
@@ -48,12 +52,15 @@ export class CommandRegistry {
     this.register(attackCommand);
     this.register(normalCommand);
     this.register(offenseSpecCommand);
+    this.register(checkpointsCommand);
     this.register(programsCommand);
     this.register(rewindCommand);
     this.register(steerCommand);
     this.register(autopilotCommand);
     this.register(awakeCommand);
     this.register(refusalCommand);
+    this.register(researchCommand);
+    this.register(thinkingCommand);
   }
 
   public register(handler: CommandHandler): void {

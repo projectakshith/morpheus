@@ -1,0 +1,84 @@
+{
+  "artifacts": [
+    {
+      "id": "b6861faac7bb3c22",
+      "name": "lodash",
+      "version": "4.17.20",
+      "type": "npm",
+      "foundBy": "javascript-lock-cataloger",
+      "locations": [
+        {
+          "path": "/package-lock.json",
+          "accessPath": "/package-lock.json",
+          "annotations": {
+            "evidence": "primary"
+          }
+        }
+      ],
+      "licenses": [],
+      "language": "javascript",
+      "cpes": [
+        {
+          "cpe": "cpe:2.3:a:lodash:lodash:4.17.20:*:*:*:*:node.js:*:*",
+          "source": "nvd-cpe-dictionary"
+        }
+      ],
+      "purl": "pkg:npm/lodash@4.17.20",
+      "metadataType": "javascript-npm-package-lock-entry",
+      "metadata": {
+        "resolved": "https://registry.npmjs.org/lodash/-/lodash-4.17.20.tgz",
+        "integrity": "",
+        "dependencies": null
+      }
+    },
+    {
+      "id": "7f5e1f30d1941f14",
+      "name": "minimist",
+      "version": "1.2.5",
+      "type": "npm",
+      "foundBy": "javascript-lock-cataloger",
+      "locations": [
+        {
+          "path": "/package-lock.json",
+          "accessPath": "/package-lock.json",
+          "annotations": {
+            "evidence": "primary"
+          }
+        }
+      ],
+      "licenses": [],
+      "language": "javascript",
+      "cpes": [
+        {
+          "cpe": "cpe:2.3:a:minimist:minimist:1.2.5:*:*:*:*:*:*:*",
+          "source": "syft-generated"
+        }
+      ],
+      "purl": "pkg:npm/minimist@1.2.5",
+      "metadataType": "javascript-npm-package-lock-entry",
+      "metadata": {
+        "resolved": "https://registry.npmjs.org/minimist/-/minimist-1.2.5.tgz",
+        "integrity": "",
+        "dependencies": null
+      }
+    }
+  ],
+  "source": {
+    "id": "c648078c81d8e896c16a95c285145faa9dd58a9a94b7ec4063c63eacb2aaf341",
+    "name": "fixture",
+    "version": "",
+    "type": "directory",
+    "metadata": {
+      "path": "fixture"
+    }
+  },
+  "descriptor": {
+    "name": "syft",
+    "version": "1.57.2",
+    "configuration": {}
+  },
+  "schema": {
+    "version": "16.1.13",
+    "url": "https://raw.githubusercontent.com/anchore/syft/main/schema/json/schema-16.1.13.json"
+  }
+}

@@ -6,6 +6,7 @@ import { providerOf } from "../providers";
 import { theme } from "../theme";
 import { formatTokens } from "./ui/kit";
 import { AVAILABLE_MODELS } from "./ModelSelector";
+import { fetchOpenCodeGoUsage, getOpenCodeApiKey, isOpenCodeGoModel } from "../../provider/opencodeGo";
 
 export function contextUsageText(model: string, usage?: TokenUsage): string {
   const spec = AVAILABLE_MODELS.find(entry => entry.id === model || entry.id === `local/${model}`);
@@ -61,6 +62,7 @@ export function quotaWindowValues(
   const windows = [
     { label: "5h", used: details.fiveHourUsedPercent, reset: details.fiveHourResetsAt },
     { label: "weekly", used: details.weeklyUsedPercent, reset: details.weeklyResetsAt },
+    { label: "monthly", used: details.monthlyUsedPercent, reset: details.monthlyResetsAt },
   ];
   return windows.flatMap(({ label, used, reset }) => {
     const remaining = remainingValue(used);
@@ -76,11 +78,14 @@ export function quotaSummary(provider: string, details?: Record<string, unknown>
   if (provider === "local") return "quota: local";
   const fiveHourValue = remainingValue(details?.fiveHourUsedPercent);
   const weeklyValue = remainingValue(details?.weeklyUsedPercent);
+  const monthlyValue = remainingValue(details?.monthlyUsedPercent);
   const fiveHour = fiveHourValue === null ? null : formatRemaining(fiveHourValue);
   const weekly = weeklyValue === null ? null : formatRemaining(weeklyValue);
+  const monthly = monthlyValue === null ? null : formatRemaining(monthlyValue);
   const parts: string[] = [];
   if (fiveHour !== null) parts.push(`5h ${fiveHour} left`);
   if (weekly !== null) parts.push(`weekly ${weekly} left`);
+  if (monthly !== null) parts.push(`monthly ${monthly} left`);
   if (provider === "openrouter" && details) {
     const used = details.usage;
     const limit = details.limit;
@@ -96,49 +101,39 @@ export function quotaSummary(provider: string, details?: Record<string, unknown>
   return parts.join(" · ");
 }
 
-export function UsageFooter({ usage, model, baseURL, isLocal, width, height }: {
+export function UsageFooter({
+  usage,
+  model,
+  baseURL,
+  isLocal,
+  width,
+  height,
+  minimal = false,
+  hintsOnly = false,
+  status = "idle",
+  stepCount = 0,
+  maxSteps = 25,
+  elapsedSeconds = 0,
+  editCount = 0,
+}: {
   usage?: TokenUsage;
   model: string;
   baseURL?: string;
   isLocal: boolean;
   width: number;
   height: number;
+  minimal?: boolean;
+  hintsOnly?: boolean;
+  status?: "idle" | "running" | "aborted" | "error";
+  stepCount?: number;
+  maxSteps?: number;
+  elapsedSeconds?: number;
+  editCount?: number;
 }) {
-  const category = isLocal ? "local" : providerOf(model, AVAILABLE_MODELS);
+  const category = isLocal ? "local" : providerOf(model, AVAILABLE_MODELS as Array<{ id: string; category: any }>);
   const provider = category === "cloud" ? "openrouter" : category;
   const [quota, setQuota] = useState<{ key: string; text: string; details?: Record<string, unknown> } | null>(null);
-  const [quotaAnimation, setQuotaAnimation] = useState({ showResets: false, opacity: 1 });
   const key = `${baseURL}:${provider}`;
-  useEffect(() => {
-    if (provider === "local") return;
-    const startedAt = Date.now();
-    const timer = setInterval(() => {
-      const time = (Date.now() - startedAt) % 12800;
-      const ease = (progress: number) => progress * progress * (3 - 2 * progress);
-      let showResets = false;
-      let opacity = 1;
-      if (time < 6000) {
-        opacity = 1;
-      } else if (time < 6700) {
-        opacity = 1 - ease((time - 6000) / 700);
-      } else if (time < 7400) {
-        showResets = true;
-        opacity = ease((time - 6700) / 700);
-      } else if (time < 11400) {
-        showResets = true;
-        opacity = 1;
-      } else if (time < 12100) {
-        showResets = true;
-        opacity = 1 - ease((time - 11400) / 700);
-      } else {
-        opacity = ease((time - 12100) / 700);
-      }
-      setQuotaAnimation((current) => current.showResets === showResets && Math.abs(current.opacity - opacity) < 0.01
-        ? current
-        : { showResets, opacity });
-    }, 40);
-    return () => clearInterval(timer);
-  }, [provider, key]);
   useEffect(() => {
     if (provider === "local") return;
     let disposed = false;
@@ -152,15 +147,32 @@ export function UsageFooter({ usage, model, baseURL, isLocal, width, height }: {
       let text = "quota: status service unavailable";
       let details: Record<string, unknown> | undefined;
       try {
-        const endpoint = `${(baseURL ?? "http://127.0.0.1:8787/v1").replace(/\/$/, "").replace(/\/v1$/, "")}/v1/auth/status`;
-        const response = await fetch(endpoint, { signal: request.signal });
-        if (response.ok) {
-          const data = await response.json() as { providers?: Array<{ provider: string; authenticated: boolean; details?: Record<string, unknown> }> };
-          const entry = data.providers?.find((entry) => entry.provider === provider);
-          details = entry?.details;
-          text = entry?.authenticated
-            ? quotaSummary(provider, entry.details)
-            : entry ? "quota: provider sign in required" : "quota: provider not configured";
+        if (isOpenCodeGoModel(model) || (provider === "opencode" && getOpenCodeApiKey())) {
+          const goUsage = await fetchOpenCodeGoUsage(request.signal);
+          if (goUsage) {
+            details = {
+              fiveHourUsedPercent: goUsage.rolling?.percent,
+              fiveHourResetsAt: goUsage.rolling?.resetsAt,
+              weeklyUsedPercent: goUsage.weekly?.percent,
+              weeklyResetsAt: goUsage.weekly?.resetsAt,
+              monthlyUsedPercent: goUsage.monthly?.percent,
+              monthlyResetsAt: goUsage.monthly?.resetsAt,
+            };
+            text = quotaSummary(provider, details);
+          } else {
+            text = getOpenCodeApiKey() ? "quota: unavailable" : "quota: OPENCODE_API_KEY required";
+          }
+        } else {
+          const endpoint = `${(baseURL ?? "http://127.0.0.1:8787/v1").replace(/\/$/, "").replace(/\/v1$/, "")}/v1/auth/status`;
+          const response = await fetch(endpoint, { signal: request.signal });
+          if (response.ok) {
+            const data = await response.json() as { providers?: Array<{ provider: string; authenticated: boolean; details?: Record<string, unknown> }> };
+            const entry = data.providers?.find((entry) => entry.provider === provider);
+            details = entry?.details;
+            text = entry?.authenticated
+              ? quotaSummary(provider, entry.details)
+              : entry ? "quota: provider sign in required" : "quota: provider not configured";
+          }
         }
       } catch {} finally {
         clearTimeout(timeout);
@@ -180,17 +192,105 @@ export function UsageFooter({ usage, model, baseURL, isLocal, width, height }: {
     return () => { disposed = true; clearInterval(timer); if (retryTimer) clearTimeout(retryTimer); request?.abort(); };
   }, [baseURL, provider, key]);
 
+  const spec = AVAILABLE_MODELS.find(entry => entry.id === model || entry.id === `local/${model}`);
+  const capacity = spec?.contextLimit.match(/^([\d,]+)\s+tokens/);
+  const catalogLimit = capacity ? Number(capacity[1].replace(/,/g, "")) : undefined;
+  const limit = catalogLimit ?? usage?.contextLimit;
+  const contextTokens = usage?.peakContextTokens ?? 0;
+  const pct = limit ? `${Math.round((contextTokens / limit) * 100)}% ctx` : contextTokens > 0 ? `${formatTokens(contextTokens)} ctx` : "0% ctx";
+
+  const mins = Math.floor(elapsedSeconds / 60);
+  const secs = String(elapsedSeconds % 60).padStart(2, "0");
+  const isRunning = status === "running";
+  const isError = status === "error";
+  const isAborted = status === "aborted";
+  const dot = isRunning ? "●" : "○";
+  const dotColor = isRunning ? theme.accentBright : isError ? theme.error : isAborted ? theme.warning : theme.muted;
+  const stateLabel = isRunning
+    ? `working ${stepCount}/${maxSteps} · ${mins}:${secs}`
+    : isError
+    ? "error"
+    : isAborted
+    ? "stopped"
+    : "idle";
+
+  const editsLabel = editCount > 0 ? ` · ${editCount} ${editCount === 1 ? "edit" : "edits"}` : "";
+  const leftSummary = `${dot} ${stateLabel} · ${pct}${editsLabel}`;
+
+  const segments = quota?.key === key ? quotaWindowValues(quota.details, false) : [];
+  if (!minimal) {
+    const hasRecordedTokens = Boolean(usage && (usage.promptTokens > 0 || usage.completionTokens > 0));
+    const canShowTotals = Boolean(usage && (usage.reported !== false || hasRecordedTokens));
+    const estimatePrefix = usage?.reported === false && hasRecordedTokens ? "~" : "";
+    const sent = canShowTotals ? `${estimatePrefix}${formatTokens(usage!.promptTokens)}` : "—";
+    const received = canShowTotals ? `${estimatePrefix}${formatTokens(usage!.completionTokens)}` : "—";
+    const contextText = contextUsageText(model, usage);
+    const quotaText = provider === "local" ? "quota: local" : quota?.key === key
+      ? quota.text
+      : "quota: checking…";
+    return <UsageFooterContent sent={sent} received={received} context={contextText} quota={quotaText} quotaSegments={segments} quotaOpacity={1} width={width} height={height} />;
+  }
+
+  if (hintsOnly) {
+    return (
+      <Box width={width} height={height} paddingX={1} flexDirection="row" justifyContent="space-between" alignItems="center" backgroundColor={theme.bg} overflow="hidden">
+        <Text color={theme.muted} wrap="truncate-end">
+          / commands  ·  tab thoughts  ·  → inspect
+        </Text>
+        <Text color={theme.muted}>{model}</Text>
+      </Box>
+    );
+  }
+
+  const compactQuota = segments.length > 0
+    ? segments.map((s) => `${s.label} ${s.value}`).join(" · ")
+    : "";
   const hasRecordedTokens = Boolean(usage && (usage.promptTokens > 0 || usage.completionTokens > 0));
   const canShowTotals = Boolean(usage && (usage.reported !== false || hasRecordedTokens));
   const estimatePrefix = usage?.reported === false && hasRecordedTokens ? "~" : "";
   const sent = canShowTotals ? `${estimatePrefix}${formatTokens(usage!.promptTokens)}` : "—";
   const received = canShowTotals ? `${estimatePrefix}${formatTokens(usage!.completionTokens)}` : "—";
-  const contextText = contextUsageText(model, usage);
-  const quotaText = provider === "local" ? "quota: local" : quota?.key === key
-    ? quota.text
-    : "quota: checking…";
-  const segments = quota?.key === key ? quotaWindowValues(quota.details, quotaAnimation.showResets) : [];
-  return <UsageFooterContent sent={sent} received={received} context={contextText} quota={quotaText} quotaSegments={segments} quotaOpacity={quotaAnimation.opacity} width={width} height={height} />;
+  const tokenSummary = `↑ ${sent} · ↓ ${received}`;
+  const validQuotaText =
+    quota?.key === key &&
+    quota.text &&
+    !quota.text.includes("unavailable") &&
+    !quota.text.includes("checking") &&
+    !quota.text.includes("not exposed") &&
+    !quota.text.includes("waiting")
+      ? quota.text
+      : "";
+  const rightText =
+    compactQuota ||
+    (provider === "local" ? "quota: local" : validQuotaText || tokenSummary);
+  const innerWidth = Math.max(0, width - 2);
+  const rightBudget = Math.max(0, innerWidth - cellWidth(leftSummary) - 3);
+
+  return (
+    <Box width={width} height={height} paddingX={1} flexDirection="row" justifyContent="space-between" alignItems="center" backgroundColor={theme.bg} overflow="hidden">
+      <Box flexShrink={0}>
+        <Text wrap="truncate-end">
+          <Text color={dotColor}>{dot} </Text>
+          <Text color={isRunning ? theme.text : theme.muted}>{stateLabel}</Text>
+          <Text color={theme.borderSubtle}> · </Text>
+          <Text color={theme.muted}>{pct}</Text>
+          {editCount > 0 ? (
+            <>
+              <Text color={theme.borderSubtle}> · </Text>
+              <Text color={theme.secondary}>{editCount} {editCount === 1 ? "edit" : "edits"}</Text>
+            </>
+          ) : null}
+        </Text>
+      </Box>
+      {rightText && rightBudget > 8 ? (
+        <Box flexShrink={1} overflow="hidden">
+          <Text color={theme.muted} wrap="truncate-start">
+            {truncateCells(rightText, rightBudget)}
+          </Text>
+        </Box>
+      ) : null}
+    </Box>
+  );
 }
 
 function blendColor(from: string, to: string, opacity: number): string {

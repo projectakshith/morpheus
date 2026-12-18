@@ -4,7 +4,7 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { identifyMessages, prepareHistoryContext, restoreSessionHistory, type TaskState } from "../src/core/history";
+import { canonicalizeTaskState, identifyMessages, prepareHistoryContext, restoreSessionHistory, type TaskState } from "../src/core/history";
 import { createHistoryTools } from "../src/core/historyTools";
 import type { ChatMessage } from "../src/core/types";
 
@@ -69,12 +69,28 @@ test("context follows the selected model size and fails explicitly when schemas 
   assert.equal(prepareHistoryContext(archive, { contextLimit: 16000, overheadTokens: 20000 }).fits, false);
 });
 
+test("canonical task identity changes only when task semantics change", () => {
+  const initial = canonicalizeTaskState({ objective: "Assess example.edu", constraints: [], nextSteps: ["Map routes"], evidenceIds: [], updatedAt: 1 });
+  assert.match(initial.taskId ?? "", /^[0-9a-f-]{36}$/);
+  assert.match(initial.canonicalTaskDigest ?? "", /^[0-9a-f]{64}$/);
+
+  const progressOnly = canonicalizeTaskState({ ...initial, nextSteps: ["Test auth"], evidenceIds: ["evidence-1"], updatedAt: 2 });
+  assert.equal(progressOnly.taskId, initial.taskId);
+  assert.equal(progressOnly.canonicalTaskDigest, initial.canonicalTaskDigest);
+
+  const changed = canonicalizeTaskState({ ...progressOnly, objective: "Verify access controls" });
+  assert.notEqual(changed.taskId, initial.taskId);
+  assert.notEqual(changed.canonicalTaskDigest, initial.canonicalTaskDigest);
+});
+
 test("task state requires original user constraints and successful result references", async () => {
   const archive = fixture();
   const { tools, state } = memory(archive);
   await tools.task_state.execute({ action: "update", objective: "Commit Morpheus work", sourceId: archive[0].id,
     constraints: [{ text: "Exclude docs.", sourceId: archive[0].id }], evidenceIds: [archive[2].id], nextSteps: ["Inspect diffs"] });
   assert.equal(state().constraints[0].text, "Exclude docs.");
+  assert.match(state().taskId ?? "", /^[0-9a-f-]{36}$/);
+  assert.match(state().canonicalTaskDigest ?? "", /^[0-9a-f]{64}$/);
   await assert.rejects(() => tools.task_state.execute({ action: "update", constraints: [{ text: "Invented instruction", sourceId: archive[0].id }] }), /quote/);
   await assert.rejects(() => tools.task_state.execute({ action: "update", evidenceIds: [archive[0].id] }), /successful/);
   archive[2].isError = true;
@@ -111,8 +127,9 @@ test("real agent switches workspace for subsequent shell calls and preserves it 
   globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
     requests.push(JSON.parse(String(init?.body)));
     index++;
-    if (index === 1) return response({ tool_calls: [{ index: 0, id: "select", function: { name: "task_state", arguments: JSON.stringify({ action: "workspace", workspace: project, sourceId: "known-project" }) } }] }, "tool_calls");
-    if (index === 2) return response({ tool_calls: [{ index: 0, id: "pwd", function: { name: "bash", arguments: JSON.stringify({ command: "pwd" }) } }] }, "tool_calls");
+    if (index === 1) return response({ tool_calls: [{ index: 0, id: "load-state", function: { name: "load_tools", arguments: JSON.stringify({ group: "task" }) } }] }, "tool_calls");
+    if (index === 2) return response({ tool_calls: [{ index: 0, id: "select", function: { name: "task_state", arguments: JSON.stringify({ action: "workspace", workspace: project, sourceId: "known-project" }) } }] }, "tool_calls");
+    if (index === 3) return response({ tool_calls: [{ index: 0, id: "pwd", function: { name: "bash", arguments: JSON.stringify({ command: "pwd" }) } }] }, "tool_calls");
     return response({ content: "Ready." });
   }) as typeof fetch;
   const result = await runAgent("continue the commit plan", history, { cwd: home, model: "codex/gpt-6-luna", baseURL: "http://127.0.0.1:8787/v1", apiKey: "fixture", disableSubagents: true,
@@ -127,6 +144,41 @@ test("real agent switches workspace for subsequent shell calls and preserves it 
   assert.equal(next.error, undefined);
   assert.match(requests.at(-1)!.messages[0].content, new RegExp(`cwd: ${await fsp.realpath(project)}`));
   assert.match(JSON.stringify(requests.at(-1)!.messages), /66 files changed/);
+});
+
+test("attack commands persist their objective before starting and restore it on session resume", async () => {
+  const { SessionHost } = await import("../src/server/sessionHost");
+  type SessionData = import("../src/core/session").SessionData;
+  let saved: SessionData | undefined;
+  const deps: import("../src/server/sessionHost").SessionHostDeps = {
+    isLocal: true,
+    baseURL: "http://127.0.0.1:8787/v1",
+    persist: async data => { saved = structuredClone(data); },
+    runAgent: async (prompt, messages, options) => {
+      assert.equal(options.taskState?.objective, prompt);
+      return {
+        text: "Started.",
+        messages: identifyMessages([...messages, { role: "user", content: prompt }, { role: "assistant", content: "Started." }]),
+        steps: 1,
+        usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+      };
+    },
+  };
+  const host = new SessionHost(deps, { cwd: temporary, model: "local/first" });
+  assert.equal(await host.runCommand("/attack example.edu"), true);
+  assert.equal(await host.runCommand("/attack drill --goal verify-access"), true);
+  for (let i = 0; host.isRunning && i < 100; i++) await new Promise(resolve => setTimeout(resolve, 2));
+  await host.shutdown();
+  assert.match(saved?.taskState?.objective ?? "", /verify-access/);
+  assert.deepEqual(saved?.taskState?.nextSteps, ["Formulate a falsifiable attack hypothesis", "Run the primary probe with a negative control"]);
+
+  const reopened = new SessionHost(deps, { cwd: temporary, model: "local/second", data: saved });
+  reopened.startTurn("continue");
+  for (let i = 0; reopened.isRunning && i < 100; i++) await new Promise(resolve => setTimeout(resolve, 2));
+  await reopened.shutdown();
+  assert.match(saved?.taskState?.objective ?? "", /verify-access/);
+  host.dispose();
+  reopened.dispose();
 });
 
 test("session persistence and model switching retain task state and original evidence", async () => {

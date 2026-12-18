@@ -8,6 +8,7 @@ import { loadSession, loadLatestSession, saveSession } from "../../core/session"
 import { Operator } from "../../provider/operator";
 import { SessionHost, type SessionHostDeps } from "../../server/sessionHost";
 import { deactivateSecuritySession } from "../../core/securitySession";
+import { loadPreferredModel } from "../../core/userSettings";
 import type { QuestionSpec } from "../../core/questions";
 import type { MorpheusEvent, SessionSnapshot } from "../../protocol/types";
 
@@ -30,7 +31,7 @@ export interface AgentRunnerOptions {
   isRightUserScrolledRef: MutableRefObject<boolean>;
   setRightScrollTop: React.Dispatch<React.SetStateAction<number>>;
   setPromptHistory: React.Dispatch<React.SetStateAction<string[]>>;
-  openModal?: (modal: "model" | "session" | "settings" | "diff" | "neo" | "usage" | "programs" | "diagram") => void;
+  openModal?: (modal: "model" | "session" | "settings" | "diff" | "neo" | "usage" | "programs" | "diagram" | "thinking") => void;
   closeModal?: () => void;
 }
 
@@ -185,6 +186,9 @@ export function useAgentRunner({
       const handled = await host.runCommand(trimmed, { openModal, closeModal, setIsModelSelectorOpen, setPromptHistory });
       if (handled) return;
       if (trimmed) setPromptHistory((prev) => [...prev, trimmed]);
+      if (trimmed && !images?.length && host.snapshot().status === "running" && host.steer(trimmed)) {
+        return;
+      }
       host.startTurn(trimmed, images);
     },
     [host, openModal, closeModal, setIsModelSelectorOpen, setPromptHistory]
@@ -203,6 +207,8 @@ export function useAgentRunner({
   const resetSession = useCallback(() => {
     const next = deps.sessions?.create(host);
     if (next) {
+      const preferred = loadPreferredModel();
+      if (preferred) next.setModel(preferred);
       deactivateSecuritySession();
       setHost(next);
     }
@@ -222,7 +228,9 @@ export function useAgentRunner({
     setThreads,
     fileEdits: snapshot.fileEdits,
     findings: snapshot.findings,
+    securitySnapshot: snapshot.security,
     sessionId: snapshot.id,
+    sessionCwd: snapshot.cwd,
     sessionTitle: snapshot.title,
     loadSessionById,
     resetSession,

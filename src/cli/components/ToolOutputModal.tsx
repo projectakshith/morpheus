@@ -58,17 +58,31 @@ export function ToolOutputModal({
     ? step.args.filePath
     : typeof step.args?.path === "string" ? step.args.path : "";
   let language = filePath ? getLangFromPath(filePath) : "";
+  if (!language && typeof step.args?.command === "string") {
+    const tokens = step.args.command.match(/[^\s"'`;|&<>]+/g) ?? [];
+    for (let i = tokens.length - 1; i >= 0; i--) {
+      const detected = getLangFromPath(tokens[i]);
+      if (detected) {
+        language = detected;
+        break;
+      }
+    }
+  }
   if (!language) {
     try {
       JSON.parse(output);
       language = "json";
     } catch {
-      // Most command output is plain text; only apply syntax colors when it is clearly code or JSON.
+      if (/\b(?:import|export|const|let|function|class|interface|type|public|private|return)\b/.test(output)) {
+        language = "typescript";
+      } else if (/\b(?:def|elif|except|lambda)\b/.test(output)) {
+        language = "python";
+      }
     }
   }
 
   useInput((input, key) => {
-    if (key.escape || input === "q") {
+    if (key.escape || key.leftArrow || input === "q") {
       onClose();
       return;
     }
@@ -107,13 +121,13 @@ export function ToolOutputModal({
   return (
     <Modal
       icon={toolIcon}
-      title={step.name ?? "tool"}
+      title={step.name === "markdown_preview" ? filePath || "Markdown preview" : step.name ?? "tool"}
       context={`[ ${statusLabel} ]`}
       hints={[
         { keys: "↑↓ / wheel", label: "scroll" },
         { keys: "pgup/pgdn", label: "page" },
         { keys: "c", label: copied ? "copied!" : "copy all" },
-        { keys: "esc", label: "close" },
+        { keys: "← / esc", label: "back" },
       ]}
       width={width}
       height={height}

@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { buildFullScreenIntro } from "../src/cli/components/MatrixIntro";
 import { cellWidth } from "../src/display/cells";
+import { hexToRgb, theme } from "../src/cli/theme";
 
 const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
 function textOf(node: unknown): string {
@@ -37,4 +38,15 @@ test("every intro row is exactly the screen width in every phase", () => {
 
 test("without a name the intro is the classic rain", () => {
   assert.ok(!frame(0.1).some((l) => l.includes("wake up")));
+});
+
+test("hero gradient blends into theme.bg at the top and bottom edges", () => {
+  const [r, g, b] = hexToRgb(theme.bg);
+  const bgCode = `\x1b[48;2;${r};${g};${b}m`;
+  const lines = buildFullScreenIntro(100, 24, 1, 40, undefined, "akshith");
+  const bgCodesOf = (line: unknown) => [...textOf(line).matchAll(/\x1b\[48;2;\d+;\d+;\d+m/g)].map(m => m[0]);
+  const first = bgCodesOf(lines[0].node);
+  const last = bgCodesOf(lines[lines.length - 1].node);
+  assert.ok(first.length > 0 && first.every(code => code === bgCode), `top row paints only theme.bg, got ${[...new Set(first)]}`);
+  assert.ok(last.length > 0 && last.every(code => code === bgCode), `bottom row paints only theme.bg, got ${[...new Set(last)]}`);
 });

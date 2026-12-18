@@ -167,7 +167,7 @@ test("the recon tool appears only in attack mode", async () => {
     assert.ok(createTools(dir).http_probe);
     assert.ok(createTools(dir).security_state);
     assert.equal(createTools(dir).http_request, undefined);
-    assert.equal(createTools(dir).bash, undefined);
+    assert.ok(createTools(dir).bash, "shell stays available for scripts in attack mode");
     deactivateSecuritySession();
     assert.equal(createTools(dir).security_recon, undefined);
     assert.equal(createTools(dir).http_probe, undefined);
@@ -186,4 +186,45 @@ test("subdomain mode only reports resolved hosts", async () => {
     assert.match(result, /api\.example\.edu/);
     assert.ok(!result.includes("dev.example.edu ->"));
   });
+});
+
+test("provider tools are registered in attack mode only", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "morpheus-provider-tools-"));
+  try {
+    // Absent outside attack mode.
+    assert.equal(createTools(dir).dns_resolve, undefined);
+    assert.equal(createTools(dir).android_manifest, undefined);
+    assert.equal(createTools(dir).provider_status, undefined);
+    assert.equal(createTools(dir).provider_install_plan, undefined);
+
+    activateSecuritySession(engagement);
+    const tools = createTools(dir);
+
+    // One closed-schema tool per registered capability.
+    assert.ok(tools.dns_resolve, "dns.resolve must be callable");
+    assert.ok(tools.http_probe_capability ?? tools.http_probe, "http capability must be callable");
+    assert.ok(tools.android_manifest, "android.manifest must be callable");
+    assert.ok(tools.android_signing, "android.signing must be callable");
+
+    // Discovery and consent surfaces.
+    assert.ok(tools.provider_status, "readiness reporting must be available");
+    assert.ok(tools.provider_install_plan, "install planning must be available");
+
+    // Every provider tool rejects unknown arguments.
+    for (const name of ["dns_resolve", "android_manifest", "android_signing"]) {
+      assert.equal(tools[name].parameters.additionalProperties, false, `${name} must be closed`);
+    }
+
+    // The legacy recon tooling stays for backwards compatibility.
+    assert.ok(tools.security_recon);
+    assert.ok(tools.bash, "shell must be available for scripts and scanner CLIs in attack mode");
+    assert.equal(tools.http_request, undefined, "unscoped HTTP must stay removed");
+
+    deactivateSecuritySession();
+    assert.equal(createTools(dir).dns_resolve, undefined);
+    assert.equal(createTools(dir).provider_status, undefined);
+  } finally {
+    deactivateSecuritySession();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
 });

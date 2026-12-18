@@ -25,7 +25,8 @@ test("Tools: write_file and read_file", async (t) => {
     });
     assert.match(res.output, /Successfully wrote/);
     assert.equal(res.metadata?.changed, true);
-    const repeated = await writeFile({ filePath: targetFile, content: "line one\nline two\nline three" });
+    const revision = (await readFile({ filePath: targetFile })).metadata?.revision as string;
+    const repeated = await writeFile({ filePath: targetFile, content: "line one\nline two\nline three", expectedHash: revision });
     assert.equal(repeated.metadata?.changed, false, "same-content overwrites are not workspace progress");
   });
 
@@ -34,6 +35,29 @@ test("Tools: write_file and read_file", async (t) => {
     assert.match(res.output, /1: line one/);
     assert.match(res.output, /2: line two/);
     assert.match(res.output, /3: line three/);
+    assert.match(res.output, /File revision sha256:/);
+  });
+
+  await t.test("read_file revision hashes the raw file bytes", async () => {
+    const bytes = Buffer.from([0x61, 0xff, 0x62]);
+    await fs.writeFile(targetFile, bytes);
+    const res = await readFile({ filePath: targetFile });
+    assert.equal(res.metadata?.revision, createHash("sha256").update(bytes).digest("hex"));
+  });
+
+  await t.test("overwrite rejects empty and prefix revisions", async () => {
+    await fs.writeFile(targetFile, "current\n");
+    await assert.rejects(writeFile({ filePath: targetFile, content: "bad\n", expectedHash: "" }), /full 64-character SHA-256/);
+    await assert.rejects(writeFile({ filePath: targetFile, content: "bad\n", expectedHash: "a" }), /full 64-character SHA-256/);
+    assert.equal(await fs.readFile(targetFile, "utf8"), "current\n");
+  });
+
+  await t.test("overwrite rejects a stale read and preserves the user's save", async () => {
+    await fs.writeFile(targetFile, "agent saw this\n");
+    const revision = (await readFile({ filePath: targetFile })).metadata?.revision as string;
+    await fs.writeFile(targetFile, "user saved this\n");
+    await assert.rejects(writeFile({ filePath: targetFile, content: "agent overwrite\n", expectedHash: revision }), /Stale write rejected/);
+    assert.equal(await fs.readFile(targetFile, "utf8"), "user saved this\n");
   });
 
   await t.test("read_file defaults to a focused page and supports explicit paging", async () => {
@@ -88,6 +112,15 @@ test("atomic file commits reject a concurrent stale snapshot", async () => {
   await fs.rm(tmpDir, { recursive: true, force: true });
 });
 
+test("atomic file commits reject a path created after an absence snapshot", async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "morpheus-atomic-absent-"));
+  const target = path.join(tmpDir, "appeared.txt");
+  await fs.writeFile(target, "user-created\n");
+  await assert.rejects(commitFileSnapshot(target, "agent-created\n", null), /changed since it was read/);
+  assert.equal(await fs.readFile(target, "utf8"), "user-created\n");
+  await fs.rm(tmpDir, { recursive: true, force: true });
+});
+
 test("Tools: edit_file uses exact literal matching", async (t) => {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "morpheus-edit-"));
   const targetFile = path.join(tmpDir, "code.ts");
@@ -99,10 +132,12 @@ test("Tools: edit_file uses exact literal matching", async (t) => {
   );
 
   await t.test("exact string replacement", async () => {
+    const revision = (await readFile({ filePath: targetFile })).metadata?.revision as string;
     const res = await editFile({
       filePath: targetFile,
       oldString: "const greeting = 'hi';",
       newString: "const greeting = 'hello world';",
+      expectedHash: revision,
     });
     assert.match(res.output, /Successfully applied edits/);
 
@@ -112,19 +147,23 @@ test("Tools: edit_file uses exact literal matching", async (t) => {
 
   await t.test("rejects a similar but absent anchor without changing the file", async () => {
     const before = await fs.readFile(targetFile, "utf-8");
+    const revision = (await readFile({ filePath: targetFile })).metadata?.revision as string;
     await assert.rejects(editFile({
       filePath: targetFile,
       oldString: "  return greetng;",
       newString: "  return greeting.toUpperCase();",
+      expectedHash: revision,
     }), /oldString not found/);
     assert.equal(await fs.readFile(targetFile, "utf-8"), before);
   });
 
   await t.test("replacement tokens are inserted literally", async () => {
+    const revision = (await readFile({ filePath: targetFile })).metadata?.revision as string;
     const res = await editFile({
       filePath: targetFile,
       oldString: "const greeting = 'hello world';",
       newString: "const greeting = '$& $$ $` $\u0027';",
+      expectedHash: revision,
     });
     assert.match(res.output, /Successfully applied edits/);
     assert.match(await fs.readFile(targetFile, "utf-8"), /const greeting = '\$& \$\$ \$` \$\u0027';/);
@@ -137,7 +176,7 @@ test("Tools: edit_file uses exact literal matching", async (t) => {
           filePath: targetFile,
           oldString: "const greeting = 'hello world';",
           newString: "const greeting = 'hi';",
-          expectedHash: "deadbeef0000",
+          expectedHash: "deadbeef00000000000000000000000000000000000000000000000000000000",
         });
       },
       /Stale edit rejected/
@@ -205,6 +244,11 @@ test("Tools: listDir tree traversal", async (t) => {
     assert.match(res.output, /nested\//);
     assert.match(res.output, /child\.ts/);
     assert.equal(res.output.includes("node_modules"), false);
+  });
+  await t.test("starts with a single level when depth is omitted", async () => {
+    const res = await listDir({}, tmpDir);
+    assert.match(res.output, /src\//);
+    assert.doesNotMatch(res.output, /index\.ts|nested\//);
   });
 
   await fs.rm(tmpDir, { recursive: true, force: true });

@@ -18,7 +18,12 @@ export interface FeedLine {
   id: string;
   threadId: string;
   stepId?: string;
+  toolModalId?: string;
+  editFilePath?: string;
+  inspectThreadId?: string;
+  thinkingThreadId?: string;
   diagramSource?: string;
+  markdownArtifactPath?: string;
   node: ReactNode;
 }
 
@@ -60,4 +65,5 @@ export interface DiffColumnProps {
   height: number;
   lines: RightLine[];
   statusInfo?: ColumnStatusInfo;
+  selection?: import("./utils/text").TextSelectionRange | null;
 }

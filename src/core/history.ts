@@ -1,15 +1,122 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { ChatMessage } from "./types";
 import type { Thread } from "./thread";
 import { dropOldToolVisuals, isToolVisualMessage } from "./compaction";
 
+export type WorkItemStatus = "planned" | "in_progress" | "blocked" | "completed";
+export type WorkEvidenceKind = "observed" | "inferred" | "planned" | "verified";
+
+export interface WorkItem {
+  id: string;
+  title: string;
+  status: WorkItemStatus;
+  acceptance?: string;
+  evidenceIds: string[];
+  updatedAt: number;
+}
+
+export interface WorkReceipt {
+  id: string;
+  kind: WorkEvidenceKind;
+  source: string;
+  summary: string;
+  success: boolean;
+  createdAt: number;
+}
+
+export interface WorkJournal {
+  revision: number;
+  items: WorkItem[];
+  receipts: WorkReceipt[];
+  interruptedAt?: number;
+  updatedAt: number;
+}
+
+export function mergeWorkJournals(snapshot: unknown, durable: unknown): WorkJournal {
+  const left = normalizeWorkJournal(snapshot);
+  const right = normalizeWorkJournal(durable);
+  const newer = right.revision > left.revision ? right : left;
+  const older = newer === right ? left : right;
+  /* Receipts are append-only evidence: a higher revision that carries an empty
+   * receipt list must never erase what an earlier revision already recorded. */
+  const receipts = new Map<string, WorkReceipt>();
+  for (const receipt of [...older.receipts, ...newer.receipts]) receipts.set(receipt.id, receipt);
+  return {
+    ...newer,
+    items: newer.items.length > 0 ? newer.items : older.items,
+    receipts: [...receipts.values()].sort((a, b) => a.createdAt - b.createdAt).slice(-500),
+    updatedAt: Math.max(left.updatedAt, right.updatedAt),
+  };
+}
+
+export function createWorkJournal(now = Date.now()): WorkJournal {
+  return { revision: 0, items: [], receipts: [], updatedAt: now };
+}
+
+export function normalizeWorkJournal(value: unknown, now = Date.now()): WorkJournal {
+  if (!value || typeof value !== "object") return createWorkJournal(now);
+  const journal = value as Partial<WorkJournal> & { items?: unknown; receipts?: unknown };
+  const items: WorkItem[] = Array.isArray(journal.items)
+    ? (journal.items as WorkItem[]).filter((item) => Boolean(
+        item && typeof item.id === "string" && typeof item.title === "string" &&
+        ["planned", "in_progress", "blocked", "completed"].includes(item.status) &&
+        Array.isArray(item.evidenceIds) && item.evidenceIds.every((id) => typeof id === "string"),
+      )).slice(-100)
+    : [];
+  const validReceipt = (receipt: WorkReceipt | null | undefined): receipt is WorkReceipt => Boolean(
+    receipt && typeof receipt === "object" &&
+    typeof receipt.id === "string" &&
+    ["observed", "inferred", "planned", "verified"].includes(receipt.kind) &&
+    typeof receipt.source === "string" && typeof receipt.summary === "string" &&
+    typeof receipt.success === "boolean" && Number.isFinite(receipt.createdAt),
+  );
+  const receipts: WorkReceipt[] = Array.isArray(journal.receipts)
+    ? (journal.receipts as WorkReceipt[]).filter(validReceipt).slice(-500)
+    : [];
+  return {
+    revision: Number.isSafeInteger(journal.revision) && (journal.revision ?? -1) >= 0 ? journal.revision! : 0,
+    items,
+    receipts,
+    ...(Number.isFinite(journal.interruptedAt) ? { interruptedAt: journal.interruptedAt } : {}),
+    updatedAt: Number.isFinite(journal.updatedAt) ? journal.updatedAt! : now,
+  };
+}
+
+/** A task is accepted only when every explicit work item is complete and has a verified receipt. */
+export function workJournalAccepted(journal: WorkJournal): boolean {
+  return journal.items.length > 0 && journal.items.every((item) =>
+    item.status === "completed" && item.evidenceIds.length > 0 &&
+    item.evidenceIds.every((id) => journal.receipts.some(
+      (receipt) => receipt.id === id && receipt.kind === "verified" && receipt.success,
+    )));
+}
+
 export interface TaskState {
   objective?: string;
+  taskId?: string;
+  canonicalTaskDigest?: string;
   constraints: Array<{ text: string; sourceId: string }>;
   nextSteps: string[];
   evidenceIds: string[];
   workspace?: string;
+  /** Durable, session-scoped work state; receipts distinguish observations from plans. */
+  workJournal?: WorkJournal;
   updatedAt: number;
+}
+
+function taskSemantics(state: TaskState): string {
+  return JSON.stringify({
+    schemaVersion: 1,
+    objective: state.objective?.trim() ?? "",
+    constraints: state.constraints.map(({ text }) => text),
+    workspace: state.workspace ?? null,
+  });
+}
+
+export function canonicalizeTaskState(state: TaskState): TaskState {
+  const digest = createHash("sha256").update(taskSemantics(state)).digest("hex");
+  if (state.canonicalTaskDigest === digest && state.taskId) return state;
+  return { ...state, taskId: randomUUID(), canonicalTaskDigest: digest };
 }
 
 export interface HistoryCheckpoint {
@@ -24,6 +131,8 @@ export interface HistoryCheckpoint {
 export interface RequestHistoryFallback {
   messages: ChatMessage[];
   throughId: string;
+  /** Request route that rejected the full archive. Older unkeyed snapshots are ignored. */
+  routeKey?: string;
 }
 
 export function identifyMessages(messages: ChatMessage[]): ChatMessage[] {
@@ -94,12 +203,31 @@ function cleanAssistantTranscript(message: ChatMessage): ChatMessage {
   return message;
 }
 
+function projectEditReceipt(message: ChatMessage): ChatMessage {
+  if (message.role !== "tool" || (message.name !== "edit_file" && message.name !== "edit_files") || message.isError ||
+      typeof message.content !== "string") return message;
+
+  const label = `[transcript ${message.id}]\n`;
+  const output = message.content.startsWith(label) ? message.content.slice(label.length) : message.content;
+  const batch = message.name === "edit_files";
+  if (!output.startsWith(batch ? "Batch edits: " : "Successfully applied edits to ")) return message;
+  const split = output.indexOf("\n\n");
+  if (split === -1 || !output.startsWith(batch ? "Successfully applied edits to " : "@@ ", split + 2)) return message;
+  const header = output.slice(0, split);
+  const capture = /\nCaptured output saved to: ([^\n]+)\nThe omitted content was not shown to the model\./.exec(output)?.[1];
+  const retrieve = capture
+    ? `The full diff is saved in ${capture}; use read_file if you need it.`
+    : "To inspect the full diff, load history_read and pass this result’s transcript ID.";
+  return { ...message, content: `${header}\n${retrieve}` };
+}
+
 export interface HistoryContextOptions {
   contextLimit: number;
   overheadTokens?: number;
   reserveTokens?: number;
   keepRecentTokens?: number;
   query?: string;
+  editReceipts?: boolean;
 }
 
 export interface HistoryContext {
@@ -122,7 +250,9 @@ export function prepareHistoryContext(archive: ChatMessage[], options: HistoryCo
     return { messages: referenced, checkpoint, estimatedTokens, budgetTokens, fits: estimatedTokens <= budgetTokens };
   };
   // Only the request view sheds old images; the archive retains the original attachments.
-  const view = dropOldToolVisuals(archive.map(cleanAssistantTranscript), 1);
+  const view = dropOldToolVisuals(archive.map(message =>
+    cleanAssistantTranscript(options.editReceipts ? projectEditReceipt(message) : message),
+  ), 1);
   if (budgetTokens <= 0) return finish(view);
   if (estimateHistoryTokens(view) + view.length * 30 <= budgetTokens) return finish(view);
 
@@ -154,10 +284,12 @@ export function prepareHistoryContext(archive: ChatMessage[], options: HistoryCo
       version: 1, throughId: older.at(-1)!.id!, recentFromId: recent[0].id!,
       archivedCount: older.length, createdAt: Date.now(),
     };
-    // Index from original records, not a previous index/summary. This is evidence data.
+    // Index the original archive. Use projected messages for the excerpts sent to the model.
+    const originalById = options.editReceipts ? new Map(archive.map(message => [message.id, message])) : undefined;
+    // History excerpts are evidence data.
     const words = (text: string) => [...new Set((text.toLowerCase().match(/[\p{L}\p{N}_/-]{3,}/gu) ?? []).map(word => word.replace(/s$/, "")))];
     const terms = words(options.query ?? "").filter(term => !["the", "and", "that", "this", "continue", "please", "with", "from"].includes(term));
-    const documents = older.map(message => ({ message, words: new Set(words(historyText(message))) }));
+    const documents = older.map(message => ({ message, words: new Set(words(historyText((message.id && originalById?.get(message.id)) || message))) }));
     const weights = new Map(terms.map(term => [term, Math.log(1 + older.length / (1 + documents.filter(doc => doc.words.has(term)).length))]));
     const relevant = documents.map(doc => ({
       ...doc,
@@ -204,7 +336,19 @@ export function restoreSessionHistory(history: ChatMessage[], threads: Thread[])
   return identifyMessages(recovered);
 }
 
-export function formatTaskState(state: TaskState): string {
+export function formatTaskState(state: TaskState, compact = false): string {
+  if (compact) {
+    const active = {
+      objective: state.objective,
+      workspace: state.workspace,
+      constraints: state.constraints?.length ? state.constraints : undefined,
+      nextSteps: state.nextSteps?.length ? state.nextSteps : undefined,
+      evidenceIds: state.evidenceIds?.length ? state.evidenceIds : undefined,
+    };
+    const json = JSON.stringify(active);
+    return json === "{}" ? "" : `Active task state (retrieve evidence by ID when needed): ${json}`;
+  }
+
   return [
     "Session task state (plans are not evidence of completion):",
     JSON.stringify(state),

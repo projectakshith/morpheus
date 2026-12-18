@@ -4,10 +4,13 @@ import { truncateOutput } from "./construct";
 import { redactSensitiveText } from "../utils/redaction";
 import type { ToolDefinition, ToolResult } from "../core/types";
 import { formatError } from "../utils/errors";
+import { backgroundTasks } from "../core/backgroundTasks";
 
 export interface BashParams {
   command: string;
   timeoutMs?: number;
+  background?: boolean;
+  waitMs?: number;
 }
 
 export interface LineMatch {
@@ -213,8 +216,43 @@ export function compactAbsolutePathListing(text: string): string {
 export async function executeBash(
   params: BashParams,
   cwd: string = process.cwd(),
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  sessionId?: string
 ): Promise<ToolResult> {
+  if (params.background) {
+    if (signal?.aborted) {
+      return { output: "[Command cancelled before execution.]", status: "cancelled", metadata: { cancelled: true, effect: "none" } };
+    }
+    const task = backgroundTasks.start({ command: params.command, cwd, sessionId });
+    const waitMs = Math.min(Math.max(0, params.waitMs ?? 1000), 10_000);
+    const settled = await backgroundTasks.waitFor(task.id, waitMs);
+    const current = settled ?? task;
+    if (current.status === "running") {
+      const preview = (current.stdout || current.stderr).trim();
+      const previewText = preview
+        ? (await truncateOutput(redactSensitiveText(preview), { toolName: "bash" })).content
+        : "";
+      return {
+        output: `Background task ${current.id} started (pid=${current.pid ?? "?"}). Use manage_task({ action: "status", taskId: "${current.id}" }) to check output or kill it.${previewText ? `\n\nInitial output:\n${previewText}` : ""}`,
+        metadata: { background: true, taskId: current.id, pid: current.pid },
+      };
+    }
+    const combined = [
+      current.stdout ? `STDOUT:\n${current.stdout}` : "",
+      current.stderr ? `STDERR:\n${current.stderr}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+    const captured = await truncateOutput(redactSensitiveText(combined || `(exit ${current.exitCode ?? 0})`), {
+      toolName: "bash",
+    });
+    return {
+      output: captured.content,
+      ...(current.exitCode === 0 ? {} : { status: "error" as const }),
+      metadata: { exitCode: current.exitCode ?? undefined, taskId: current.id, outputPath: captured.outputPath },
+    };
+  }
+
   const timeoutMs = params.timeoutMs ?? 60_000;
   if (signal?.aborted) {
     return { output: "[Command cancelled before execution.]", status: "cancelled", metadata: { cancelled: true, effect: "none" } };
@@ -394,11 +432,11 @@ export async function executeBash(
   });
 }
 
-export function createBashTool(cwd: string = process.cwd()): ToolDefinition {
+export function createBashTool(cwd: string = process.cwd(), sessionId?: string): ToolDefinition {
   return {
     name: "bash",
     description:
-      "Execute a terminal command in the host environment. Use this for git, builds, package managers, and tests. For directory discovery, prefer list_dir's bounded tree output; avoid unscoped searches from ~. If a shell search is needed, scope it to likely folders and limit depth/results.",
+      "Execute a terminal command in the host environment. Use this for git, builds, package managers, and tests. Set background: true for long-running commands (servers, watchers, scans, large builds) so you can keep working and inspect them later with manage_task. For directory discovery, prefer list_dir's bounded tree output.",
     parameters: {
       type: "object",
       properties: {
@@ -408,14 +446,22 @@ export function createBashTool(cwd: string = process.cwd()): ToolDefinition {
         },
         timeoutMs: {
           type: "number",
-          description: "Timeout in milliseconds (defaults to 60000)",
+          description: "Timeout in milliseconds for foreground runs (defaults to 60000)",
+        },
+        background: {
+          type: "boolean",
+          description: "Run in the background and return a taskId immediately (or after waitMs)",
+        },
+        waitMs: {
+          type: "number",
+          description: "Optional ms (0-10000) to wait before backgrounding (defaults to 1000)",
         },
       },
       required: ["command"],
     },
     execute: async (params: Record<string, any>, _toolCwd, signal) => {
       try {
-        return await executeBash(params as unknown as BashParams, cwd, signal);
+        return await executeBash(params as unknown as BashParams, cwd, signal, sessionId);
       } catch (err: unknown) {
         return `Error: ${formatError(err)}`;
       }

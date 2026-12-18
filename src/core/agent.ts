@@ -2,25 +2,38 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { createTools } from "../tools/index";
+import { createBatchEditTool } from "../tools/edit";
 import { truncateOutput } from "../tools/construct";
-import { createMcpTools } from "../tools/mcp";
-import { Operator } from "../provider/operator";
+import { createMcpTools, listConfiguredMcpServers } from "../tools/mcp";
+import { isParallelToolOptionError, Operator, type StreamEvent } from "../provider/operator";
 import { gatherContext, buildSystemPrompt } from "./context";
+import { resolveRequestedRepository } from "./repositoryLookup";
+import { createCodingToolCatalog } from "./codingTools";
+import { recordFileRead, visibleReadRevisions, withReadRevision } from "./fileReadSnapshot";
 import { classifyRefusal, shouldRecover } from "./refusal";
 import { getSecuritySession } from "./securitySession";
 import { loadRefusalSystemPrompt } from "./refusalPrompt";
 import { formatEngagementBlock, formatPendingScopeBlock, withSecurityRouter } from "./securityPrompt";
 import { playbookHint } from "../security/playbooks/index";
 import { loadSecurityState, formatSecurityStateBlock } from "./securityState";
-import { identifyMessages, prepareHistoryContext, formatTaskState, type TaskState } from "./history";
+import { readCampaignLog, appendCampaignEvent } from "../security/campaign/log";
+import { buildCampaignDigest } from "../security/campaign/digest";
+import { isLedgerRelevantTool } from "../security/campaign/health";
+import { filterToolsForStage, isToolAllowedInStage, stageBlockedToolMessage } from "../security/campaign/gating";
+import { buildPackContext } from "../security/campaign/packs";
+import { createRequestStageToolsTool } from "../tools/stageTools";
+import type { CampaignEvent } from "../security/campaign/types";
+import { identifyMessages, prepareHistoryContext, formatTaskState, normalizeWorkJournal, workJournalAccepted, type TaskState } from "./history";
 import { createHistoryTools } from "./historyTools";
-import { SessionLogger } from "./logger";
+import { SessionLogger, type RequestPurpose } from "./logger";
 import { isToolError, formatError } from "../utils/errors";
 import { tryExtractTextToolCalls } from "../utils/toolExtraction";
 import { isConversationalStall } from "./stallGuard";
 import { ToolCallGuard, isVerificationCommand } from "./callGuard";
-import { matchSkills } from "./skills";
-import { createDelegateTasksTool, createSubagentRunnerOptions, resolveSubagentOptions } from "./subagents";
+import { formatSkillsManifest, matchSkills } from "./skills";
+import { createDelegateTasksTool, createSubagentRunnerOptions, isReadOnlyDelegation, resolveSubagentOptions } from "./subagents";
+import { createWorkerRoute } from "../provider/workerRouting";
+import { createResearchTool } from "../research/tool";
 import { classifyTaskArchetype, getWorkflow, formatWorkflowPrompt } from "./workflows";
 import { saveWorkflowArtifact } from "./artifacts";
 import { parseToolArguments, invalidToolArguments } from "./toolArguments";
@@ -32,6 +45,9 @@ import {
   DEFAULT_RUN_TOKEN_BUDGET,
   shouldExtendStepBudget,
   DEFAULT_HARD_MAX_STEPS,
+  autonomyLimits,
+  NO_PROGRESS_STEP_LIMIT,
+  UNRESTRICTED_NO_PROGRESS_STEP_LIMIT,
 } from "./stepBudget";
 import type {
   AgentOptions,
@@ -90,15 +106,144 @@ function reduceHistoryAfterBadRequest(messages: ChatMessage[]): ChatMessage[] {
   return messages.slice(start);
 }
 
-function isBadRequestError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
-  return /(?:\b400\b|bad request|invalid[_ ]request|request body is not valid json)/i.test(message);
+function isHistorySizeError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const match = /^\[Operator HTTP (400|413|422)\]\s*([\s\S]*)/.exec(error.message);
+  if (!match) return false;
+  return match[1] === "413" ||
+    /context_length_exceeded|maximum context length|context (?:window|length) (?:exceeded|is too small)|(?:request|payload|prompt|input) (?:body |is )?too (?:large|long)/i.test(match[2]);
 }
 
+const FAST_RETRY_COUNT = 3;
+const COOLDOWN_BASE_MS = 30_000;
+const COOLDOWN_MAX_MS = 300_000;
+const MAX_STREAM_RETRIES = FAST_RETRY_COUNT + 6;
+const NON_RETRYABLE_HTTP_STATUS = /^\[Operator HTTP (400|401|403|404|413|422)\]/;
+const TRANSIENT_FAILURE = /overload|rate.?limit|too many requests|\b429\b|timed? out|timeout|temporar|try again|connection (?:reset|closed)|socket hang up|ECONNRESET|ECONNREFUSED|EPIPE|fetch failed|\b50[234]\b|service unavailable|bad gateway|gateway time-?out|Stream ended/i;
+
+export function isRetryableStreamError(err: unknown): boolean {
+  if (err instanceof Error && err.name === "AbortError") return false;
+  const msg = err instanceof Error ? err.message : String(err);
+  if (NON_RETRYABLE_HTTP_STATUS.test(msg)) return false;
+  // The gateway's parallel-tool hint rejection is handled by disabling the hint,
+  // not by replaying the same request.
+  if (msg.startsWith("[Upstream Error]") && isParallelToolOptionError(msg)) return false;
+  // A 200 SSE chunk can carry a permanent provider failure (unknown model, bad
+  // key, content policy). Only replay upstream errors that look transient.
+  if (msg.startsWith("[Upstream Error]")) return TRANSIENT_FAILURE.test(msg);
+  return true;
+}
+
+export function nextAutoRetryDelayMs(attempt: number): number {
+  if (attempt < FAST_RETRY_COUNT) {
+    return 1000 * 2 ** attempt;
+  }
+  const cooldownRound = attempt - FAST_RETRY_COUNT;
+  return Math.min(COOLDOWN_MAX_MS, COOLDOWN_BASE_MS * 2 ** cooldownRound);
+}
+
+async function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    const abortErr = new Error("Aborted");
+    abortErr.name = "AbortError";
+    throw abortErr;
+  }
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      const abortErr = new Error("Aborted");
+      abortErr.name = "AbortError";
+      reject(abortErr);
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+/**
+ * Retries transient stream failures (truncated responses, transport resets, 5xx)
+ * as long as no model output has reached the caller yet. HTTP-level retries are
+ * handled by the operator; this layer covers streams that die mid-body.
+ */
+export async function consumeStreamWithAutoRetry(
+  createStream: () => AsyncIterable<StreamEvent>,
+  onEvent: (event: StreamEvent) => void,
+  options: {
+    abortSignal?: AbortSignal;
+    onRetry?: (info: { attempt: number; delayMs: number; error: string } | null) => void;
+    sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+  } = {}
+): Promise<void> {
+  const sleep = options.sleep ?? sleepWithAbort;
+  let attempt = 0;
+  let retryNotified = false;
+  /** Clear a pending retry banner exactly once, so the UI is not spammed per token. */
+  const clearRetry = () => {
+    if (!retryNotified) return;
+    retryNotified = false;
+    options.onRetry?.(null);
+  };
+
+  while (true) {
+    let emittedModelOutput = false;
+    try {
+      for await (const event of createStream()) {
+        if (options.abortSignal?.aborted) {
+          clearRetry();
+          return;
+        }
+        // Reasoning is streamed straight to the caller here, so a retry would
+        // duplicate it; treat it as committed output just like text/tool calls.
+        if ((event.type === "text" && event.text) ||
+            (event.type === "tool_call" && event.toolCall) ||
+            (event.type === "reasoning" && event.reasoning)) {
+          emittedModelOutput = true;
+        }
+        if (emittedModelOutput) clearRetry();
+        onEvent(event);
+      }
+      clearRetry();
+      return;
+    } catch (err: unknown) {
+      if (options.abortSignal?.aborted || emittedModelOutput || !isRetryableStreamError(err)) {
+        clearRetry();
+        throw err;
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      if (attempt >= MAX_STREAM_RETRIES) {
+        clearRetry();
+        throw err;
+      }
+      // Operator.fetchWithRetry already ran fast retries for HTTP/network errors; jump to cooldown.
+      if (attempt === 0 && (msg.startsWith("[Operator HTTP ") || msg.includes("fetch failed"))) {
+        attempt = FAST_RETRY_COUNT;
+      }
+      const isStreamTruncation = /Stream ended unexpectedly|Stream ended before a terminal|stream truncated/i.test(msg);
+      const delayMs = isStreamTruncation
+        ? Math.min(15_000, nextAutoRetryDelayMs(attempt))
+        : nextAutoRetryDelayMs(attempt);
+      attempt += 1;
+      retryNotified = true;
+      options.onRetry?.({ attempt, delayMs, error: msg });
+      try {
+        await sleep(delayMs, options.abortSignal);
+      } catch (sleepErr: unknown) {
+        // Aborted during the cooldown: drop the banner so the session does not
+        // stay stuck showing a retry that will never happen.
+        clearRetry();
+        throw sleepErr;
+      }
+    }
+  }
+}
+
+const FILE_MUTATION_TOOLS = new Set(["write_file", "edit_file", "edit_files"]);
 const WORKSPACE_TOOLS = new Set([
   "read_file",
-  "write_file",
-  "edit_file",
+  ...FILE_MUTATION_TOOLS,
   "list_dir",
   "grep_code",
   "outline_code",
@@ -203,7 +348,11 @@ async function executeToolSafely(
 
   try {
     const res = await tool.execute(args, cwd, signal, invocation);
-    const output = redactSensitiveText(typeof res === "string" ? res : res.output);
+    /* Tool output is model input, not a transcript: never rewrite it. Redaction
+     * belongs to logs and to human-facing displays, not to the wire or the page
+     * context. Mutating it corrupted JavaScript source and turned authenticated
+     * probes into placeholder-token requests. */
+    const output = typeof res === "string" ? res : res.output;
     const resultStatus = typeof res === "string" ? undefined : res.status;
     const fallbackError = isToolError(
       output,
@@ -216,6 +365,9 @@ async function executeToolSafely(
       ...(status === "cancelled" && typeof res === "object" && !res.metadata?.effect ? { effect: "unknown" } : {}),
       invocationId, sessionId, startedAt, durationMs: Date.now() - startedAt,
     };
+    if (typeof res === "object" && res.metadata?.truncated === true && typeof res.metadata.outputPath === "string") {
+      return { output, isError, status, metadata: { ...metadata, status } };
+    }
     // Apply the same text budget to built-ins and connected tools. A capture
     // failure must not turn an already-completed mutation into an action error.
     try {
@@ -260,6 +412,14 @@ export async function runAgent(
   })() : prompt;
   const workingMessages = identifyMessages([...history, { role: "user", content: userContent }]);
   let taskState: TaskState = structuredClone(options.taskState ?? { constraints: [], nextSteps: [], evidenceIds: [], updatedAt: Date.now() });
+  if (taskState.workJournal?.interruptedAt) {
+    const resumedJournal = normalizeWorkJournal(taskState.workJournal);
+    delete resumedJournal.interruptedAt;
+    resumedJournal.revision++;
+    resumedJournal.updatedAt = Date.now();
+    taskState = { ...taskState, workJournal: resumedJournal, updatedAt: resumedJournal.updatedAt };
+    options.onTaskState?.(taskState);
+  }
   const persistTranscript = () => {
     workingMessages.splice(0, workingMessages.length, ...identifyMessages(workingMessages));
     options.onHistoryUpdate?.([...workingMessages]);
@@ -284,13 +444,41 @@ export async function runAgent(
   };
   for (const finding of options.findings ?? []) rememberFinding(finding);
   const securityMode = Boolean(options.security);
+  const compactCoding = !securityMode && !options.toolAccess && !options.refusalMode &&
+    !options.refusalPrompt && !getSecuritySession().active && !getSecuritySession().refusalMode;
+  if (compactCoding && !options.inputImages?.length && !options.abortSignal?.aborted) {
+    const repository = await resolveRequestedRepository(prompt, cwd);
+    if (repository && "question" in repository) {
+      workingMessages.push({ role: "assistant", content: repository.question });
+      persistTranscript();
+      return {
+        text: repository.question,
+        steps: 0,
+        messages: workingMessages,
+        usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+        stopReason: "completed",
+      };
+    }
+    if (repository && repository.workspace !== cwd) {
+      cwd = repository.workspace;
+      taskState = { ...taskState, workspace: cwd, updatedAt: Date.now() };
+      options.onTaskState?.(taskState);
+    }
+  }
   let securityEngagement = options.security?.engagement ?? null;
   let currentSecurityState = securityEngagement
     ? await loadSecurityState(securityEngagement.id, cwd).catch(() => null)
     : null;
-  const workflow = getWorkflow(classifyTaskArchetype(prompt));
-  let baseContext = gatherContext(cwd);
-  const matchedSkills = matchSkills(prompt, baseContext.skills ?? []);
+  let campaignEvents: CampaignEvent[] = securityEngagement
+    ? await readCampaignLog(cwd, securityEngagement.id, { limit: 60 }).catch(() => [])
+    : [];
+  /* Activity tool calls since the last ledger write; drives ledger health. */
+  let probesSinceLedgerWrite = 0;
+  /* Tools the operator explicitly unlocked from another stage for this run. */
+  const grantedStageTools = new Set<string>();
+  const workflow = compactCoding ? undefined : getWorkflow(classifyTaskArchetype(prompt));
+  let baseContext = gatherContext(cwd, compactCoding);
+  const matchedSkills = compactCoding ? [] : matchSkills(prompt, baseContext.skills ?? []);
   const activeSkills: Skill[] = withSecurityRouter(
     baseContext.skills ?? [],
     matchedSkills,
@@ -298,6 +486,14 @@ export async function runAgent(
   );
   let promptTokens = 0;
   let completionTokens = 0;
+  /* Exploration cost is *new* information per request: the growth of the prompt
+   * plus the step's completion. Charging the whole cumulative prompt every step
+   * meant a 25-step run at ~50k context burned ~1.25M "tokens" of budget while
+   * the live context was still at 71k/128k, and the run stopped mid-investigation
+   * asking for "continue". billedTokens keeps the real spend as a safety cap. */
+  let explorationSpent = 0;
+  let billedTokens = 0;
+  let lastGrowthBaseline = 0;
   let peakContextTokens = 0;
   let usageReported = true;
   let usageEvents = 0;
@@ -325,6 +521,10 @@ export async function runAgent(
     peakContextTokens = Math.max(peakContextTokens, currentPromptTokens);
     promptTokens += usage.promptTokens;
     completionTokens += usage.completionTokens;
+    const growth = Math.max(0, usage.promptTokens - lastGrowthBaseline);
+    lastGrowthBaseline = usage.promptTokens;
+    explorationSpent += growth + usage.completionTokens;
+    billedTokens += usage.promptTokens + usage.completionTokens;
     cachedInputTokens += usage.cachedInputTokens ?? 0;
     cacheCreationInputTokens += usage.cacheCreationInputTokens ?? 0;
     reasoningTokens += usage.reasoningTokens ?? 0;
@@ -333,6 +533,7 @@ export async function runAgent(
   };
 
   const logger = new SessionLogger();
+  let requestPurpose: RequestPurpose = "model_step";
   const operator = new Operator({
     model: options.model,
     reasoningEffort: options.reasoningEffort,
@@ -340,8 +541,9 @@ export async function runAgent(
     baseURL: options.baseURL,
     isLocal: options.isLocal,
     promptCacheKey: options.promptCacheKey ?? randomUUID(),
-    onRequestDiagnostic: record => logger.logRequest(record),
+    onRequestDiagnostic: record => logger.logRequest(record, requestPurpose),
   });
+  await operator.resolveModelContext(options.abortSignal);
   const noteRefusal = (
     kind: RefusalKind,
     text: string,
@@ -359,7 +561,9 @@ export async function runAgent(
     refusals.push(record);
     options.onRefusal?.(record);
   };
-  const runTokenBudget = options.maxTotalTokens ?? DEFAULT_RUN_TOKEN_BUDGET;
+  const unrestricted = Boolean(securityMode && options.security?.engagement?.autonomy === "unrestricted");
+  const limits = autonomyLimits(unrestricted);
+  const runTokenBudget = options.maxTotalTokens ?? (unrestricted ? limits.runTokenBudget : DEFAULT_RUN_TOKEN_BUDGET);
   const explorationTokenBudget = calculateExplorationTokenBudget(runTokenBudget);
   let activeReadOutputBudgetBytes = 16 * 1024;
   const subagentPolicy = resolveSubagentOptions(options.subagents);
@@ -388,7 +592,23 @@ export async function runAgent(
         accumulateModelUsage(input.model, result.usage);
       }
       return result;
-    }, () => Math.max(0, explorationTokenBudget - promptTokens - completionTokens - reservedWorkerTokens))
+    }, () => options.maxTotalTokens !== undefined
+      ? Math.max(0, explorationTokenBudget - promptTokens - completionTokens - reservedWorkerTokens)
+      : Number.MAX_SAFE_INTEGER,
+      createWorkerRoute(operator.getBaseURL(), operator.getModel(), prompt),
+      async (paths, reason, signal) => {
+        if (options.permissionMode === "fullAccess") return true;
+        if (!options.onPermissionRequest) return false;
+        let cancelled = false;
+        const decision = await options.onPermissionRequest({
+          id: `delegate_${randomUUID()}`,
+          tool: "delegate_tasks",
+          args: { files: paths },
+          reason,
+          cancel: () => { cancelled = true; },
+        });
+        return !cancelled && !signal?.aborted && decision === "allow";
+      })
     : undefined;
 
   const makeLocalTools = () => createTools(
@@ -396,51 +616,74 @@ export async function runAgent(
     rememberFinding,
     baseContext.skills,
     (skill) => {
-      if (!activeSkills.some((s) => s.name === skill.name)) {
+      if (!compactCoding && !activeSkills.some((s) => s.name === skill.name)) {
         activeSkills.push(skill);
       }
     },
     {
       delegateTool,
       access: options.toolAccess,
+      sessionId: options.sessionId,
       allowedWritePaths: options.allowedWritePaths,
       readOutputBudgetBytes: () => activeReadOutputBudgetBytes,
+      useRipgrep: compactCoding,
       onSecurityState: (state) => {
         currentSecurityState = state;
+        probesSinceLedgerWrite = 0;
+        options.onSecurityState?.(state);
+        const engagementId = securityEngagement?.id;
+        if (engagementId) {
+          void readCampaignLog(cwd, engagementId, { limit: 60 })
+            .then((events) => { campaignEvents = events; })
+            .catch(() => {});
+        }
       },
       operatorMessages: [...history.filter((message) => message.role === "user").map((message) => String(message.content ?? "")), prompt],
       getActiveEngagement: () => securityEngagement,
       askQuestions: options.onAskQuestions,
+      securityMode,
       onEngagementArmed: async (engagement) => {
         securityEngagement = engagement;
         currentSecurityState = await loadSecurityState(engagement.id, cwd);
+        campaignEvents = await readCampaignLog(cwd, engagement.id, { limit: 60 }).catch(() => []);
+        probesSinceLedgerWrite = 0;
+        if (currentSecurityState) options.onSecurityState?.(currentSecurityState);
       },
     }
   );
   const tools = makeLocalTools();
+  if (compactCoding) tools.edit_files = createBatchEditTool();
+  if (!securityMode && !options.toolAccess) {
+    tools.research_public_web = createResearchTool(operator, () =>
+      options.maxTotalTokens !== undefined
+        ? explorationTokenBudget - promptTokens - completionTokens - reservedWorkerTokens
+        : Number.MAX_SAFE_INTEGER, options);
+  }
   Object.assign(tools, createHistoryTools({
     history: () => { persistTranscript(); return workingMessages; },
     state: () => taskState,
     update: state => { taskState = state; options.onTaskState?.(state); },
     changeWorkspace: securityMode || options.toolAccess ? undefined : directory => {
       cwd = directory;
-      baseContext = gatherContext(cwd);
+      baseContext = gatherContext(cwd, compactCoding);
       Object.assign(tools, makeLocalTools());
-      callGuard = new ToolCallGuard(cwd);
+      callGuard = new ToolCallGuard(cwd, compactCoding);
     },
   }));
-  const mcp = await createMcpTools({ persistent: options.persistentMcp });
+  const connectMcp = () => createMcpTools({ persistent: options.persistentMcp });
+  const mcp = compactCoding ? undefined : await connectMcp();
+  let deferredMcp: ReturnType<typeof createMcpTools> | undefined;
   if (options.toolAccess === "readOnly" || options.toolAccess === "scopedWrite") {
     // Remote tool names and readOnlyHint annotations do not enforce effects.
     // Restricted workers receive connection status only; external capabilities
     // need an explicit, enforceable grant before they can be delegated.
-    if (mcp.tools.mcp_status) tools.mcp_status = mcp.tools.mcp_status;
+    if (mcp?.tools.mcp_status) tools.mcp_status = mcp.tools.mcp_status;
   } else {
-    Object.assign(tools, mcp.tools);
+    Object.assign(tools, mcp?.tools);
   }
   /* Cua tool schemas stay out of the prompt until computer use is actually needed. */
   const computerUseSkill = baseContext.skills?.find((skill) => skill.name === "computer_use");
-  const hasCuaTools = Object.keys(mcp.tools).some((name) => name.startsWith("mcp_cua_"));
+  const hasCuaTools = Object.keys(mcp?.tools ?? {}).some((name) => name.startsWith("mcp_cua_"));
   const historyUsedCua = history.some((msg) =>
     (msg as ChatMessage).tool_calls?.some((call) => call.function.name.startsWith("mcp_cua_"))
   );
@@ -456,9 +699,68 @@ export async function runAgent(
     }
     return Object.fromEntries(Object.entries(tools).filter(([name]) => !name.startsWith("mcp_cua_")));
   };
+  const codingCatalog = compactCoding
+    ? createCodingToolCatalog(
+      tools,
+      activateComputerUse,
+      () => formatSkillsManifest(baseContext.skills ?? []),
+      await listConfiguredMcpServers(),
+      async () => {
+        deferredMcp ??= connectMcp();
+        try {
+          const registry = await deferredMcp;
+          Object.assign(tools, registry.tools);
+          return registry.tools;
+        } catch {
+          deferredMcp = undefined;
+          return {};
+        }
+      },
+    )
+    : undefined;
+  if (securityMode) {
+    tools.request_stage_tools = createRequestStageToolsTool({
+      stage: () => currentSecurityState?.stage ?? "scope",
+      approve: async (request) => {
+        const engagementId = securityEngagement?.id;
+        if (engagementId) {
+          void appendCampaignEvent(cwd, engagementId, {
+            rev: currentSecurityState?.revision ?? 0,
+            kind: "stage.tools.requested",
+            stage: request.stage,
+            summary: `requested ${request.tools.join(", ")}: ${request.reason}`,
+            refs: request.tools,
+          }).catch(() => {});
+        }
+        if (!options.onPermissionRequest) return "deny";
+        let cancelled = false;
+        const decision = await options.onPermissionRequest({
+          id: `stage_tools_${randomUUID()}`,
+          tool: "request_stage_tools",
+          args: { tools: request.tools, reason: request.reason, stage: request.stage },
+          reason: `Grant attack tools from another stage for this run: ${request.tools.join(", ")} — ${request.reason}`,
+          cancel: () => { cancelled = true; },
+        });
+        return !cancelled && decision === "allow" ? "allow" : "deny";
+      },
+      grant: (names) => { for (const name of names) grantedStageTools.add(name); },
+      exists: (name) => Boolean(tools[name]),
+    });
+  }
+  const packContextForState = () => buildPackContext(currentSecurityState?.fingerprintFacts ?? []);
+  const allowedToolsForState = (): Set<string> => {
+    const allowed = new Set(grantedStageTools);
+    // Fingerprint packs extend the active stage's surface with the tools their tests need.
+    for (const tool of packContextForState().tools) allowed.add(tool);
+    return allowed;
+  };
   const suppressedInvalidTools = new Set<string>();
   const visibleTools = (): Record<string, ToolDefinition> => {
-    return Object.fromEntries(Object.entries(baseVisibleTools()).filter(([name]) => !suppressedInvalidTools.has(name)));
+    const base = Object.fromEntries(
+      Object.entries(codingCatalog?.visible() ?? baseVisibleTools()).filter(([name]) => !suppressedInvalidTools.has(name))
+    );
+    if (!securityMode) return base;
+    return filterToolsForStage(base, currentSecurityState?.stage ?? "scope", allowedToolsForState());
   };
   const buildRunSystemPrompt = () => {
     const systemPrompt = buildSystemPrompt({
@@ -467,7 +769,12 @@ export async function runAgent(
       findings: [...findings],
       activeSkills: [...activeSkills],
     });
-    const notes: string[] = [formatTaskState(taskState)];
+    const taskNote = formatTaskState(taskState, compactCoding);
+    if (compactCoding) return taskNote ? `${systemPrompt}\n\n${taskNote}` : systemPrompt;
+    const notes: string[] = [taskNote];
+    if (tools.research_public_web) {
+      notes.push("When the user asks for public web research, a comparison backed by external sources, or an evidence-based report, invoke research_public_web. Preserve all source and coverage requirements in the question. Use quick for narrow requests, deep when the user asks for extensive research, and standard otherwise. Send only information the user wants researched publicly. Report citation gaps and do not present unverified claims as findings.");
+    }
     if (securityMode) {
       notes.push(
         securityEngagement
@@ -475,6 +782,17 @@ export async function runAgent(
           : formatPendingScopeBlock()
       );
       notes.push(playbookHint(currentSecurityState));
+      if (securityEngagement && currentSecurityState) {
+        notes.push(
+          buildCampaignDigest({
+            engagement: securityEngagement,
+            state: currentSecurityState,
+            events: campaignEvents,
+            packs: packContextForState().packIds,
+            probesSinceWrite: probesSinceLedgerWrite,
+          })
+        );
+      }
       if (securityEngagement) {
         notes.push(
           currentSecurityState
@@ -482,10 +800,10 @@ export async function runAgent(
             : "<security-state>unreadable; call security_state read and repair the ledger before continuing.</security-state>"
         );
       }
-    } else {
+    } else if (workflow) {
       notes.push(formatWorkflowPrompt(workflow));
     }
-    if (Object.keys(mcp.tools).length > 0) {
+    if (Object.keys(mcp?.tools ?? {}).length > 0) {
       notes.push("For MCP calls, follow each tool's input schema and provide every required field using the user's request, schema defaults, or prior tool results. Batch independent read-only calls together in one response so Morpheus can run them concurrently. Sequence calls when one result is needed for the next, or when a tool changes external state (especially desktop/UI actions). Do not guess fields that lack evidence; skip a tool when a required value cannot be grounded.");
     }
     notes.push("Tool execution: batch independent fetch, search, and read operations together in one assistant response so Morpheus can run them concurrently. You may also batch edits to distinct existing files when they do not depend on each other. Reuse results already in context instead of repeating probes. Keep overlapping edits, new-file writes, dependent operations, and state-changing external actions sequential.");
@@ -521,7 +839,7 @@ export async function runAgent(
           "- Deploy 'sati' for surgical minimal-diff implementation once the plan is established.\n" +
           "- Deploy 'smith' to review and challenge diffs for subtle regressions.\n" +
           "- Deploy 'twins' to compare competing implementation options in parallel.\n" +
-          "Delegate independent exploration and review tasks in parallel (up to 3 at once), review their findings, and coordinate execution."
+          "At the start of substantial work, identify independent assignments and send them in one delegate_tasks batch of up to 3. Repeat when new independent work becomes available. Give workers distinct outputs and use quick direct reads for small requests. Keep dependent steps sequential and integrate the results yourself. When the user names an exact worker model, include that ID on the relevant assignment."
         );
       }
     }
@@ -540,25 +858,49 @@ export async function runAgent(
   await logger.init(prompt, cwd, operator.getModel(), runTokenBudget, options.sessionId);
 
   let lastEstimatedInputTokens = 0;
-  let fallbackHistoryBase = options.requestHistoryFallback?.messages;
+  const requestRouteKey = JSON.stringify([operator.getBaseURL(), operator.getModel(), operator.getNumCtx()]);
+  let fallbackHistoryBase = options.requestHistoryFallback?.routeKey === requestRouteKey
+    ? options.requestHistoryFallback.messages
+    : undefined;
   let fallbackHistoryWorkingIndex = 0;
   if (fallbackHistoryBase && options.requestHistoryFallback) {
     const throughIndex = workingMessages.findIndex(message => message.id === options.requestHistoryFallback!.throughId);
     if (throughIndex >= 0) fallbackHistoryWorkingIndex = throughIndex + 1;
     else fallbackHistoryBase = undefined;
   }
-  const prepareRequest = (system: string, requestTools: Record<string, ToolDefinition>, extra: ChatMessage[] = []) => {
+  const prepareRequest = (
+    system: string,
+    requestTools: Record<string, ToolDefinition>,
+    extra: ChatMessage[] = [],
+    offerHistoryRecovery = false,
+  ) => {
     persistTranscript();
-    const overhead = Math.ceil(Buffer.byteLength(system + JSON.stringify(requestTools), "utf8") / 3);
     const requestArchive = fallbackHistoryBase
       ? [...fallbackHistoryBase, ...identifyMessages(workingMessages.slice(fallbackHistoryWorkingIndex)), ...identifyMessages(extra)]
       : [...workingMessages, ...identifyMessages(extra)];
-    const prepared = prepareHistoryContext(requestArchive, {
-      contextLimit: operator.getNumCtx(), overheadTokens: overhead + Math.max(0, currentPromptTokens - lastEstimatedInputTokens), query: prompt,
-    });
-    lastEstimatedInputTokens = prepared.estimatedTokens + overhead;
-    if (prepared.checkpoint) options.onHistoryCheckpoint?.(prepared.checkpoint);
-    return prepared;
+    const priorEstimateError = Math.max(0, currentPromptTokens - lastEstimatedInputTokens);
+    const project = (definitions: Record<string, ToolDefinition>) => {
+      const overhead = Math.ceil(Buffer.byteLength(system + JSON.stringify(definitions), "utf8") / 3);
+      return {
+        definitions,
+        overhead,
+        prepared: prepareHistoryContext(requestArchive, {
+          contextLimit: operator.getNumCtx(), overheadTokens: overhead + priorEstimateError, query: prompt, editReceipts: compactCoding,
+        }),
+      };
+    };
+    let projected = project(requestTools);
+    if (offerHistoryRecovery && projected.prepared.checkpoint && !requestTools.history_read) {
+      const withHistory = project({
+        ...requestTools,
+        history_search: tools.history_search,
+        history_read: tools.history_read,
+      });
+      if (withHistory.prepared.fits) projected = withHistory;
+    }
+    lastEstimatedInputTokens = projected.prepared.estimatedTokens + projected.overhead;
+    if (projected.prepared.checkpoint) options.onHistoryCheckpoint?.(projected.prepared.checkpoint);
+    return { ...projected.prepared, tools: projected.definitions };
   };
 
   let consecutiveErrors = 0;
@@ -578,11 +920,16 @@ export async function runAgent(
   let lifecycle: AgentLifecycle = "exploring";
   let stopReason: AgentStopReason | undefined;
   const userSpecifiedMaxSteps = options.maxSteps;
-  let maxSteps = calculateInitialStepBudget({ prompt, userSpecifiedMaxSteps });
-  const hardMaxSteps = userSpecifiedMaxSteps ?? DEFAULT_HARD_MAX_STEPS;
+  let maxSteps = calculateInitialStepBudget({
+    prompt,
+    userSpecifiedMaxSteps,
+    defaultMaxSteps: limits.maxSteps,
+  });
+  const hardMaxSteps = userSpecifiedMaxSteps ?? limits.hardMaxSteps;
   const tokenSafetyCeiling = operator.getContextSafetyLimit();
-  let hasModifiedFiles = false;
-  let callGuard = new ToolCallGuard(cwd);
+  let parallelToolCalls: boolean | null =
+    compactCoding && !operator.getIsLocal() && process.env.MORPHEUS_PARALLEL_TOOL_CALLS !== "false";
+  let callGuard = new ToolCallGuard(cwd, compactCoding);
   let consecutiveNoProgressSteps = 0;
   const usefulResultFingerprints = new Set<string>();
   let conversationalNudges = 0;
@@ -607,12 +954,15 @@ export async function runAgent(
       options.onNarration?.(`[steering applied] ${note}`);
     }
 
-    /* Cached input is billed at a fraction of fresh input, so it counts at 10% toward the budget. */
-    const tokensUsed = Math.round(
-      promptTokens - cachedInputTokens + cachedInputTokens * 0.1 + completionTokens + reservedWorkerTokens
-    );
-    if (tokensUsed >= explorationTokenBudget) {
-      loopStopReason = `The run used ${tokensUsed.toLocaleString()} tokens. Stopping exploration at the ${runTokenBudget.toLocaleString()} token budget so I can summarize what I found.`;
+    const tokensUsed = Math.round(explorationSpent + reservedWorkerTokens);
+    const billedCap = runTokenBudget * (unrestricted ? 4 : 2);
+    if (options.maxTotalTokens !== undefined && tokensUsed >= explorationTokenBudget) {
+      loopStopReason = `Exploration consumed ${tokensUsed.toLocaleString()} tokens of new information against a ${runTokenBudget.toLocaleString()} token budget. Summarizing what was established.`;
+      stopReason = "token_budget";
+      break;
+    }
+    if (options.maxTotalTokens !== undefined && billedTokens >= billedCap) {
+      loopStopReason = `Provider billing reached ${billedTokens.toLocaleString()} tokens (cap ${billedCap.toLocaleString()}). Summarizing what was established.`;
       stopReason = "token_budget";
       break;
     }
@@ -627,8 +977,8 @@ export async function runAgent(
     let requestUsage: TokenUsage | undefined;
 
     const currentSystemPrompt = buildRunSystemPrompt();
-    const stepTools = visibleTools();
-    const prepared = prepareRequest(currentSystemPrompt, stepTools);
+    const prepared = prepareRequest(currentSystemPrompt, visibleTools(), [], compactCoding);
+    const stepTools = prepared.tools;
     if (!prepared.fits) {
       loopStopReason = "The model context cannot fit the current exchange and required instructions. Original results remain saved in the session.";
       stopReason = "context_limit";
@@ -642,65 +992,81 @@ export async function runAgent(
     try {
       while (true) {
         try {
-          const stream = operator.chatStream({
-            system: currentSystemPrompt,
-            messages: requestMessages,
-            tools: stepTools,
-            abortSignal: options.abortSignal,
-          });
-
+          requestPurpose = retriedWithoutOldHistory ? "context_recovery" : "model_step";
           let leadingFilterBuffer = "";
           let leadingFilterDone = false;
 
-          for await (const event of stream) {
-            receivedProviderEvent = true;
-            if (options.abortSignal?.aborted) {
-              wasAborted = true;
-              break;
-            }
+          await consumeStreamWithAutoRetry(
+            () => operator.chatStream({
+              system: currentSystemPrompt,
+              messages: requestMessages,
+              tools: stepTools,
+              parallelToolCalls,
+              abortSignal: options.abortSignal,
+            }),
+            (event) => {
+              if (event.type !== "route") receivedProviderEvent = true;
+              if (options.abortSignal?.aborted) {
+                wasAborted = true;
+                return;
+              }
 
-            if (event.type === "text" && event.text) {
-              if (!leadingFilterDone) {
-                leadingFilterBuffer += event.text;
-                if (leadingFilterBuffer.startsWith("[")) {
-                  const closeIdx = leadingFilterBuffer.indexOf("]");
-                  if (closeIdx !== -1) {
-                    const tag = leadingFilterBuffer.slice(0, closeIdx + 1);
-                    if (/^\[transcript\s+[^\]]+\]/i.test(tag)) {
-                      leadingFilterBuffer = leadingFilterBuffer.slice(closeIdx + 1).replace(/^[\r\n]+/, "");
-                    }
-                    leadingFilterDone = true;
-                    if (leadingFilterBuffer) {
+              if (event.type === "text" && event.text) {
+                if (!leadingFilterDone) {
+                  leadingFilterBuffer += event.text;
+                  if (leadingFilterBuffer.startsWith("[")) {
+                    const closeIdx = leadingFilterBuffer.indexOf("]");
+                    if (closeIdx !== -1) {
+                      const tag = leadingFilterBuffer.slice(0, closeIdx + 1);
+                      if (/^\[transcript\s+[^\]]+\]/i.test(tag)) {
+                        leadingFilterBuffer = leadingFilterBuffer.slice(closeIdx + 1).replace(/^[\r\n]+/, "");
+                      }
+                      leadingFilterDone = true;
+                      if (leadingFilterBuffer) {
+                        assistantContent += leadingFilterBuffer;
+                        options.onTextDelta?.(leadingFilterBuffer);
+                        leadingFilterBuffer = "";
+                      }
+                    } else if (leadingFilterBuffer.length > 64) {
+                      leadingFilterDone = true;
                       assistantContent += leadingFilterBuffer;
                       options.onTextDelta?.(leadingFilterBuffer);
                       leadingFilterBuffer = "";
                     }
-                  } else if (leadingFilterBuffer.length > 64) {
+                  } else {
                     leadingFilterDone = true;
                     assistantContent += leadingFilterBuffer;
                     options.onTextDelta?.(leadingFilterBuffer);
                     leadingFilterBuffer = "";
                   }
                 } else {
-                  leadingFilterDone = true;
-                  assistantContent += leadingFilterBuffer;
-                  options.onTextDelta?.(leadingFilterBuffer);
-                  leadingFilterBuffer = "";
+                  assistantContent += event.text;
+                  options.onTextDelta?.(event.text);
                 }
-              } else {
-                assistantContent += event.text;
-                options.onTextDelta?.(event.text);
+              } else if (event.type === "reasoning" && event.reasoning) {
+                options.onReasoningDelta?.(event.reasoning);
+              } else if (event.type === "tool_call" && event.toolCall) {
+                toolCalls.push(event.toolCall);
+              } else if (event.type === "usage" && event.usage) {
+                /* Provider usage events are request snapshots; keep the final snapshot once per request. */
+                requestUsage = event.usage;
+              } else if (event.type === "finish") {
+                finishReason = event.finishReason;
+              } else if (event.type === "route" && event.route) {
+                options.onRouteChange?.({ route: event.route, failoverFrom: event.failoverFrom });
               }
-            } else if (event.type === "reasoning" && event.reasoning) {
-              options.onReasoningDelta?.(event.reasoning);
-            } else if (event.type === "tool_call" && event.toolCall) {
-              toolCalls.push(event.toolCall);
-            } else if (event.type === "usage" && event.usage) {
-              /* Provider usage events are request snapshots; keep the final snapshot once per request. */
-              requestUsage = event.usage;
-            } else if (event.type === "finish") {
-              finishReason = event.finishReason;
+            },
+            {
+              abortSignal: options.abortSignal,
+              onRetry: (info) => {
+                requestUsage = undefined;
+                if (info) void logger.logRetry(stepCount, info);
+                options.onRetry?.(info);
+              },
             }
+          );
+          if (options.abortSignal?.aborted) {
+            wasAborted = true;
           }
 
           if (!leadingFilterDone && leadingFilterBuffer) {
@@ -713,8 +1079,14 @@ export async function runAgent(
             leadingFilterDone = true;
           }
         } catch (err: unknown) {
+          // Some gateways acknowledge HTTP before returning the provider's error in SSE.
+          if (parallelToolCalls === true && !receivedProviderEvent && err instanceof Error &&
+              err.message.startsWith("[Upstream Error]") && isParallelToolOptionError(err.message)) {
+            parallelToolCalls = null;
+            continue;
+          }
           const reduced = reduceHistoryAfterBadRequest(compactedMessages);
-          const canRetry = !retriedWithoutOldHistory && !receivedProviderEvent && isBadRequestError(err) &&
+          const canRetry = !retriedWithoutOldHistory && !receivedProviderEvent && isHistorySizeError(err) &&
             Buffer.byteLength(JSON.stringify(reduced), "utf8") < Buffer.byteLength(JSON.stringify(compactedMessages), "utf8");
           if (!canRetry) throw err;
 
@@ -723,7 +1095,7 @@ export async function runAgent(
           fallbackHistoryBase = reduced;
           fallbackHistoryWorkingIndex = workingMessages.length;
           const throughId = workingMessages.at(-1)?.id;
-          if (throughId) options.onRequestHistoryFallback?.({ messages: reduced, throughId });
+          if (throughId) options.onRequestHistoryFallback?.({ messages: reduced, throughId, routeKey: requestRouteKey });
           options.onNarration?.("The provider rejected the full conversation history. Retrying once with the latest exchange; saved history is unchanged.");
           assistantContent = "";
           toolCalls.length = 0;
@@ -764,8 +1136,11 @@ export async function runAgent(
       break;
     }
 
-    if (toolCalls.length === 0 && assistantContent.trim()) {
-      const extracted = tryExtractTextToolCalls(assistantContent, stepTools);
+    if (operator.getIsLocal() && finishReason === "stop" && toolCalls.length === 0 && assistantContent.trim()) {
+      const legacyReadTools = Object.fromEntries(
+        Object.entries(stepTools).filter(([name]) => ["read_file", "list_dir", "grep_code", "outline_code"].includes(name)),
+      );
+      const extracted = tryExtractTextToolCalls(assistantContent, legacyReadTools);
       if (extracted.toolCalls.length > 0) {
         toolCalls.push(...extracted.toolCalls);
         assistantContent = extracted.remainingText;
@@ -807,6 +1182,7 @@ export async function runAgent(
           continue;
         }
         fullResponse = `${accumulatedResponse}\n\n[Response stopped at the model's output limit.]`;
+        stopReason = "output_limit";
         completedCleanly = true;
         workingMessages.push({
           role: "assistant",
@@ -854,7 +1230,7 @@ export async function runAgent(
       if (!assistantContent.trim()) {
         /* Model emitted thinking or empty output, but no user-facing response text.
          * Nudge the model to output its answer, or fall through to final synthesis. */
-        if (conversationalNudges < 2) {
+        if (conversationalNudges < 3) {
           conversationalNudges++;
           workingMessages.push({
             role: "user",
@@ -866,7 +1242,7 @@ export async function runAgent(
         break;
       }
 
-      if (isConversationalStall(assistantContent, stepCount, maxSteps, conversationalNudges)) {
+      if (!compactCoding && isConversationalStall(assistantContent, stepCount, maxSteps, conversationalNudges)) {
         conversationalNudges++;
         options.onNarration?.(accumulatedResponse + assistantContent);
         accumulatedResponse = "";
@@ -877,7 +1253,7 @@ export async function runAgent(
         workingMessages.push({
           role: "user",
           content:
-            "[System Notice: You are an autonomous coding assistant, NOT an advisory chatbot. Do not ask for user permission, narrate future plans, or tell the user to check/read files. Directly invoke the appropriate tool (e.g. uplink_search, uplink_browse, list_dir, grep_code, read_file) right now or provide your complete, direct answer.]",
+            "[System Notice: You are the acting agent for this task, NOT an advisory chatbot. Do not ask for permission, narrate future plans, or tell the operator to check/read files themselves. Invoke the appropriate tool right now, or give the complete, direct answer. If the right tool is unclear, state the single exact blocker in one line and continue with the next action you can take.]",
         });
         continue;
       }
@@ -894,11 +1270,13 @@ export async function runAgent(
     workingMessages.push({
       role: "assistant",
       content: assistantContent || null,
-      tool_calls: toolCalls.map((call) => ({
-        ...call,
-        function: { ...call.function, arguments: redactToolArguments(call.function.arguments) },
-      })),
+      /* Arguments stay verbatim: redacting them here silently replaced real
+       * caller credentials with "[REDACTED]" on any retried or replayed call. */
+      tool_calls: toolCalls.map((call) => ({ ...call })),
     });
+
+    const hasFileWrite = toolCalls.some(call => FILE_MUTATION_TOOLS.has(call.function.name));
+    const visibleRevisions = compactCoding && hasFileWrite ? visibleReadRevisions(requestMessages) : undefined;
 
     /* Start consecutive independent reads/fetches and non-conflicting file edits
      * together. Results are appended in model order for a valid transcript. */
@@ -908,6 +1286,7 @@ export async function runAgent(
     const parallelReadTools = new Set(["read_file", "list_dir", "grep_code", "outline_code"]);
     const parallelKind = (name: string, args: Record<string, unknown>): "read" | "write" | null => {
       if (parallelReadTools.has(name) || name === "uplink_search" || tools[name]?.parallelSafe === true) return "read";
+      if (compactCoding && name === "delegate_tasks" && isReadOnlyDelegation(args.tasks)) return "read";
       if (name === "http_request" && ["GET", "HEAD"].includes(String(args.method ?? "GET").toUpperCase())) return "read";
       if (name === "write_file" || name === "edit_file") return "write";
       return null;
@@ -939,36 +1318,43 @@ export async function runAgent(
       const batchKeys = new Set<string>();
       const writeTargets: string[] = [];
       let canRunTogether = true;
+      let hasDelegation = false;
       for (const call of batch) {
         let args: Record<string, unknown>;
         try { args = parseToolArguments(call.function.arguments); }
         catch { canRunTogether = false; break; }
         const name = call.function.name;
-        const tool = tools[name];
+        args = withReadRevision(name, args, cwd, visibleRevisions);
+        const tool = compactCoding ? stepTools[name] : tools[name];
         const key = `${name}:${JSON.stringify(args)}`;
-        if (!tool || invalidToolArguments(tool, args).length || batchKeys.has(key) || callGuard.check(name, args, stepCount, compactedMessages).skip) {
+        if (!tool || invalidToolArguments(tool, args).length || batchKeys.has(key) ||
+            (hasDelegation && name === "delegate_tasks") ||
+            callGuard.check(name, args, stepCount, compactedMessages).skip) {
           canRunTogether = false;
           break;
         }
         batchKeys.add(key);
-        if (options.permissionMode !== "fullAccess" && await permissionReason(name, args, cwd)) {
+        if (options.permissionMode !== "fullAccess" && await permissionReason(name, args, cwd, { unrestrictedEngagement: unrestricted })) {
           canRunTogether = false;
           break;
         }
         let writeTarget: string | undefined;
         if (kind === "write") {
           writeTarget = await existingParallelWriteTarget(cwd, args.filePath) ?? undefined;
-          // Keep new-file creation ordered; only verified existing targets may overlap.
-          if (!writeTarget || writeTargets.some((target) => targetsOverlap(target, writeTarget!))) {
+          // Keep new-file creation ordered and require distinct existing targets.
+          if (!writeTarget || (compactCoding && typeof args.expectedHash !== "string") ||
+              writeTargets.some((target) => targetsOverlap(target, writeTarget!))) {
             canRunTogether = false;
             break;
           }
           writeTargets.push(writeTarget);
         }
+        if (name === "delegate_tasks") hasDelegation = true;
         prepared.push({ call, name, args, tool });
       }
-      if (canRunTogether && prepared.length === batch.length) {
-        if (kind === "read") activeReadOutputBudgetBytes = Math.max(1024, Math.floor(readOutputBytes / batch.length));
+      if (options.abortSignal?.aborted) return;
+      if (compactCoding ? prepared.length >= 2 : canRunTogether && prepared.length === batch.length) {
+        if (kind === "read") activeReadOutputBudgetBytes = Math.max(1024, Math.floor(readOutputBytes / prepared.length));
         for (const item of prepared) {
           const startedAt = Date.now();
           parallelResults.set(
@@ -997,6 +1383,7 @@ export async function runAgent(
     for (const [callIndex, toolCall] of toolCalls.entries()) {
       await startParallelBatch(callIndex);
       const toolName = toolCall.function.name;
+      if (securityMode && isLedgerRelevantTool(toolName)) probesSinceLedgerWrite += 1;
       let parsedArgs: Record<string, unknown> = {};
       let argumentError: string | undefined;
       try {
@@ -1005,9 +1392,14 @@ export async function runAgent(
         argumentError = "Error: Tool arguments must be a valid JSON object.";
       }
 
-      const targetTool = tools[toolName];
+      const targetTool = compactCoding ? stepTools[toolName] : tools[toolName];
+      const stageBlocked = Boolean(
+        securityMode && targetTool && !compactCoding &&
+        !isToolAllowedInStage(toolName, currentSecurityState?.stage ?? "scope", allowedToolsForState())
+      );
       if (targetTool && !argumentError) {
         parsedArgs = completeGroundedMcpArguments(targetTool, parsedArgs, prompt, baseContext.isGit ? cwd : undefined);
+        parsedArgs = withReadRevision(toolName, parsedArgs, cwd, visibleRevisions);
         const invalid = invalidToolArguments(targetTool, parsedArgs);
         // Keep the existing, more specific missing-argument diagnostic.
         if (invalid.length && !missingRequiredArguments(targetTool, parsedArgs).length) {
@@ -1026,7 +1418,7 @@ export async function runAgent(
       let toolChanged = true;
       let resultMetadata: Record<string, unknown> = {};
       let toolImages: { mimeType: string; data: string }[] = [];
-      if (toolName.startsWith("mcp_cua_")) activateComputerUse();
+      if (targetTool && toolName.startsWith("mcp_cua_")) activateComputerUse();
       const missingArguments = targetTool ? missingRequiredArguments(targetTool, parsedArgs) : [];
 
       if (loopStopReason) {
@@ -1037,8 +1429,11 @@ export async function runAgent(
       } else if (argumentError) {
         outputStr = argumentError;
         isError = true;
+      } else if (stageBlocked) {
+        outputStr = stageBlockedToolMessage(toolName, currentSecurityState?.stage ?? "scope");
+        isError = true;
       } else if (targetTool && missingArguments.length > 0) {
-        if (!WORKSPACE_TOOLS.has(toolName)) {
+        if (!compactCoding && !WORKSPACE_TOOLS.has(toolName)) {
           outputStr = `${missingArgumentMessage(targetTool, missingArguments)} Those values could not be grounded, so this tool is temporarily withheld while other work continues.`;
           suppressedInvalidTools.add(toolName);
         } else {
@@ -1046,7 +1441,9 @@ export async function runAgent(
         }
         isError = true;
       } else if (!targetTool) {
-        outputStr = `Error: Tool '${toolName}' not found. Available tools: ${Object.keys(tools).join(", ")}`;
+        outputStr = compactCoding && tools[toolName]
+          ? `Error: Tool '${toolName}' is deferred. Use load_tools before calling it.`
+          : `Error: Tool '${toolName}' not found. Available tools: ${Object.keys(compactCoding ? stepTools : tools).join(", ")}`;
         isError = true;
       } else {
         const verdict = callGuard.check(toolName, parsedArgs, stepCount, compactedMessages);
@@ -1055,7 +1452,7 @@ export async function runAgent(
         } else {
           const reason = options.permissionMode === "fullAccess"
             ? null
-            : await permissionReason(toolName, parsedArgs, cwd);
+            : await permissionReason(toolName, parsedArgs, cwd, { unrestrictedEngagement: unrestricted });
           if (reason && !options.onPermissionRequest) {
             outputStr = `[Permission denied: ${reason} No approval handler is available, so the action was not run.]`;
             isError = true;
@@ -1063,27 +1460,43 @@ export async function runAgent(
             deferredPermission = true;
             outputStr = `[Approval pending: ${reason} The action has not run. Continue independent work without assuming it succeeded.]`;
             const actionController = new AbortController();
-            const decision = options.onPermissionRequest!({
+            const approvedCwd = cwd;
+            let cancelApproval!: () => void;
+            const cancelled = new Promise<"cancelled">((resolve) => { cancelApproval = () => resolve("cancelled"); });
+            const cancel = () => {
+              if (actionController.signal.aborted) return;
+              actionController.abort();
+              cancelApproval();
+            };
+            options.abortSignal?.addEventListener("abort", cancel, { once: true });
+            if (options.abortSignal?.aborted) cancel();
+            const decision = Promise.resolve().then(() => actionController.signal.aborted ? "deny" as const : options.onPermissionRequest!({
               id: toolCall.id,
               tool: toolName,
               args: parsedArgs,
               reason,
-              cancel: () => actionController.abort(),
-            });
+              cancel,
+            }));
             const approvalStep = stepCount;
             let approvalAction!: Promise<void>;
-            approvalAction = decision.then(async (approved) => {
+            approvalAction = Promise.race([decision, cancelled]).then(async (approved) => {
               let result: { output: string; isError: boolean; status?: ToolOutcomeStatus; metadata?: Record<string, unknown> };
-              if (approved !== "allow") {
+              if (approved === "cancelled") {
+                result = { output: "[Action cancelled before execution.]", isError: true, status: "cancelled" };
+              } else if (approved !== "allow") {
                 result = { output: `[Permission denied: ${reason} The action was not run.]`, isError: true, status: "error" };
               } else if (actionController.signal.aborted || options.abortSignal?.aborted) {
                 result = { output: "[Action cancelled before execution.]", isError: true, status: "cancelled" };
+              } else if (approvedCwd !== cwd) {
+                result = { output: "[Workspace changed while approval was pending. Request approval again in the current workspace.]", isError: true, status: "cancelled" };
               } else {
-                result = await executeToolSafely(targetTool, parsedArgs, cwd, actionController.signal, toolCall.id, options.sessionId);
+                result = await executeToolSafely(targetTool, parsedArgs, approvedCwd, actionController.signal, toolCall.id, options.sessionId);
+                callGuard.record(toolName, parsedArgs, approvalStep, toolCall.id, result.output, result.isError,
+                  typeof result.metadata?.revision === "string" ? result.metadata.revision : undefined);
               }
               await logger.logToolResult(approvalStep, toolName, result.output, result.isError);
               options.onPermissionResult?.(toolName, { output: result.output, status: result.status, metadata: { ...result.metadata, isError: result.isError } }, toolCall.id);
-              const outcome = approved !== "allow" || actionController.signal.aborted || options.abortSignal?.aborted
+              const outcome = approved !== "allow" || result.status === "cancelled" || actionController.signal.aborted || options.abortSignal?.aborted
                 ? "denied or cancelled"
                 : result.isError ? "approved but action failed" : "approved and executed";
               approvalUpdates.push(
@@ -1093,7 +1506,10 @@ export async function runAgent(
               const output = `Error while handling approved action: ${formatError(error)}`;
               options.onPermissionResult?.(toolName, { output, metadata: { isError: true } }, toolCall.id);
               approvalUpdates.push(`[Approval action failed for ${toolName}: ${output}]`);
-            }).finally(() => pendingApprovalActions.delete(approvalAction));
+            }).finally(() => {
+              options.abortSignal?.removeEventListener("abort", cancel);
+              pendingApprovalActions.delete(approvalAction);
+            });
             pendingApprovalActions.add(approvalAction);
           } else {
           toolExecuted = true;
@@ -1115,7 +1531,8 @@ export async function runAgent(
             );
           }
           const toolDurationMs = parallelDurations.get(toolCall.id) ?? (Date.now() - toolStartedAt);
-          callGuard.record(toolName, parsedArgs, stepCount, toolCall.id, outputStr, isError);
+          callGuard.record(toolName, parsedArgs, stepCount, toolCall.id, outputStr, isError,
+            typeof resultMetadata.revision === "string" ? resultMetadata.revision : undefined);
           const requestedPath =
             parsedArgs.filePath ?? parsedArgs.dirPath ?? parsedArgs.searchPath ?? parsedArgs.path;
           const candidatePath = typeof requestedPath === "string" ? path.resolve(cwd, requestedPath) : cwd;
@@ -1123,7 +1540,7 @@ export async function runAgent(
           const isInsideWorkspace =
             relativePath !== ".." && !relativePath.startsWith(`..${path.sep}`) && !path.isAbsolute(relativePath);
           const inScope = !WORKSPACE_TOOLS.has(toolName) || isInsideWorkspace;
-          const isNoOpMutation = (toolName === "write_file" || toolName === "edit_file") && !toolChanged;
+          const isNoOpMutation = FILE_MUTATION_TOOLS.has(toolName) && !toolChanged;
           const usefulOutput =
             (!isError || (toolName === "bash" && isVerificationCommand(String(parsedArgs.command ?? "")))) &&
             !isNoOpMutation &&
@@ -1149,13 +1566,24 @@ export async function runAgent(
       await logger.logToolResult(stepCount, toolName, outputStr, isError);
       if (options.abortSignal?.aborted) wasAborted = true;
 
-      if (toolExecuted && !isError && (toolName === "edit_file" || toolName === "write_file") &&
-        typeof parsedArgs.filePath === "string") {
-        const targetPath = path.resolve(cwd, parsedArgs.filePath);
-        const relativePath = path.relative(cwd, targetPath);
-        const isInsideWorkspace =
-          relativePath !== ".." && !relativePath.startsWith(`..${path.sep}`) && !path.isAbsolute(relativePath);
-        if (isInsideWorkspace && toolChanged) hasModifiedFiles = true;
+      if (toolExecuted || deferredPermission) {
+        const journal = normalizeWorkJournal(taskState.workJournal);
+        const receipt = {
+          id: `receipt_${toolCall.id}`,
+          kind: "observed" as const,
+          source: `tool:${toolName}:${toolCall.id}`,
+          summary: `${isError ? "Failed" : "Completed"} ${toolName}; ${Buffer.byteLength(outputStr, "utf8")} output bytes${isError ? `; ${outputStr.replace(/\s+/g, " ").slice(0, 240)}` : ""}`,
+          success: !isError,
+          createdAt: Date.now(),
+        };
+        if (!journal.receipts.some(item => item.id === receipt.id)) {
+          journal.receipts.push(receipt);
+          journal.receipts = journal.receipts.slice(-500);
+          journal.revision++;
+          journal.updatedAt = receipt.createdAt;
+          taskState = { ...taskState, workJournal: journal, updatedAt: receipt.createdAt };
+          options.onTaskState?.(taskState);
+        }
       }
 
       if (isError) {
@@ -1171,14 +1599,17 @@ export async function runAgent(
       } else {
         consecutiveErrors = 0;
       }
-      if (deferredPermission) stepMadeProgress = true;
 
+      const fileReadSnapshot = toolName === "read_file" && !isError
+        ? recordFileRead(parsedArgs.filePath, resultMetadata.revision, outputStr, cwd)
+        : undefined;
       workingMessages.push({
         role: "tool",
         tool_call_id: toolCall.id,
         name: toolName,
         content: outputStr,
         isError,
+        ...(fileReadSnapshot ? { fileReadSnapshot } : {}),
       });
       if (toolImages.length > 0) {
         stepVisuals.push({
@@ -1201,9 +1632,17 @@ export async function runAgent(
     }
     workingMessages.push(...stepVisuals);
 
+    if (!compactCoding && taskState.workJournal && workJournalAccepted(normalizeWorkJournal(taskState.workJournal))) {
+      completedCleanly = true;
+      fullResponse = "All explicitly tracked work items have successful verified receipts. The task is accepted.";
+      workingMessages.push({ role: "assistant", content: fullResponse });
+      break;
+    }
+
     consecutiveNoProgressSteps = stepMadeProgress ? 0 : consecutiveNoProgressSteps + 1;
-    if (!loopStopReason && consecutiveNoProgressSteps >= NO_PROGRESS_STEP_THRESHOLD) {
-      loopStopReason = `No useful new tool results were produced in the last ${NO_PROGRESS_STEP_THRESHOLD} steps. Summarizing now.`;
+    const noProgressLimit = unrestricted ? UNRESTRICTED_NO_PROGRESS_STEP_LIMIT : NO_PROGRESS_STEP_LIMIT;
+    if (!loopStopReason && consecutiveNoProgressSteps >= noProgressLimit) {
+      loopStopReason = `No useful new tool results were produced in the last ${noProgressLimit} steps. Summarizing now.`;
       stopReason = "loop_guard";
     }
 
@@ -1212,7 +1651,7 @@ export async function runAgent(
     if (
       shouldExtendStepBudget({
         userSpecifiedMaxSteps,
-        hasModifiedFiles,
+        stepMadeProgress,
         stepCount,
         maxSteps,
         hardMaxSteps,
@@ -1258,30 +1697,45 @@ export async function runAgent(
 
     try {
       if (!finalPrepared.fits) throw new Error("Required context exceeds the model capacity even after projection; original session results are preserved.");
-      const finalStream = operator.chatStream({
-        system: currentSystemPrompt,
-        messages: compactedMessages,
-        tools: {},
-        abortSignal: options.abortSignal,
-      });
+      requestPurpose = "synthesis";
+      await consumeStreamWithAutoRetry(
+        () => operator.chatStream({
+          system: currentSystemPrompt,
+          messages: compactedMessages,
+          tools: {},
+          abortSignal: options.abortSignal,
+        }),
+        (event) => {
+          if (options.abortSignal?.aborted) {
+            wasAborted = true;
+            return;
+          }
 
-      for await (const event of finalStream) {
-        if (options.abortSignal?.aborted) {
-          wasAborted = true;
-          break;
+          if (event.type === "text" && event.text) {
+            fullResponse += event.text;
+            options.onTextDelta?.(event.text);
+          } else if (event.type === "reasoning" && event.reasoning) {
+            options.onReasoningDelta?.(event.reasoning);
+          } else if (event.type === "usage" && event.usage) {
+            /* Usage chunks can repeat cumulative provider snapshots during streaming. */
+            finalRequestUsage = event.usage;
+          } else if (event.type === "finish") {
+            finalFinishReason = event.finishReason;
+          } else if (event.type === "route" && event.route) {
+            options.onRouteChange?.({ route: event.route, failoverFrom: event.failoverFrom });
+          }
+        },
+        {
+          abortSignal: options.abortSignal,
+          onRetry: (info) => {
+            finalRequestUsage = undefined;
+            if (info) void logger.logRetry(stepCount, info);
+            options.onRetry?.(info);
+          },
         }
-
-        if (event.type === "text" && event.text) {
-          fullResponse += event.text;
-          options.onTextDelta?.(event.text);
-        } else if (event.type === "reasoning" && event.reasoning) {
-          options.onReasoningDelta?.(event.reasoning);
-        } else if (event.type === "usage" && event.usage) {
-          /* Usage chunks can repeat cumulative provider snapshots during streaming. */
-          finalRequestUsage = event.usage;
-        } else if (event.type === "finish") {
-          finalFinishReason = event.finishReason;
-        }
+      );
+      if (options.abortSignal?.aborted) {
+        wasAborted = true;
       }
 
       const completedUsage = finalRequestUsage;
@@ -1290,6 +1744,7 @@ export async function runAgent(
 
       if (fullResponse.trim()) {
         if (finalFinishReason === "length") {
+          stopReason ??= "output_limit";
           fullResponse += "\n\n[Response stopped at the model's output limit.]";
         }
         workingMessages.push({
@@ -1337,15 +1792,24 @@ export async function runAgent(
     ...(Object.keys(byModel).length > 0 ? { byModel } : {}),
   };
 
+  if (wasAborted || finalError || stopReason === "step_limit" || stopReason === "token_budget") {
+    const journal = normalizeWorkJournal(taskState.workJournal);
+    journal.interruptedAt = Date.now();
+    journal.revision++;
+    journal.updatedAt = journal.interruptedAt;
+    taskState = { ...taskState, workJournal: journal, updatedAt: journal.updatedAt };
+    options.onTaskState?.(taskState);
+  }
   persistTranscript();
   options.onUsage?.(usage);
-  await mcp.close();
+  await mcp?.close();
+  if (deferredMcp) await deferredMcp.then(registry => registry.close(), () => undefined);
   await logger.logAssistantResponse(fullResponse);
   await logger.logStopReason(stopReason, finalError);
   await logger.logFinish(usage, wasAborted);
 
   let artifactPath: string | undefined;
-  if (fullResponse.trim().length > 100 && stopReason === "completed" && !wasAborted) {
+  if (workflow && fullResponse.trim().length > 100 && stopReason === "completed" && !wasAborted) {
     try {
       const saved = await saveWorkflowArtifact(cwd, workflow.artifactFilename, fullResponse, workflow.archetype);
       artifactPath = saved.workspacePath ?? saved.globalPath;
@@ -1362,7 +1826,7 @@ export async function runAgent(
     stopReason,
     findings,
     refusals,
-    archetype: workflow.archetype,
+    archetype: workflow?.archetype,
     artifactPath,
     aborted: wasAborted,
     error: finalError,

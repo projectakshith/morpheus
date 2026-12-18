@@ -107,6 +107,11 @@ function clamp01(v: number): number {
   return Math.max(0, Math.min(1, v));
 }
 
+function smoothstep(v: number): number {
+  const t = clamp01(v);
+  return t * t * (3 - 2 * t);
+}
+
 function glyphAt(i: number, tick: number, seed = 0): string {
   return MATRIX_CHARS[Math.floor(fastNoise(i + seed * 31, tick) * MATRIX_CHARS.length) % MATRIX_CHARS.length];
 }
@@ -133,6 +138,7 @@ export function buildFullScreenIntro(
 ): FeedLine[] {
   const W = Math.max(20, width);
   const H = Math.max(8, height);
+  const bgRgb = hexToRgb(theme.bg);
 
   const rainProgress = greetName ? Math.max(0, (progress - RAIN_START) / (1 - RAIN_START)) : progress;
 
@@ -251,9 +257,17 @@ export function buildFullScreenIntro(
           Math.sin(x * 0.11 - y * 0.15) * 0.04;
         const grain = fastNoise(x, y + (tick & 7)) - 0.5;
         const localT = Math.max(0, Math.min(1, t + wave));
-        const [r, g, b] = getHeroColor(localT);
+        const [hr, hg, hb] = getHeroColor(localT);
 
-        const noiseAmp = 14 * Math.sin(t * Math.PI);
+        // Blend the hero gradient into the frame background at the top and
+        // bottom edges (by row) so the art fades into theme.bg instead of
+        // sitting on a hard-edged band that clashes with the surrounding UI.
+        const edgeFade = smoothstep(Math.min(1, Math.min(t, 1 - t) / 0.28));
+        const r = bgRgb[0] + (hr - bgRgb[0]) * edgeFade;
+        const g = bgRgb[1] + (hg - bgRgb[1]) * edgeFade;
+        const b = bgRgb[2] + (hb - bgRgb[2]) * edgeFade;
+
+        const noiseAmp = 5 * Math.sin(t * Math.PI) * edgeFade;
         const gr = clampColor(r + grain * noiseAmp);
         const gg = clampColor(g + grain * noiseAmp);
         const gb = clampColor(b + grain * noiseAmp);
@@ -284,9 +298,9 @@ export function buildFullScreenIntro(
         } else {
           const charIdx = Math.floor(Math.abs(grain) * HERO_DITHERS.length) % HERO_DITHERS.length;
           ch = t < 0.72 ? HERO_DITHERS[charIdx] : " ";
-          const fgr = clampColor(gr + 26);
-          const fgg = clampColor(gg + 20);
-          const fgb = clampColor(gb + 14);
+          const fgr = clampColor(gr + 26 * edgeFade);
+          const fgg = clampColor(gg + 20 * edgeFade);
+          const fgb = clampColor(gb + 14 * edgeFade);
           fgCode = `\x1b[38;2;${fgr};${fgg};${fgb}m`;
         }
       } else if (dist >= 0) {
@@ -313,7 +327,7 @@ export function buildFullScreenIntro(
           }
         }
       } else {
-        bgCode = "\x1b[48;2;22;20;21m";
+        bgCode = `\x1b[48;2;${bgRgb[0]};${bgRgb[1]};${bgRgb[2]}m`;
         const letter = greet.get(`${x},${y}`);
         if (letter) {
           const swallowing = dist > -3 || !letter.settled;
@@ -333,7 +347,7 @@ export function buildFullScreenIntro(
             fgCode = "\x1b[38;2;85;110;80m";
           }
         } else {
-          fgCode = "\x1b[38;2;22;20;21m";
+          fgCode = `\x1b[38;2;${bgRgb[0]};${bgRgb[1]};${bgRgb[2]}m`;
           ch = " ";
         }
       }
@@ -361,24 +375,38 @@ export function buildFullScreenIntro(
   return lines;
 }
 
-export function buildHeroFeedLines(width: number, totalLines: number, quote?: string): FeedLine[] {
+export interface HeroParallax {
+  nx: number;
+  ny: number;
+  active?: boolean;
+}
+
+export function buildHeroFeedLines(
+  width: number,
+  totalLines: number,
+  quote?: string,
+  tick = 0,
+  parallax?: HeroParallax
+): FeedLine[] {
   const W = Math.max(20, width);
   const H = Math.max(4, totalLines);
   const rawQuote = quote || MATRIX_QUOTES[0];
-
+  const nx = parallax?.nx ?? 0;
+  const ny = parallax?.ny ?? 0;
   const lines: FeedLine[] = [];
   const midY = Math.floor(H / 2);
-  const artAnchorX = W >= 70 ? Math.floor(W * 0.62) : Math.floor(W / 2);
+  const artAnchorX = W >= 70 ? Math.floor(W * 0.64) : Math.floor(W / 2);
+  const cursorX = ((nx + 1) * 0.5) * W;
+  const cursorY = ((ny + 1) * 0.5) * H;
 
   const textRows: Record<number, Array<{ text: string; color: string }>> = {};
   const topPad = Math.max(0, Math.floor((H - 4) / 2));
 
   const accentBase = hexToRgb(theme.accent);
   const attackness = Math.max(0, Math.min(1, (accentBase[0] - accentBase[1]) / 120));
-  const heroBg = scaleHex(theme.bgFeed, 0.55);
-  const feedBg = bgHex(mixHex("#0c100d", heroBg, attackness));
-  const textBg = bgHex(mixHex("#0e120f", heroBg, attackness));
-  const emptyFg = fgHex(mixHex("#161c17", scaleHex(theme.bgFeed, 0.8), attackness));
+  const feedBg = bgHex(theme.bg);
+  const textBg = bgHex(theme.bg);
+  const emptyFg = fgHex(theme.bg);
   const titleColor = mixHex("#ffeed2", theme.text, attackness);
   const accentColor = mixHex("#a5f087", theme.accentBright, attackness);
   const numberColor = mixHex("#dacca7", theme.secondary, attackness);
@@ -410,6 +438,13 @@ export function buildHeroFeedLines(width: number, totalLines: number, quote?: st
     textRows[topPad + 3] = [{ text: `"${dispQuote}"`, color: fgHex(quoteColor, true) }];
   }
 
+  const [bgR, bgG, bgB] = hexToRgb(theme.bg);
+  const [rainHeadR, rainHeadG, rainHeadB] = hexToRgb(accentColor);
+  const [rainTailR, rainTailG, rainTailB] = hexToRgb(theme.accent);
+  const glintColor = mixHex("#b8f59b", theme.accentBright, attackness);
+  const [glintR, glintG, glintB] = hexToRgb(glintColor);
+  const sweepPhase = tick > 0 ? tick % 42 : -1;
+
   for (let y = 0; y < H; y++) {
     const srcY = 25 + (y - midY);
 
@@ -422,16 +457,20 @@ export function buildHeroFeedLines(width: number, totalLines: number, quote?: st
 
     for (let x = 0; x < W; x++) {
       const srcX = 60 + (x - artAnchorX);
-      const pixel = getMorpheusPixel(srcX, srcY);
-      if (pixel && pixel.char !== " ") {
+      const inPortraitBand = Math.abs(y - midY) <= 10;
+      const sampleX = Math.max(0, Math.min(119, srcX));
+      const pixel = inPortraitBand ? getMorpheusPixel(sampleX, srcY) : null;
+      // Full-width widescreen strip from left end to right end with soft top/bottom & outer-end fade
+      const vertFade = inPortraitBand ? smoothstep((10 - Math.abs(y - midY)) / 3) : 0;
+      const leftEndFade = smoothstep((x - 1) / 26);
+      const rightEndFade = smoothstep((W - 1 - x) / 10);
+      const portraitFade = inPortraitBand ? vertFade * leftEndFade * rightEndFade : 0;
+      const fade = pixel && pixel.char !== " " ? portraitFade : 0;
+
+      if (pixel && pixel.char !== " " && fade >= 0.06) {
         let [r, g, b] = warmPixel(pixel.r, pixel.g, pixel.b);
 
-        if (srcX < 48) {
-          const dim = 0.16 + 0.22 * Math.max(0, (srcX - 15) / 33);
-          r = Math.floor(r * dim);
-          g = Math.floor(g * dim);
-          b = Math.floor(b * dim);
-        } else if (srcX <= 82 && [":", "-", "+", ".", "*", "\\", "/", "=", "`"].includes(pixel.char)) {
+        if (srcX >= 48 && srcX <= 82 && [":", "-", "+", ".", "*", "\\", "/", "=", "`"].includes(pixel.char)) {
           const lum = 0.299 * r + 0.587 * g + 0.114 * b;
           if (lum > 25) {
             const boost = Math.min(1.35, 180 / Math.max(1, lum));
@@ -441,17 +480,96 @@ export function buildHeroFeedLines(width: number, totalLines: number, quote?: st
           }
         }
 
+        // Aspect-corrected distance from mouse cursor (terminal cells are ~2x taller than wide)
+        const cursorDist = parallax?.active
+          ? Math.hypot((x - cursorX) * 0.55, y - cursorY)
+          : 999;
+
+        // Subtle fluid ambient wave across portrait highlights
+        if (tick > 0) {
+          const wave = (Math.sin(tick * 0.14 + srcX * 0.08 - srcY * 0.12) * 0.5 + 0.5) * 0.1;
+          r = Math.min(255, Math.round(r + (glintR - r) * wave));
+          g = Math.min(255, Math.round(g + (glintG - g) * wave));
+          b = Math.min(255, Math.round(b + (glintB - b) * wave));
+        }
+
+        // Smooth cursor light aura flowing across the portrait without shifting geometry
+        if (cursorDist < 15) {
+          const glow = smoothstep(1 - cursorDist / 15) * 0.42;
+          r = Math.min(255, Math.round(r + (glintR - r) * glow));
+          g = Math.min(255, Math.round(g + (glintG - g) * glow));
+          b = Math.min(255, Math.round(b + (glintB - b) * glow));
+        }
+
+        // Emerald reflection across Morpheus's sunglasses: tracks cursor when hovering, sweeps gently when idle
+        const glintTarget = parallax?.active
+          ? 65 + nx * 18 + (srcY - 25) * 1.4
+          : sweepPhase >= 0 && sweepPhase < 18
+          ? 44 + sweepPhase * 2.4 + (srcY - 25) * 1.4
+          : -999;
+        if (glintTarget > -100 && srcX >= 46 && srcX <= 84 && srcY >= 21 && srcY <= 29) {
+          const glintDist = Math.abs(srcX - glintTarget);
+          if (glintDist < 3.5) {
+            const glint = (1 - glintDist / 3.5) * 0.55;
+            r = Math.round(r + (glintR - r) * glint);
+            g = Math.round(g + (glintG - g) * glint);
+            b = Math.round(b + (glintB - b) * glint);
+          }
+        }
+
+        r = Math.round(bgR + (r - bgR) * fade);
+        g = Math.round(bgG + (g - bgG) * fade);
+        b = Math.round(bgB + (b - bgB) * fade);
+
         rowCells.push({
           ch: pixel.char,
           fg: `\x1b[38;2;${r};${g};${b}m`,
           bg: feedBg,
         });
       } else {
-        rowCells.push({
-          ch: " ",
-          fg: emptyFg,
-          bg: feedBg,
-        });
+        // Matrix digital rain across the background: higher stream density & glow in columns near the cursor
+        let rainCell: Cell | null = null;
+        const inTextZone = textRows[y] !== undefined && x < 42;
+        const rainMask = inTextZone ? 0 : smoothstep((0.45 - portraitFade) / 0.35);
+        if (tick > 0 && rainMask > 0.05) {
+          const colDist = parallax?.active ? Math.abs(x - cursorX) : 999;
+          const rowDist = parallax?.active ? Math.abs(y - cursorY) : 999;
+          const colProx = colDist < 16 ? smoothstep(1 - colDist / 16) : 0;
+          const rowProx = rowDist < 10 ? smoothstep(1 - rowDist / 10) : 0;
+          const streamWake = colProx * rowProx;
+          const h = colHash(x);
+          const density = 0.20 + streamWake * 0.45;
+          if (h < density) {
+            const speed = 0.35 + colHash(x * 3 + 1) * 0.45;
+            const phase = colHash(x * 7 + 5) * 50;
+            const dropY = (tick * speed + phase) % (H + 10);
+            const dist = Math.floor(dropY) - y;
+            if (dist >= 0 && dist < 6) {
+              const bgVertFade = smoothstep(Math.min(y, H - 1 - y) / 2) * rainMask;
+              const glyph = glyphAt(x * 13 + y * 29, Math.floor(tick / 6) + Math.floor(streamWake * 2));
+              if (dist === 0) {
+                const strength = Math.min(0.9, 0.55 + streamWake * 0.35) * bgVertFade;
+                const r = Math.round(bgR + (rainHeadR - bgR) * strength);
+                const g = Math.round(bgG + (rainHeadG - bgG) * strength);
+                const b = Math.round(bgB + (rainHeadB - bgB) * strength);
+                rainCell = { ch: glyph, fg: `\x1b[38;2;${r};${g};${b}m`, bg: feedBg };
+              } else {
+                const trail = Math.min(0.85, Math.pow(1 - dist / 6, 1.5) * 0.42 + streamWake * 0.25) * bgVertFade;
+                const r = Math.round(bgR + (rainTailR - bgR) * trail);
+                const g = Math.round(bgG + (rainTailG - bgG) * trail);
+                const b = Math.round(bgB + (rainTailB - bgB) * trail);
+                rainCell = { ch: glyph, fg: `\x1b[38;2;${r};${g};${b}m`, bg: feedBg };
+              }
+            }
+          }
+        }
+        rowCells.push(
+          rainCell ?? {
+            ch: " ",
+            fg: emptyFg,
+            bg: feedBg,
+          }
+        );
       }
     }
 

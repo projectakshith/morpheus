@@ -1,5 +1,6 @@
 import type { Engagement } from "./engagement";
 import type { RepresentationStyle } from "./representation";
+import type { PersonaMode, PersonaVoice } from "./persona";
 
 export type MessageRole = "system" | "user" | "assistant" | "tool";
 
@@ -14,6 +15,12 @@ export interface ToolCall {
   function: ToolCallFunction;
 }
 
+export interface FileReadSnapshot {
+  path: string;
+  revision: string;
+  outputHash: string;
+}
+
 export interface ChatMessage {
   /** Stable local transcript reference; never sent as a provider message field. */
   id?: string;
@@ -24,6 +31,8 @@ export interface ChatMessage {
   tool_call_id?: string;
   tool_calls?: ToolCall[];
   isError?: boolean;
+  /** Local provenance from a successful file read. The provider only receives its tool result text. */
+  fileReadSnapshot?: FileReadSnapshot;
   /** Screenshots attached on behalf of a tool result rather than typed by the user. */
   toolVisual?: boolean;
 }
@@ -111,6 +120,7 @@ export type AgentStopReason =
   | "token_budget"
   | "context_limit"
   | "step_limit"
+  | "output_limit"
   | "loop_guard"
   | "truncated_tool"
   | "refused";
@@ -161,6 +171,7 @@ export interface AgentContext {
   platform: string;
   date: string;
   mode?: "coding" | "security";
+  compactCoding?: boolean;
   repoMap?: string;
   siblings?: string[];
   findings?: Finding[];
@@ -168,6 +179,8 @@ export interface AgentContext {
   rules?: Rule[];
   activeSkills?: Skill[];
   representation?: RepresentationStyle;
+  persona?: PersonaMode;
+  personaVoice?: PersonaVoice;
 }
 
 export interface AgentOptions {
@@ -175,6 +188,8 @@ export interface AgentOptions {
   taskState?: import("./history").TaskState;
   onHistoryUpdate?: (messages: ChatMessage[]) => void;
   onTaskState?: (state: import("./history").TaskState) => void;
+  /** Fired after each attack-mode ledger write (and when scope is armed), so the host can publish the campaign snapshot. */
+  onSecurityState?: (state: import("./securityState").SecurityState) => void;
   onHistoryCheckpoint?: (checkpoint: import("./history").HistoryCheckpoint) => void;
   requestHistoryFallback?: import("./history").RequestHistoryFallback;
   onRequestHistoryFallback?: (fallback: import("./history").RequestHistoryFallback) => void;
@@ -201,6 +216,8 @@ export interface AgentOptions {
   abortSignal?: AbortSignal;
   findings?: Finding[];
   onStepStart?: (stepNumber: number) => void;
+  onRetry?: (info: { attempt: number; delayMs: number; error: string } | null) => void;
+  onRouteChange?: (info: { route: string; failoverFrom?: string[] }) => void;
   onTextDelta?: (delta: string) => void;
   onReasoningDelta?: (delta: string) => void;
   onToolCall?: (toolName: string, args: Record<string, unknown>, callId?: string) => void;

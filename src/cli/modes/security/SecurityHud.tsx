@@ -16,6 +16,8 @@ import {
   type ProbeRow,
 } from "./view";
 import { getSecuritySession } from "../../../core/securitySession";
+import { formatClock } from "../../../security/campaign/checkpoints";
+import type { SecuritySnapshot } from "../../../security/campaign/snapshot";
 
 export interface SecurityHudProps {
   width: number;
@@ -24,6 +26,8 @@ export interface SecurityHudProps {
   findings: Finding[];
   engagement: Engagement | null;
   target?: string;
+  /** Recorded campaign state from the `security.state` protocol event; preferred over legacy phase guesses. */
+  security?: SecuritySnapshot;
 }
 
 function label(text: string, width: number): React.ReactNode {
@@ -56,7 +60,7 @@ function statusColor(row: ProbeRow): string {
   return theme.muted;
 }
 
-export function SecurityHud({ width, height, threads, findings, engagement, target }: SecurityHudProps) {
+export function SecurityHud({ width, height, threads, findings, engagement, target, security }: SecurityHudProps) {
   const inner = Math.max(18, width - 1);
   const phase = securityPhase(threads);
   const counts = severityCounts(findings);
@@ -98,6 +102,10 @@ export function SecurityHud({ width, height, threads, findings, engagement, targ
       )
     );
     lines.push(padded(`authorized by ${scope.authorizedBy}`, inner, theme.muted));
+  } else if (security) {
+    lines.push(padded(security.target, inner, theme.text, true));
+    const updated = security.updatedAt.slice(11, 16) || security.updatedAt;
+    lines.push(padded(`campaign rev ${security.revision} · updated ${updated}`, inner, theme.muted));
   } else {
     lines.push(padded(target ?? "no scope", inner, theme.muted));
     lines.push(padded("/attack <host> --auth <ref>", inner, theme.warning));
@@ -108,53 +116,111 @@ export function SecurityHud({ width, height, threads, findings, engagement, targ
   }
   lines.push(spacer(inner));
 
-  lines.push(label("PHASE", inner));
-  const phaseNodes: React.ReactNode[] = [];
-  SECURITY_PHASES.forEach((name, index) => {
-    if (index > 0) {
-      phaseNodes.push(
-        <Text key={`sep_${name}`} color={theme.border}>
-          {"  ·  "}
-        </Text>
+  if (security) {
+    lines.push(label("STAGE", inner));
+    lines.push(padded(`${security.stageIndex + 1}/${security.stageCount} · ${security.stageName}`, inner, theme.accentBright, true));
+    const gateWidth = Math.max(8, inner - 14);
+    const gateFilled = security.gate.total > 0
+      ? Math.min(gateWidth, Math.round((security.gate.done / security.gate.total) * gateWidth))
+      : 0;
+    const gateBar = `[${"#".repeat(gateFilled)}${"-".repeat(Math.max(0, gateWidth - gateFilled))}] ${security.gate.done}/${security.gate.total}`;
+    lines.push(padded(gateBar, inner, security.gate.done >= security.gate.total ? theme.success : theme.warning, true));
+    for (const item of security.checklist) {
+      const glyph = item.state === "done" ? "✓" : item.state === "running" ? "◌" : item.state === "blocked" ? "!" : item.state === "skipped" ? "-" : "○";
+      const color = item.state === "done"
+        ? theme.success
+        : item.state === "blocked"
+          ? theme.error
+          : item.state === "running"
+            ? theme.accentBright
+            : theme.muted;
+      lines.push(padded(`${glyph} ${item.label}${item.reason ? ` — ${item.reason}` : ""}`, inner, color));
+    }
+    lines.push(padded(`found  ${security.findings.confirmed} confirmed · ${security.findings.candidates} candidate`, inner, theme.muted));
+    lines.push(padded(security.ledger.label, inner, security.ledger.status === "ok" ? theme.success : theme.warning));
+    lines.push(spacer(inner));
+
+    if (security.blockers.length > 0) {
+      lines.push(label(`NEEDS YOU (${security.blockers.length})`, inner));
+      for (const blocker of security.blockers) {
+        lines.push(padded(`✖ ${blocker.summary} [${blocker.class}${blocker.gatesStage ? " · gates stage" : ""}]`, inner, theme.error, true));
+        lines.push(padded(`  wants: ${blocker.wanted}`, inner, theme.muted));
+        if (blocker.alternative) lines.push(padded(`  alt: ${blocker.alternative}`, inner, theme.muted));
+      }
+      lines.push(spacer(inner));
+    }
+
+    lines.push(label("CHECKPOINTS", inner));
+    const recent = security.checkpoints.slice(-6);
+    if (recent.length === 0) lines.push(padded("no checkpoints yet", inner, theme.muted));
+    for (const checkpoint of recent) {
+      lines.push(
+        padded(
+          `${formatClock(checkpoint.ts)} ${checkpoint.icon} ${checkpoint.summary}`,
+          inner,
+          checkpoint.mark === "blocker" ? theme.error : theme.muted
+        )
       );
     }
-    const active = index === phase;
-    const done = index < phase;
-    phaseNodes.push(
-      <Text
-        key={name}
-        color={active ? theme.accentBright : done ? theme.success : theme.muted}
-        bold={active}
-      >
-        {active ? "● " : done ? "✓ " : "○ "}
-        {name}
+    lines.push(spacer(inner));
+
+    if (security.fingerprintFacts.length > 0) {
+      lines.push(label("STACK", inner));
+      lines.push(padded(security.fingerprintFacts.map((fact) => `${fact.key}=${fact.value}`).join(" · "), inner, theme.text));
+    }
+    if (security.packs.length > 0) {
+      lines.push(padded(`packs: ${security.packs.join(", ")}`, inner, theme.accent));
+    }
+    lines.push(spacer(inner));
+  } else {
+    lines.push(label("PHASE", inner));
+    const phaseNodes: React.ReactNode[] = [];
+    SECURITY_PHASES.forEach((name, index) => {
+      if (index > 0) {
+        phaseNodes.push(
+          <Text key={`sep_${name}`} color={theme.border}>
+            {"  ·  "}
+          </Text>
+        );
+      }
+      const active = index === phase;
+      const done = index < phase;
+      phaseNodes.push(
+        <Text
+          key={name}
+          color={active ? theme.accentBright : done ? theme.success : theme.muted}
+          bold={active}
+        >
+          {active ? "● " : done ? "✓ " : "○ "}
+          {name}
+        </Text>
+      );
+    });
+    lines.push(
+      <Text backgroundColor={theme.bg}>
+        {" "}
+        {phaseNodes}
       </Text>
     );
-  });
-  lines.push(
-    <Text backgroundColor={theme.bg}>
-      {" "}
-      {phaseNodes}
-    </Text>
-  );
-  lines.push(spacer(inner));
+    lines.push(spacer(inner));
 
-  lines.push(label("COVERAGE", inner));
-  const barWidth = Math.max(8, inner - 16);
-  const filled = Math.min(barWidth, Math.round((metrics.coveragePercent / 100) * barWidth));
-  const bar = `[${"#".repeat(filled)}${"-".repeat(Math.max(0, barWidth - filled))}]`;
-  lines.push(
-    padded(
-      `${bar} ${metrics.coveragePercent}% (${metrics.testedRoutes}/${metrics.totalRoutes})`,
-      inner,
-      metrics.coveragePercent >= 80 ? theme.success : metrics.coveragePercent >= 40 ? theme.accentBright : theme.warning,
-      true
-    )
-  );
-  if (metrics.activeHypothesis) {
-    lines.push(padded(`case: ${metrics.activeHypothesis}`, inner, theme.accent));
+    lines.push(label("COVERAGE", inner));
+    const barWidth = Math.max(8, inner - 16);
+    const filled = Math.min(barWidth, Math.round((metrics.coveragePercent / 100) * barWidth));
+    const bar = `[${"#".repeat(filled)}${"-".repeat(Math.max(0, barWidth - filled))}]`;
+    lines.push(
+      padded(
+        `${bar} ${metrics.coveragePercent}% (${metrics.testedRoutes}/${metrics.totalRoutes})`,
+        inner,
+        metrics.coveragePercent >= 80 ? theme.success : metrics.coveragePercent >= 40 ? theme.accentBright : theme.warning,
+        true
+      )
+    );
+    if (metrics.activeHypothesis) {
+      lines.push(padded(`case: ${metrics.activeHypothesis}`, inner, theme.accent));
+    }
+    lines.push(spacer(inner));
   }
-  lines.push(spacer(inner));
 
   if (refusal) {
     const clarify = refusal.kind === "clarify";

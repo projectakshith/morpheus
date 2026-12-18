@@ -137,7 +137,7 @@ export function loadSkills(cwd: string = process.cwd()): Skill[] {
   );
 }
 
-export function loadRules(cwd: string = process.cwd()): Rule[] {
+export function loadRules(cwd: string = process.cwd(), compact = false): Rule[] {
   const rulesMap = new Map<string, Rule>();
 
   const builtinCandidates = [
@@ -157,6 +157,7 @@ export function loadRules(cwd: string = process.cwd()): Rule[] {
 
     const files = scanMarkdownFiles(sourceDir);
     for (const filePath of files) {
+      if (compact && sourceDir === builtinDir && path.basename(filePath) !== "safety.md") continue;
       try {
         const raw = fs.readFileSync(filePath, "utf-8");
         const { attributes, body } = parseFrontmatter(raw);

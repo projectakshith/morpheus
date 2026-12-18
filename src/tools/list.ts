@@ -132,20 +132,23 @@ export async function listDir(
     throw new Error(`Path is not a directory: ${params.dirPath || "."}`);
   }
 
-  const maxDepth = Math.max(1, Math.min(params.depth ?? 2, 4));
+  const maxDepth = Math.max(1, Math.min(params.depth ?? 1, 4));
   const baseName = path.basename(resolvedDir) || resolvedDir;
   const lines = await buildTree(resolvedDir, "", 1, maxDepth, Boolean(params.includeAssets));
 
   const output = [`${baseName}/`, ...lines].join("\n");
   const bounded = await truncateOutput(output, { toolName: "list_dir" });
-  return { output: bounded.content };
+  return {
+    output: bounded.content,
+    ...(bounded.truncated ? { metadata: { truncated: true, outputPath: bounded.outputPath } } : {}),
+  };
 }
 
 export function createListTool(cwd: string = process.cwd()): ToolDefinition {
   return {
     name: "list_dir",
     description:
-      "List files and directories in a tree hierarchy up to a specified depth. Automatically ignores .git, node_modules, build directories, and dotfiles. Much faster and cleaner than running bash ls/find.",
+      "List files and directories under a specific directory. Start with depth 1 for orientation. Automatically ignores .git, node_modules, build directories, and dotfiles.",
     parameters: {
       type: "object",
       properties: {
@@ -155,7 +158,7 @@ export function createListTool(cwd: string = process.cwd()): ToolDefinition {
         },
         depth: {
           type: "number",
-          description: "Maximum directory depth to traverse (1 to 4, defaults to 2)",
+          description: "Maximum directory depth to traverse (1 to 4, defaults to 1)",
         },
       },
     },

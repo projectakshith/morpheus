@@ -2,7 +2,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import { createHash, randomUUID } from "node:crypto";
-import { checkTarget, loadEngagement, type Engagement } from "../core/engagement";
+import { checkTarget, type Engagement } from "../core/engagement";
+import { loadArmedEngagement } from "../core/securitySession";
 import { assertPublicResolution } from "../core/network";
 import { defaultEvidenceDbPath, SQLiteEvidenceStore } from "../security/evidence/db";
 import type { ToolDefinition, ToolInvocationContext } from "../core/types";
@@ -10,6 +11,7 @@ import { formatError } from "../utils/errors";
 import { waitForEngagementRequest } from "../core/engagementRateLimit";
 import packageMetadata from "../../package.json" with { type: "json" };
 import { redactSensitiveData, redactSensitiveText } from "../utils/redaction";
+import { BROWSER_HEADERS } from "../core/cookieJar";
 
 export type ReconMode = "headers" | "paths" | "subdomains";
 
@@ -262,7 +264,9 @@ function defaultDeps(): ReconDeps {
         method: "GET",
         redirect: "manual",
         signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(10_000)]) : AbortSignal.timeout(10_000),
-        headers: { Accept: "text/html,application/json,*/*", "User-Agent": "Morpheus-Security-Audit/1.0" },
+        // A self-identifying audit UA made CloudFront answer every path with one
+        // blanket 403, which read as "40 interesting routes" and hid the surface.
+        headers: { ...BROWSER_HEADERS, Accept: "text/html,application/json,*/*" },
       });
       const headers: Record<string, string> = {};
       response.headers.forEach((value, key) => {
@@ -379,15 +383,30 @@ export async function runRecon(
       }
     }
     const interesting = results.filter((result) => isInterestingStatus(result.status));
+    /* A WAF or blanket 403 answers every path with one identical body. Reporting
+     * "40/40 interesting" hid the fact that nothing was actually distinguished,
+     * so collapse results that share one status+size signature. */
+    const signature = (result: { status: number; bytes: number }) => `${result.status}:${result.bytes}`;
+    const signatures = new Map<string, number>();
+    for (const result of results) signatures.set(signature(result), (signatures.get(signature(result)) ?? 0) + 1);
+    const dominant = [...signatures.entries()].sort((a, b) => b[1] - a[1])[0];
+    const uniform = dominant && results.length > 4 && dominant[1] / results.length >= 0.9;
+    const distinct = uniform
+      ? interesting.filter((result) => signature(result) !== dominant[0])
+      : interesting;
     const evidence = await writeEvidence(deps, host, {
       mode: params.mode,
       target: base,
       engagement: engagement.id,
       results,
+      uniformResponse: uniform ? { signature: dominant[0], count: dominant[1], of: results.length } : undefined,
     }, startedAt, invocation);
     const lines = [
-      `paths · ${base} · ${paths.length} tried · ${interesting.length} interesting`,
-      ...interesting.slice(0, 40).map((result) => `${result.status} ${result.route} ${result.bytes}b${result.location ? ` -> ${result.location}` : ""}`),
+      uniform
+        ? `paths · ${base} · ${paths.length} tried · ${distinct.length} distinguishing (${dominant[1]}/${results.length} share one identical ${dominant[0].replace(":", " ")}-byte response; treat as a uniform edge/WAF response, not ${dominant[1]} findings)`
+        : `paths · ${base} · ${paths.length} tried · ${distinct.length} interesting`,
+      ...distinct.slice(0, 40).map((result) => `${result.status} ${result.route} ${result.bytes}b${result.location ? ` -> ${result.location}` : ""}`),
+      ...(uniform ? [`uniform sample: ${results[0]?.status} ${results[0]?.route} ${results[0]?.bytes}b`] : []),
       `evidence: ${evidence}`,
     ];
     return lines.join("\n");
@@ -438,9 +457,10 @@ export function createSecurityReconTool(): ToolDefinition {
       required: ["mode", "target"],
     },
     execute: async (args, cwd, signal, invocation) => {
-      const engagement = await loadEngagement(cwd ?? process.cwd());
+      const armed = await loadArmedEngagement(cwd ?? process.cwd());
+      const engagement = armed.engagement;
       if (!engagement) {
-        return "Error: no engagement scope found. Create .morpheus/engagement.json with /attack before probing.";
+        return `Error: ${armed.reason}. Arm the engagement with /attack or arm_engagement before probing.`;
       }
       const mode = String(args.mode ?? "").toLowerCase();
       if (mode !== "headers" && mode !== "paths" && mode !== "subdomains") {

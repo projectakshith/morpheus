@@ -2,7 +2,7 @@ import type { runAgent as RunAgent } from "../core/agent";
 import type { AgentOptions, AgentRunResult, ChatMessage, PermissionMode, SubagentRole, ToolResult } from "../core/types";
 import type { Thread } from "../core/thread";
 import type { SessionData } from "../core/session";
-import { restoreSessionHistory, identifyMessages, type TaskState, type HistoryCheckpoint } from "../core/history";
+import { canonicalizeTaskState, restoreSessionHistory, identifyMessages, type TaskState, type HistoryCheckpoint } from "../core/history";
 import { generateSessionId } from "../core/session";
 import { randomUUID } from "node:crypto";
 import { PLACEHOLDER_TITLE, isTrivialPrompt, promptTitle, type TitleSource } from "../core/sessionTitle";
@@ -10,6 +10,7 @@ import { getGitInfo } from "../core/context";
 import { isToolError } from "../utils/errors";
 import { formatAgentError } from "../utils/agentErrors";
 import { extractDiffRecord } from "../display/diffRecord";
+import type { BatchEditDiff } from "../tools/edit";
 import { accumulateUsage } from "../core/stats";
 import { commandRegistry } from "../commands/registry";
 import type { CommandContext } from "../commands/types";
@@ -17,11 +18,14 @@ import { applyEvent } from "../protocol/reducer";
 import type { EventBody, MorpheusEvent, SessionSnapshot } from "../protocol/types";
 import { savePreferredModel, savePreferredReasoningEffort } from "../core/userSettings";
 import { loadEngagement } from "../core/engagement";
+import { loadSecuritySnapshot } from "../security/campaign/snapshot";
+import { backgroundTasks } from "../core/backgroundTasks";
 import { deactivateSecuritySession, getSecuritySession, setSecuritySession, type SecuritySessionState } from "../core/securitySession";
 import { validateAnswers, type QuestionSpec } from "../core/questions";
 import { acquireClosedLid, setupClosedLid, uninstallClosedLid, closedLidStatus, type PowerLease } from "../autopilot/closedLid";
 import { executeAutopilot, DEFAULT_AUTOPILOT_POLICY } from "../autopilot/runner";
-import { appendSessionJournalEntry, toSessionJournalEntry } from "../core/sessionJournal";
+import { appendSessionJournalEntry, loadWorkJournal, saveWorkJournal, toSessionJournalEntry } from "../core/sessionJournal";
+import { mergeWorkJournals, normalizeWorkJournal, workJournalAccepted } from "../core/history";
 
 const REPLAY_BUFFER_SIZE = 20_000;
 
@@ -126,17 +130,43 @@ export class SessionHost {
       updatedAt: data?.updatedAt ?? now,
       status: "idle",
       queued: 0,
-      threads: (data?.threads ?? []).map((t) =>
-        t.status === "running" || t.status === "queued" ? { ...t, status: "aborted", isStreaming: false } : t
-      ),
+      threads: (data?.threads ?? []).map((t) => {
+        const hasRunningStep = t.steps.some((s) => s.isRunning);
+        const needsStatusReset = t.status === "running" || t.status === "queued";
+        if (!needsStatusReset && !hasRunningStep && !t.isStreaming) return t;
+        const endAt = t.durationMs ? t.startTime + t.durationMs : data?.updatedAt ?? now;
+        return {
+          ...t,
+          ...(needsStatusReset ? { status: "aborted" as const } : {}),
+          isStreaming: false,
+          steps: hasRunningStep
+            ? t.steps.map((s) =>
+                s.isRunning
+                  ? {
+                      ...s,
+                      isRunning: false,
+                      durationMs: s.durationMs ?? (s.startTime ? Math.max(0, endAt - s.startTime) : undefined),
+                    }
+                  : s
+              )
+            : t.steps,
+        };
+      }),
       fileEdits: data?.fileEdits ?? [],
       findings: data?.findings ?? [],
       usage: data?.tokenUsage,
       workspace: getGitInfo(data?.taskState?.workspace ?? data?.cwd ?? init.cwd),
       seq: data?.eventSeq ?? 0,
+      durability: { status: "saved", durableRevision: data?.eventSeq ?? 0 },
     };
     this.history = restoreSessionHistory(data?.history ?? [], data?.threads ?? []);
-    this.taskState = data?.taskState ?? { constraints: [], nextSteps: [], evidenceIds: [], updatedAt: now };
+    this.taskState = canonicalizeTaskState(data?.taskState ?? { constraints: [], nextSteps: [], evidenceIds: [], updatedAt: now });
+    void loadWorkJournal(this.state.id).then(durable => {
+      if (!durable || this.disposed) return;
+      const merged = mergeWorkJournals(this.taskState.workJournal, durable);
+      this.taskState = { ...this.taskState, workJournal: merged, updatedAt: Math.max(this.taskState.updatedAt, merged.updatedAt) };
+      void this.persist();
+    }).catch(() => {});
     this.historyCheckpoint = data?.historyCheckpoint;
     this.requestHistoryFallback = data?.requestHistoryFallback;
     this.securityMode = data?.securityMode ?? inferLegacySecurityMode(data?.threads);
@@ -177,6 +207,13 @@ export class SessionHost {
   }
 
   startTurn(prompt: string, images?: Array<{ mimeType: string; data: string; offset: number }>): { threadId: string; queued: boolean } {
+    return this.enqueueTurn(prompt, images);
+  }
+
+  private enqueueTurn(
+    prompt: string,
+    images?: Array<{ mimeType: string; data: string; offset: number }>,
+  ): { threadId: string; queued: boolean } {
     const threadId = uid("thread");
     if (this.running) {
       this.queue.push({ threadId, prompt, images });
@@ -308,6 +345,7 @@ export class SessionHost {
       taskText: text,
       baseURL: this.deps.baseURL,
       currentModel: this.state.model,
+      recentResearchPrompt: this.state.threads.at(-1)?.prompt,
       setCurrentModel: (model) => target.setModel(model),
       currentEffort: this.state.effort ?? this.deps.reasoningEffort?.(),
       setCurrentEffort: (effort) => target.setEffort(effort),
@@ -355,8 +393,18 @@ export class SessionHost {
       startTurn: (prompt) => {
         target.startTurn(prompt);
       },
+      setTaskObjective: (objective, nextSteps = []) => {
+        target.taskState = canonicalizeTaskState({
+          ...target.taskState,
+          objective,
+          nextSteps,
+          updatedAt: Date.now(),
+        });
+        void target.persist();
+      },
       autopilot: {
         enabled: Boolean(this.state.autopilot),
+        permissionMode: this.deps.permissionMode?.() ?? "guarded",
         closedLidReady: Boolean(this.state.closedLidReady),
         setEnabled: (enabled) => target.setAutopilot(enabled),
         setup: this.deps.autopilotPower?.setup ?? setupClosedLid,
@@ -366,11 +414,14 @@ export class SessionHost {
       },
       ...ui,
     };
+    const wasSecurityActive = target.securityMode.active;
     const handled = await commandRegistry.dispatch(text, ctx);
     if (handled) {
       target.securityMode = { ...getSecuritySession() };
       target.refreshWorkspace();
       void target.persist();
+      // Publish when entering, updating or leaving attack mode; keep coding commands quiet.
+      if (wasSecurityActive || target.securityMode.active) void target.emitSecurityState();
     }
     return handled;
   }
@@ -399,7 +450,29 @@ export class SessionHost {
   dispose(): void {
     this.disposed = true;
     this.abort();
+    backgroundTasks.killSession(this.state.id);
     this.listeners.clear();
+  }
+
+  /**
+   * Publish the campaign snapshot so the HUD shows the recorded stage, gate
+   * checklist, blockers and checkpoints instead of guessing progress from tool
+   * names. Cheap no-op outside attack mode or when no scope is armed.
+   */
+  private async emitSecurityState(): Promise<void> {
+    const session = getSecuritySession();
+    if (!session.active || !session.engagementId) {
+      if (!this.disposed) this.emit({ type: "security.state", snapshot: null });
+      return;
+    }
+    const cwd = this.taskState.workspace ?? this.state.cwd;
+    try {
+      const snapshot = await loadSecuritySnapshot(cwd, { engagementId: session.engagementId });
+      if (this.disposed) return;
+      this.emit({ type: "security.state", snapshot });
+    } catch {
+      // Keep the last snapshot; a failed read must never break the turn.
+    }
   }
 
   private emit(body: EventBody): void {
@@ -433,10 +506,15 @@ export class SessionHost {
 
   private persist(): Promise<void> {
     if (this.disposed) return Promise.resolve();
-    this.persistQueue = this.persistQueue.catch(() => {}).then(() => {
+    this.persistQueue = this.persistQueue.catch(() => {}).then(async () => {
       if (this.disposed) return;
+      this.setDurability({ status: "saving", durableRevision: this.state.durability?.durableRevision ?? 0 });
       const s = this.state;
-      return this.deps.persist({
+      if (this.taskState.workJournal) {
+        const durable = await saveWorkJournal(s.id, this.taskState.workJournal);
+        this.taskState = { ...this.taskState, workJournal: mergeWorkJournals(this.taskState.workJournal, durable) };
+      }
+      await this.deps.persist({
         id: s.id,
         promptCacheKey: this.promptCacheKey,
         title: s.title,
@@ -458,14 +536,28 @@ export class SessionHost {
         tokenUsage: s.usage,
         eventSeq: s.seq,
       });
-    }).catch(() => {});
+      this.setDurability({ status: this.journalFailure ? "unsaved" : "saved", durableRevision: s.seq, ...(this.journalFailure ? { error: `Lifecycle journal write failed: ${this.journalFailure}` } : {}) });
+    }).catch((error: unknown) => {
+      const message = error instanceof Error ? error.message : String(error);
+      this.setDurability({ status: "unsaved", durableRevision: this.state.durability?.durableRevision ?? 0, error: `Session snapshot write failed: ${message}` });
+    });
     return this.persistQueue;
+  }
+
+  private setDurability(durability: NonNullable<SessionSnapshot["durability"]>): void {
+    const current = this.state.durability;
+    if (current?.status === durability.status && current.durableRevision === durability.durableRevision && current.error === durability.error) return;
+    this.emit({ type: "session.durability", durability });
   }
 
   private async flushJournal(): Promise<void> {
     await this.journalQueue;
     if (this.journalFailure) {
-      console.error(`[Morpheus] Session lifecycle journal could not be fully persisted: ${this.journalFailure}`);
+      this.setDurability({
+        status: "unsaved",
+        durableRevision: this.state.durability?.durableRevision ?? 0,
+        error: `Lifecycle journal write failed: ${this.journalFailure}`,
+      });
       this.journalFailure = null;
     }
   }
@@ -486,6 +578,7 @@ export class SessionHost {
 
     this.emit({ type: "turn.started", threadId, index: this.indexFor(threadId), prompt: promptWithImageLabels(prompt, images), model });
     this.emit({ type: "status", status: "running", queued: this.queue.length });
+    if (getSecuritySession().active) void this.emitSecurityState();
 
     const authProblem = await this.deps.checkAuth?.(model, this.deps.baseURL);
     if (authProblem) {
@@ -499,6 +592,7 @@ export class SessionHost {
     }
 
     let thinkingId: string | null = null;
+    let result: AgentRunResult | undefined;
     const endThinking = () => {
       if (!thinkingId) return;
       this.emit({ type: "thinking.ended", threadId, stepId: thinkingId });
@@ -518,8 +612,13 @@ export class SessionHost {
       if (!tool) return;
       const isError = isToolError(res.output, res.metadata?.isError as boolean | undefined);
       this.emit({ type: "tool.finished", threadId, stepId: tool.stepId, callId, output: res.output, isError, name, durationMs: Math.max(0, Date.now() - tool.startedAt), outputBytes: Buffer.byteLength(res.output, "utf8") });
-      const record = isError ? null : extractDiffRecord(name, tool.args, res.output);
-      if (record) this.emit({ type: "file.edited", record });
+      const batchDiffs = name === "edit_files" ? res.metadata?.batchEditDiffs as BatchEditDiff[] | undefined : undefined;
+      const records = batchDiffs
+        ? batchDiffs.map(diff => extractDiffRecord("edit_file", { filePath: diff.filePath }, diff.output))
+        : [isError ? null : extractDiffRecord(name, tool.args, res.output)];
+      for (const record of records) {
+        if (record) this.emit({ type: "file.edited", record });
+      }
       if (late) {
         const update: ChatMessage = {
           role: "assistant",
@@ -544,6 +643,7 @@ export class SessionHost {
       const agentOptions: AgentOptions = {
         taskState: this.taskState,
         onTaskState: state => { this.taskState = state; void this.persist(); },
+        onSecurityState: () => { void this.emitSecurityState(); },
         onHistoryCheckpoint: checkpoint => { this.historyCheckpoint = checkpoint; },
         requestHistoryFallback: this.requestHistoryFallback,
         onRequestHistoryFallback: fallback => {
@@ -597,6 +697,25 @@ export class SessionHost {
           this.emit({ type: "step.started", threadId, step });
           if (!thinkingId) startThinking();
         },
+        onRetry: (info) => {
+          if (info) endThinking();
+          this.emit({
+            type: "turn.retry",
+            threadId,
+            retryState: info ? { attempt: info.attempt, retryAt: Date.now() + info.delayMs, error: info.error } : null,
+          });
+        },
+        onRouteChange: ({ route, failoverFrom }) => {
+          this.emit({ type: "turn.route", threadId, route, ...(failoverFrom?.length ? { failoverFrom } : {}) });
+          if (failoverFrom && failoverFrom.length > 0) {
+            this.emit({
+              type: "narration",
+              threadId,
+              stepId: uid("note"),
+              text: `[route failover] ${failoverFrom.join(", ")} -> ${route}`,
+            });
+          }
+        },
         onReasoningDelta: (delta) => {
           const stepId = thinkingId ?? startThinking();
           this.emit({ type: "reasoning.delta", threadId, stepId, delta });
@@ -618,7 +737,6 @@ export class SessionHost {
         onPermissionResult: (name, res, callId) => finishTool(name, res, callId, true),
         onRefusal: (refusal) => this.emit({ type: "refusal", threadId, refusal }),
       };
-      let result: AgentRunResult;
       if (this.state.autopilot) {
         const progress = await executeAutopilot(prompt, agentOptions, {
           ...DEFAULT_AUTOPILOT_POLICY,
@@ -632,18 +750,22 @@ export class SessionHost {
           },
         });
         result = {
-          text: progress.response, messages: progress.history,
+          text: progress.status === "needs_attention"
+            ? `${progress.response || "Autopilot made no final summary."}\n\nNeeds attention: ${progress.reason ?? "The task needs operator input."}`
+            : progress.response,
+          messages: progress.history,
           steps: this.state.threads.find((thread) => thread.id === threadId)?.stepCount ?? 0,
           usage: progress.usage ?? { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
           aborted: progress.status === "stopped",
           findings: progress.findings,
-          error: ["completed", "stopped"].includes(progress.status) ? undefined : `Autopilot ${progress.status}: ${progress.reason ?? "See saved progress"}`,
+          error: ["completed", "stopped", "needs_attention"].includes(progress.status) ? undefined : `Autopilot ${progress.status}: ${progress.reason ?? "See saved progress"}`,
           stopReason: progress.status === "completed" ? "completed" : progress.status === "stopped" ? "aborted" : "error",
         };
       } else result = await this.deps.runAgent(prompt, this.history, { ...agentOptions, inputImages: images });
 
       endThinking();
       this.securityMode = { ...getSecuritySession() };
+      await this.emitSecurityState();
       this.history = identifyMessages(result.messages);
       if (result.findings && result.findings !== this.state.findings) {
         this.emit({ type: "findings", findings: result.findings });
@@ -653,7 +775,7 @@ export class SessionHost {
       }
 
       const partial = this.threadResponse(threadId);
-      outcome = result.error
+      outcome = result.error || result.stopReason === "error"
         ? "error"
         : result.aborted
           ? "aborted"

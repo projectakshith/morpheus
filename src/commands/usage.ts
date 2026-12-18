@@ -1,5 +1,6 @@
 import type { CommandHandler, CommandContext } from "./types";
 import type { Thread } from "../core/thread";
+import { fetchOpenCodeGoUsage } from "../provider/opencodeGo";
 
 export class UsageCommand implements CommandHandler {
   public readonly name = "usage";
@@ -28,11 +29,16 @@ export class UsageCommand implements CommandHandler {
     const peak = ctx.usage?.peakContextTokens ?? 0;
     const limit = ctx.usage?.contextLimit ?? 128000;
 
+    const goUsage = await fetchOpenCodeGoUsage();
+    const goSection = goUsage
+      ? `\n\n### OpenCode Go Quota\n- **5h Rolling**: \`${goUsage.rolling?.percent ?? "?"}%\` (${goUsage.rolling?.status ?? "unknown"})\n- **Weekly**: \`${goUsage.weekly?.percent ?? "?"}%\` (${goUsage.weekly?.status ?? "unknown"})\n- **Monthly**: \`${goUsage.monthly?.percent ?? "?"}%\` (${goUsage.monthly?.status ?? "unknown"})`
+      : "";
+
     const responseText = `## ▰ Token Usage & Quotas
 - **Active Model**: \`${ctx.currentModel}\`
 - **Total Tokens**: \`${total.toLocaleString()}\` (prompt: \`${prompt.toLocaleString()}\` · completion: \`${completion.toLocaleString()}\`)
 - **Peak Context**: \`${peak.toLocaleString()}\` / \`${limit.toLocaleString()}\` tokens
-- **Estimated Cost**: \`$0.00 USD\` (All models routed through free quota / local)
+- **Estimated Cost**: \`$0.00 USD\` (All models routed through free quota / local)${goSection}
 
 *Run \`/usage\` in interactive mode to inspect per-model rate limits and pricing.*`;
 

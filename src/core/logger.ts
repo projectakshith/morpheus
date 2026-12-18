@@ -7,8 +7,38 @@ import type { RequestDiagnostic } from "../provider/operator";
 
 export const LOGS_DIR = path.join(os.homedir(), ".morpheus", "logs");
 
+export type RequestPurpose = "model_step" | "synthesis" | "title_generation" | "context_recovery" | "worker";
+
+interface RequestLedger {
+  modelSteps: number;
+  logicalCalls: number;
+  transportAttempts: number;
+  toolCalls: number;
+  reportedPromptTokens: number;
+  reportedCompletionTokens: number;
+  requestUsageUnavailable: number;
+  purposes: Record<RequestPurpose, number>;
+}
+
+function emptyRequestLedger(): RequestLedger {
+  return {
+    modelSteps: 0, logicalCalls: 0, transportAttempts: 0, toolCalls: 0,
+    reportedPromptTokens: 0, reportedCompletionTokens: 0,
+    requestUsageUnavailable: 0,
+    purposes: { model_step: 0, synthesis: 0, title_generation: 0, context_recovery: 0, worker: 0 },
+  };
+}
+
+const DEFAULT_MAX_LOG_CHARS = 32_000;
+
 function redactError(error: string): string {
   return redactSensitiveText(error).slice(0, 2000);
+}
+
+function redactLogText(text: string, maxChars = DEFAULT_MAX_LOG_CHARS): string {
+  const redacted = redactSensitiveText(text);
+  if (redacted.length <= maxChars) return redacted;
+  return `${redacted.slice(0, maxChars)}\n... [truncated ${redacted.length - maxChars} chars]`;
 }
 
 export class SessionLogger {
@@ -16,6 +46,7 @@ export class SessionLogger {
   private latestPath: string = "";
   private startTime: number = Date.now();
   private buffer: string[] = [];
+  private requestLedger = emptyRequestLedger();
 
   constructor() {
     const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
@@ -47,7 +78,7 @@ export class SessionLogger {
         `CWD: ${redactError(cwd)}`,
         `Model: ${redactError(model)}`,
         ...(tokenBudget ? [`Token Budget: ${tokenBudget.toLocaleString()} total`] : []),
-        `Task: ${redactError(task)}`,
+        `Task: ${redactLogText(task, 8000)}`,
         "============================================================",
         "",
       ].join("\n");
@@ -58,26 +89,59 @@ export class SessionLogger {
   }
 
   async logStep(step: number) {
+    this.requestLedger.modelSteps++;
     this.buffer.push(`\n[STEP ${step}] ----------------------------------------`);
     await this.flush();
   }
 
-  async logRequest(record: RequestDiagnostic) {
+  async logRequest(record: RequestDiagnostic, purpose: RequestPurpose = "model_step") {
     const usage = record.usage;
-    const safe = { requestId: record.requestId, model: redactError(record.model), messageCount: record.messageCount, toolCount: record.toolCount, durationMs: record.durationMs, firstEventMs: record.firstEventMs, httpStatus: record.httpStatus, retryCount: record.retryCount, outcome: record.outcome, errorCategory: record.errorCategory, finishReason: record.finishReason, usage: usage ? { promptTokens: usage.promptTokens, completionTokens: usage.completionTokens, totalTokens: usage.totalTokens, reported: usage.reported, cachedInputTokens: usage.cachedInputTokens } : undefined };
-    this.buffer.push(`[MODEL REQUEST] ${JSON.stringify(safe)}`);
+    this.requestLedger.logicalCalls++;
+    this.requestLedger.purposes[purpose]++;
+    this.requestLedger.transportAttempts += record.retryCount + 1;
+    if (!usage || usage.reported === false) this.requestLedger.requestUsageUnavailable++;
+    else {
+      this.requestLedger.reportedPromptTokens += usage.promptTokens;
+      this.requestLedger.reportedCompletionTokens += usage.completionTokens;
+    }
+    const safe = { requestId: record.requestId, model: redactError(record.model), servedRoute: record.servedRoute ? redactError(record.servedRoute) : undefined, gatewayRequestId: record.gatewayRequestId ? redactError(record.gatewayRequestId) : undefined, messageCount: record.messageCount, toolCount: record.toolCount, bodyBytes: record.bodyBytes, systemBytes: record.systemBytes, toolSchemaBytes: record.toolSchemaBytes, durationMs: record.durationMs, firstEventMs: record.firstEventMs, httpStatus: record.httpStatus, retryCount: record.retryCount, outcome: record.outcome, errorCategory: record.errorCategory, finishReason: record.finishReason, usage: usage ? { promptTokens: usage.promptTokens, completionTokens: usage.completionTokens, totalTokens: usage.totalTokens, reported: usage.reported, cachedInputTokens: usage.cachedInputTokens } : undefined };
+    this.buffer.push(`[MODEL REQUEST] ${JSON.stringify({ purpose, ...safe })}`);
+    await this.flush();
+  }
+
+  async logReasoning(step: number, reasoning: string) {
+    if (!reasoning.trim()) return;
+    this.buffer.push(`\n[REASONING] Step ${step}:\n${redactLogText(reasoning)}\n`);
+    await this.flush();
+  }
+
+  async logRetry(step: number, info: { attempt: number; delayMs: number; error: string }) {
+    this.buffer.push(`[RETRY] Step ${step}: attempt ${info.attempt}, delay ${info.delayMs}ms | ${redactError(info.error)}`);
+    await this.flush();
+  }
+
+  async logSteering(step: number, instruction: string) {
+    if (!instruction.trim()) return;
+    this.buffer.push(`[STEERING] Step ${step}: ${redactLogText(instruction, 4000)}`);
+    await this.flush();
+  }
+
+  async logAssistantStepText(step: number, text: string) {
+    if (!text.trim()) return;
+    this.buffer.push(`\n[ASSISTANT STEP TEXT] Step ${step}:\n${redactLogText(text)}\n`);
     await this.flush();
   }
 
   async logToolCall(step: number, name: string, args: Record<string, unknown>) {
-    const serializedArgs = redactError(JSON.stringify(redactSensitiveData(args), null, 2));
+    this.requestLedger.toolCalls++;
+    const serializedArgs = redactLogText(JSON.stringify(redactSensitiveData(args), null, 2));
     this.buffer.push(`[TOOL CALL] ${name}\nArguments:\n${serializedArgs}`);
     await this.flush();
   }
 
   async logToolResult(step: number, name: string, output: string, isError: boolean) {
     const status = isError ? "FAILED" : "SUCCESS";
-    this.buffer.push(`[TOOL RESULT] ${name} (${status})\nOutput:\n${redactError(output)}\n`);
+    this.buffer.push(`[TOOL RESULT] ${name} (${status})\nOutput:\n${redactLogText(output)}\n`);
     await this.flush();
   }
 
@@ -109,7 +173,7 @@ export class SessionLogger {
   }
 
   async logAssistantResponse(text: string) {
-    this.buffer.push(`\n[ASSISTANT RESPONSE]\n${redactError(text)}\n`);
+    this.buffer.push(`\n[ASSISTANT RESPONSE]\n${redactLogText(text)}\n`);
     await this.flush();
   }
 
@@ -126,6 +190,7 @@ export class SessionLogger {
         (usage.cachedInputTokens ? ` | Cached input: ${usage.cachedInputTokens.toLocaleString()}` : "") +
         (usage.cacheCreationInputTokens ? ` | Cache writes: ${usage.cacheCreationInputTokens.toLocaleString()}` : "") +
         (usage.reported === false ? " | Provider usage unavailable" : ""),
+      `REQUEST LEDGER: ${JSON.stringify({ ...this.requestLedger, estimatedUsage: "unavailable", contextOverheadTokens: "unknown", workerTotals: "unknown" })}`,
       "============================================================",
       "",
     ].join("\n");

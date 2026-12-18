@@ -23,15 +23,22 @@ export async function writeFile(
       fullPath = fallback;
     }
   }
-  let previousContent: string | undefined;
-  try { previousContent = await fs.readFile(fullPath, "utf-8"); }
+  let previousContent: Buffer | undefined;
+  try { previousContent = await fs.readFile(fullPath); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
   const beforeHash = previousContent === undefined
     ? null
     : createHash("sha256").update(previousContent).digest("hex");
-  if (params.expectedHash && (!beforeHash || !beforeHash.startsWith(params.expectedHash.trim().toLowerCase()))) {
+  const expectedHash = params.expectedHash?.trim().toLowerCase();
+  if (beforeHash && params.expectedHash === undefined) {
+    throw new Error("Existing file overwrite requires expectedHash from a recent read_file result. Re-read before writing.");
+  }
+  if (expectedHash !== undefined && !/^[a-f0-9]{64}$/.test(expectedHash)) {
+    throw new Error("expectedHash must be the full 64-character SHA-256 revision from read_file.");
+  }
+  if (expectedHash && (!beforeHash || beforeHash !== expectedHash)) {
     throw new Error("Stale write rejected: file does not match expectedHash. Re-read before writing.");
   }
   const committed = await commitFileSnapshot(fullPath, params.content, beforeHash);
@@ -49,7 +56,7 @@ export function createWriteTool(cwd: string = process.cwd(), allowFallback = fal
   return {
     name: "write_file",
     description:
-      "Create a new file or completely overwrite an existing file. Automatically creates any missing parent directories.",
+      "Create a new file or completely overwrite an existing file. Existing files require expectedHash copied from a recent read_file result. Automatically creates any missing parent directories.",
     parameters: {
       type: "object",
       properties: {
@@ -63,7 +70,7 @@ export function createWriteTool(cwd: string = process.cwd(), allowFallback = fal
         },
         expectedHash: {
           type: "string",
-          description: "Optional sha256 prefix of the existing file snapshot; rejects stale writes.",
+          description: "Full 64-character SHA-256 revision from read_file, required when overwriting an existing file.",
         },
       },
       required: ["filePath", "content"],

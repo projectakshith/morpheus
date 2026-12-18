@@ -19,6 +19,7 @@ export class HelpCommand implements CommandHandler {
 • \`/neo\` or \`/status\` - open neo proxy router inspector and status window
 • \`/usage\` or \`/tokens\` - open dedicated token usage, quotas, and pricing dashboard
 • \`/style [off|ste80|hybrid]\` - set the representation and output style
+• \`/persona [off|edge|vulgar]\` - set the agent voice; persona never relaxes safety or verification
 • \`/diff\` - view current git working tree modifications against head
 • \`/session\` - view active session details and token metrics
 • \`/sessions\` - list recent persistent sessions in this repository
@@ -30,6 +31,8 @@ export class HelpCommand implements CommandHandler {
 • \`/help\` - show this overview
 • \`/cua setup|status|enable|disable\` - configure and check Cua Driver computer use
 • \`/autopilot setup|on|off|status\` - work unattended with the MacBook lid closed
+ \`/attack plan\` - show the stage checklist, gate, blockers and tools for the armed engagement
+ \`/checkpoints\` - show the campaign checkpoint timeline
 • \`/awake [30m|1h|2h|4h|8h|forever|status|off]\` - keep the Mac awake independently; default is 2 hours
 
 type any instruction or question to run an agentic task.`;

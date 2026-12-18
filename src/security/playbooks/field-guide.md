@@ -4,6 +4,8 @@ This is the campaign router and shared operating model. It is deliberately loade
 
 The objective is a **demonstrated, reproducible attack path or a precise blocker**, not a scan report. A tool hit is a lead. An endpoint, version banner, visible admin page, reflected payload, timeout, or status code alone does not prove impact.
 
+**Live stage tracking:** the authoritative roadmap position is recorded in the security ledger and shown in `<campaign-digest>`: `SCOPE → PASSIVE OSINT → ENUMERATE → FINGERPRINT → MODEL & RANK → VALIDATE → IMPACT → REPORT` (`src/security/campaign/stages.ts`). Advance with `security_state advance_stage` only when the stage checklist and evidence are recorded, or leave a stage with `skip_stage` and a reason. The phase headings below describe the same work procedurally; when they differ, the ledger stage, gate and armed engagement control.
+
 ## The campaign tree
 
 ```text
@@ -46,8 +48,8 @@ Use the narrowest registered capability that answers the current question:
 | What paths or likely technologies are visible? | `security_recon` paths/tech modes | Exact in-scope host, paths, fingerprints and limitations |
 | What does the host resolve to? | `security_recon` DNS mode | Record type, answer, resolver/context, timestamp |
 | Which passive candidates exist? | `security_recon` in subdomain mode | Candidate list with attribution; candidates remain unapproved until scoped |
-| What does an HTTP scanner report? | No scanner adapter is currently available | Do not imply automated coverage; use focused, authorized `http_probe` requests |
-| What does a token contain or permit? | No JWT analysis adapter is currently available | Inspect only with an available, authorized method; never log raw token material |
+| What does an HTTP scanner report? | Registered `provider_*` capability tools when present (check `provider_status` and tool schemas: e.g. `vulnerabilities_scan`, `web_server_audit`, `code_sast`) | Scanner hits are leads; confirm each with a focused, control-paired request |
+| What does a token contain or permit? | `jwt_verify` / `auth_jwt_attack` when registered | Claims, alg, and key-source observations; never log raw token material |
 | What does the code itself reveal? | repository/file tools, Semgrep if registered | File/line, dataflow, reachable condition and testable consequence |
 | What changed or remains covered? | `security_state` and finding/evidence tools | Case state, coverage denominator, evidence refs, next step |
 
@@ -92,7 +94,7 @@ For a selected hypothesis:
 5. **Interpret:** distinguish server-side effect from reflection, generic errors, cache, WAF, client-side rendering, timing noise, and unrelated state.
 6. **Decide:** promote only to the state earned: candidate → needs-validation → confirmed, or rejected. If blocked or ambiguous, record it as inconclusive in coverage and choose a new method only if it tests a different hypothesis.
 
-A scanner result supplied by an external source triggers manual confirmation. Morpheus does not currently provide automated scanner coverage. A missing scanner result is not evidence of absence. No OOB callback is inconclusive, not a negative proof. Stop or back off on unexpected instability, rate limiting, data exposure beyond the objective, or an engagement stop condition.
+Scanner coverage depends on the tools registered for this host: check `provider_status` / the current tool surface, and treat any scanner result (internal or external) as a lead until manually confirmed with a control. A missing scanner result is not evidence of absence. No OOB callback is inconclusive, not a negative proof. Stop or back off on unexpected instability, rate limiting, data exposure beyond the objective, or an engagement stop condition.
 
 ## Phase 5 — Assess impact and chain demonstrated transitions
 

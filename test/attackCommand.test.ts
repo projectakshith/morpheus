@@ -17,6 +17,7 @@ function makeCtx(cwd: string) {
   let history: string[] = [];
   let currentModel = "test";
   const startedTurns: string[] = [];
+  const taskObjectives: Array<{ objective: string; nextSteps: string[] }> = [];
   const ctx = {
     taskText: "/attack",
     cwd,
@@ -38,8 +39,9 @@ function makeCtx(cwd: string) {
     },
     threadsCount: 0,
     startTurn: (prompt: string) => startedTurns.push(prompt),
+    setTaskObjective: (objective: string, nextSteps: string[] = []) => taskObjectives.push({ objective, nextSteps }),
   } as unknown as CommandContext;
-  return { ctx, threads, startedTurns, currentModel: () => currentModel };
+  return { ctx, threads, startedTurns, taskObjectives, currentModel: () => currentModel };
 }
 
 async function withDir(run: (dir: string) => Promise<void>) {
@@ -78,13 +80,18 @@ test("bare /attack does not resume a prior workspace engagement", async () => {
   });
 });
 
-test("/attack with a target records the operator's declaration without a ticket", async () => {
+test("/attack with a target records scope and starts a default assessment without repetition", async () => {
   await withDir(async (dir) => {
-    const { ctx, threads } = makeCtx(dir);
+    const { ctx, threads, startedTurns, taskObjectives } = makeCtx(dir);
     await attackCommand.execute("/attack example.edu", ctx);
     assert.equal(getSecuritySession().active, true);
     assert.equal(getSecuritySession().target, "example.edu");
     assert.match(threads[0].response, /attack mode armed/);
+    assert.match(threads[0].response, /Assessment started/);
+    assert.doesNotMatch(threads[0].response, /Next: describe the target/);
+    assert.equal(startedTurns.length, 1);
+    assert.match(startedTurns[0], /Assess example\.edu/);
+    assert.equal(taskObjectives[0].objective, startedTurns[0]);
     assert.equal((await loadEngagement(dir))?.authorizedBy, "operator-declared via /attack");
   });
 });
@@ -97,7 +104,8 @@ test("/attack with a target and authorization writes the scope", async () => {
     assert.equal(getSecuritySession().target, "localhost");
     const scope = await loadEngagement(dir);
     assert.deepEqual(scope?.allowedHosts, ["localhost"]);
-    assert.deepEqual(scope?.allowedMethods, ["GET", "HEAD"]);
+    assert.deepEqual(scope?.allowedMethods, ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]);
+    assert.equal(scope?.autonomy, "unrestricted");
     assert.equal(scope?.maxRequestsPerSecond, 3);
     assert.equal(scope?.allowPrivateTargets, true);
   });
@@ -135,12 +143,15 @@ test("/attack routes to a dedicated model and /normal restores the previous one"
 
 test("/attack probe starts and retains an autonomous objective", async () => {
   await withDir(async (dir) => {
-    const { ctx, threads, startedTurns } = makeCtx(dir);
+    const { ctx, threads, startedTurns, taskObjectives } = makeCtx(dir);
     await attackCommand.execute("/attack example.edu", ctx);
     await attackCommand.execute("/attack probe", ctx);
-    assert.equal(startedTurns.length, 1);
-    assert.match(startedTurns[0], /Probe example\.edu/);
-    assert.match(startedTurns[0], /continue autonomously/);
+    assert.equal(taskObjectives.length, 2);
+    assert.equal(taskObjectives[1].objective, startedTurns[1]);
+    assert.deepEqual(taskObjectives[1].nextSteps, ["Execute Layer 1 reconnaissance mapping", "Continue with the next highest-value in-scope check"]);
+    assert.equal(startedTurns.length, 2);
+    assert.match(startedTurns[1], /Probe example\.edu/);
+    assert.match(startedTurns[1], /continue autonomously/);
     assert.match(threads.at(-1)?.response ?? "", /Execution started/);
     assert.doesNotMatch(threads.at(-1)?.response ?? "", /instruct the agent/i);
   });
@@ -148,12 +159,15 @@ test("/attack probe starts and retains an autonomous objective", async () => {
 
 test("/attack drill starts the supplied goal without another instruction", async () => {
   await withDir(async (dir) => {
-    const { ctx, startedTurns } = makeCtx(dir);
+    const { ctx, startedTurns, taskObjectives } = makeCtx(dir);
     await attackCommand.execute("/attack example.edu", ctx);
     await attackCommand.execute("/attack drill --goal verify-access", ctx);
-    assert.equal(startedTurns.length, 1);
-    assert.match(startedTurns[0], /verify-access/);
-    assert.match(startedTurns[0], /continuing autonomously/);
+    assert.equal(taskObjectives.length, 2);
+    assert.equal(taskObjectives[1].objective, startedTurns[1]);
+    assert.deepEqual(taskObjectives[1].nextSteps, ["Formulate a falsifiable attack hypothesis", "Run the primary probe with a negative control"]);
+    assert.equal(startedTurns.length, 2);
+    assert.match(startedTurns[1], /verify-access/);
+    assert.match(startedTurns[1], /continuing autonomously/);
   });
 });
 

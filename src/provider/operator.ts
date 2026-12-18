@@ -5,6 +5,15 @@ import type {
   ToolDefinition,
   TokenUsage,
 } from "../core/types";
+import { resolveModelContext as lookupModelContext } from "./modelContext";
+import { EndpointPool, loadEndpointPool, shouldRotate, type EndpointEntry } from "./pool";
+import {
+  OPENCODE_GO_BASE_URL,
+  buildOpenCodeHeaders,
+  getOpenCodeApiKey,
+  isOpenCodeGoModel,
+  stripOpenCodeGoPrefix,
+} from "./opencodeGo";
 
 export interface OperatorConfig {
   apiKey?: string;
@@ -17,6 +26,8 @@ export interface OperatorConfig {
   maxRetries?: number;
   retryBaseDelayMs?: number;
   promptCacheKey?: string;
+  /** Round-robin endpoints. When absent, the pool is read from MORPHEUS_POOL / endpointPool in config.json. */
+  pool?: EndpointEntry[];
   onRequestDiagnostic?: (record: RequestDiagnostic) => void | Promise<void>;
 }
 
@@ -24,23 +35,28 @@ export interface RequestDiagnostic {
   requestId: string; model: string; messageCount: number; toolCount: number;
   durationMs: number; outcome: "completed" | "error" | "aborted";
   finishReason?: string; usage?: TokenUsage;
-  httpStatus?: number; retryCount: number; firstEventMs?: number;
+  bodyBytes?: number; systemBytes?: number; toolSchemaBytes?: number;
+  httpStatus?: number; retryCount: number; firstEventMs?: number; servedRoute?: string; gatewayRequestId?: string;
+  route?: string; failoverFrom?: string[];
   errorCategory?: "http" | "transport" | "aborted" | "stream";
 }
 
 export interface StreamEvent {
-  type: "text" | "reasoning" | "tool_call" | "usage" | "finish";
+  type: "text" | "reasoning" | "tool_call" | "usage" | "finish" | "route";
   text?: string;
   reasoning?: string;
   toolCall?: ToolCall;
   usage?: TokenUsage;
   finishReason?: string;
+  route?: string;
+  failoverFrom?: string[];
 }
 
 export interface ChatStreamOptions {
   messages: ChatMessage[];
   tools?: Record<string, ToolDefinition> | ToolDefinition[];
   system?: string;
+  parallelToolCalls?: boolean | null;
   abortSignal?: AbortSignal;
   maxTokens?: number;
   promptCacheKey?: string;
@@ -52,6 +68,14 @@ interface AccumulatedToolCall {
   name: string;
   arguments: string;
 }
+
+export function isParallelToolOptionError(message: string): boolean {
+  return /parallel_tool_calls/i.test(message) &&
+    /unsupported|not supported|not allowed|unrecognized|unknown|unexpected|invalid|not permitted/i.test(message);
+}
+
+const MAX_TOOL_CALLS_PER_RESPONSE = 128;
+const MAX_TOOL_ARGUMENT_BYTES = 1024 * 1024;
 
 function resolveContextSize(configured: number | undefined, fallback: number): number {
   const fromEnv = process.env.MORPHEUS_NUM_CTX
@@ -172,7 +196,10 @@ export function flushAccumulatedToolCalls(
   toolCallsByIndex: Map<number, AccumulatedToolCall>
 ): StreamEvent[] {
   const events: StreamEvent[] = [];
-  for (const [_, tc] of toolCallsByIndex.entries()) {
+  const seenIds = new Set<string>();
+  for (const tc of toolCallsByIndex.values()) {
+    if (tc.id && seenIds.has(tc.id)) throw new Error("[Operator] Duplicate tool call ID in provider response");
+    if (tc.id) seenIds.add(tc.id);
     events.push({
       type: "tool_call",
       toolCall: {
@@ -196,13 +223,21 @@ export class Operator {
   private reasoningEffort?: string;
   private defaultHeaders: Record<string, string>;
   private isLocal: boolean;
+  private isOpenCodeGo: boolean;
   private numCtx: number;
+  private contextLimitExplicit: boolean;
   private maxRetries: number;
   private retryBaseDelayMs: number;
   private promptCacheKey?: string;
+  private pool: EndpointPool | null = null;
+  private readonly withoutParallelToolFlag = new Set<string>();
   private onRequestDiagnostic?: OperatorConfig["onRequestDiagnostic"];
 
   constructor(config: OperatorConfig = {}) {
+    const envContext = process.env.MORPHEUS_NUM_CTX ? Number(process.env.MORPHEUS_NUM_CTX) : undefined;
+    this.contextLimitExplicit =
+      (typeof config.numCtx === "number" && Number.isSafeInteger(config.numCtx) && config.numCtx > 0) ||
+      (typeof envContext === "number" && Number.isSafeInteger(envContext) && envContext > 0);
     this.maxRetries = Math.max(0, config.maxRetries ?? 3);
     this.retryBaseDelayMs = Math.max(0, config.retryBaseDelayMs ?? 1000);
     this.promptCacheKey = config.promptCacheKey;
@@ -231,6 +266,7 @@ export class Operator {
         ));
 
     this.isLocal = isLocalConfig;
+    this.isOpenCodeGo = !this.isLocal && isOpenCodeGoModel(config.model);
 
     if (this.isLocal) {
       this.baseURL =
@@ -250,6 +286,11 @@ export class Operator {
         "qwen2.5-coder:7b";
 
       this.numCtx = resolveContextSize(config.numCtx, 32768);
+    } else if (this.isOpenCodeGo) {
+      this.baseURL = OPENCODE_GO_BASE_URL;
+      this.apiKey = getOpenCodeApiKey() || config.apiKey || "";
+      this.model = config.model!;
+      this.numCtx = resolveContextSize(config.numCtx, 1_000_000);
     } else {
       this.baseURL =
         config.baseURL ||
@@ -272,6 +313,19 @@ export class Operator {
     }
 
     this.defaultHeaders = config.defaultHeaders || {};
+    this.pool = this.isOpenCodeGo ? null : (config.pool?.length ? new EndpointPool(config.pool) : loadEndpointPool());
+  }
+
+  /** Endpoint actually used for a request: pooled round-robin, else the configured single endpoint. */
+  private requestTarget(): { baseURL: string; apiKey: string; name?: string } {
+    const picked = this.pool?.pick(this.model) ?? null;
+    if (!picked) return { baseURL: this.baseURL, apiKey: this.apiKey };
+    return { baseURL: picked.baseURL, apiKey: picked.apiKey || this.apiKey, name: picked.name };
+  }
+
+  /** Which endpoints are configured and how each is behaving. */
+  poolStatus(): Array<{ name: string; served: number; failures: number; coolingDownMs: number; lastStatus?: number }> {
+    return this.pool?.snapshot() ?? [];
   }
 
   getModel(): string {
@@ -295,6 +349,16 @@ export class Operator {
   }
 
   getNumCtx(): number {
+    return this.numCtx;
+  }
+
+  async resolveModelContext(signal?: AbortSignal): Promise<number> {
+    if (this.contextLimitExplicit) return this.numCtx;
+    const context = await lookupModelContext(this.baseURL, this.model, signal, {
+      "Authorization": `Bearer ${this.apiKey}`,
+      ...this.defaultHeaders,
+    });
+    if (context !== undefined) this.numCtx = context;
     return this.numCtx;
   }
 
@@ -345,12 +409,18 @@ export class Operator {
     let outcome: RequestDiagnostic["outcome"] = "aborted";
     let finishReason: string | undefined;
     let usage: TokenUsage | undefined;
-    const metrics: { httpStatus?: number; retryCount: number; firstEventMs?: number; errorCategory?: RequestDiagnostic["errorCategory"] } = { retryCount: 0 };
+    let route: string | undefined;
+    let failoverFrom: string[] | undefined;
+    const metrics: Pick<RequestDiagnostic, "httpStatus" | "retryCount" | "firstEventMs" | "servedRoute" | "gatewayRequestId" | "errorCategory" | "bodyBytes" | "systemBytes" | "toolSchemaBytes"> = { retryCount: 0 };
     try {
       for await (const event of this.chatStreamInner(options, requestId, metrics)) {
         if (metrics.firstEventMs === undefined && (event.type === "text" || event.type === "reasoning" || event.type === "tool_call")) metrics.firstEventMs = Math.max(0, Date.now() - started);
         if (event.type === "finish") finishReason = event.finishReason;
         if (event.type === "usage") usage = event.usage;
+        if (event.type === "route" && event.route) {
+          route = event.route;
+          if (event.failoverFrom?.length) failoverFrom = event.failoverFrom;
+        }
         yield event;
       }
       outcome = options.abortSignal?.aborted ? "aborted" : "completed";
@@ -360,18 +430,24 @@ export class Operator {
       throw error;
     } finally {
       try {
-        await this.onRequestDiagnostic?.({ requestId, model: this.model, messageCount: options.messages.length, toolCount: Array.isArray(options.tools) ? options.tools.length : Object.keys(options.tools ?? {}).length, durationMs: Math.max(0, Date.now() - started), outcome, finishReason, usage, ...metrics });
+        await this.onRequestDiagnostic?.({ requestId, model: this.model, messageCount: options.messages.length, toolCount: Array.isArray(options.tools) ? options.tools.length : Object.keys(options.tools ?? {}).length, durationMs: Math.max(0, Date.now() - started), outcome, finishReason, usage, ...(route ? { route } : {}), ...(failoverFrom?.length ? { failoverFrom } : {}), ...metrics });
       } catch { /* Diagnostics must not interrupt a model request. */ }
     }
   }
 
-  private async *chatStreamInner(options: ChatStreamOptions, requestId: string, metrics: { httpStatus?: number; retryCount: number }): AsyncGenerator<StreamEvent> {
+  private async *chatStreamInner(options: ChatStreamOptions, requestId: string, metrics: Pick<RequestDiagnostic, "httpStatus" | "retryCount" | "servedRoute" | "gatewayRequestId" | "bodyBytes" | "systemBytes" | "toolSchemaBytes">): AsyncGenerator<StreamEvent> {
     const rawMessages = formatMessagesForPayload(options.messages, options.system);
+
+    if (this.isOpenCodeGo && !this.apiKey) {
+      throw new Error(
+        "No OPENCODE_API_KEY configured. Set OPENCODE_API_KEY in ~/.morpheus/.env to use OpenCode Go directly."
+      );
+    }
 
     const effort = options.reasoningEffort ?? this.reasoningEffort;
 
     const payload: Record<string, unknown> = {
-      model: this.model,
+      model: this.isOpenCodeGo ? stripOpenCodeGoPrefix(this.model) : this.model,
       messages: rawMessages,
       stream: true,
       max_tokens: Math.min(options.maxTokens ?? Infinity, this.getCompletionTokenLimit()),
@@ -386,32 +462,76 @@ export class Operator {
     }
 
     const formattedTools = formatToolsForPayload(options.tools);
-    if (formattedTools) {
-      payload.tools = formattedTools;
-      payload.parallel_tool_calls = false;
-    }
+    metrics.systemBytes = Buffer.byteLength(options.system ?? "", "utf8");
+    metrics.toolSchemaBytes = formattedTools ? Buffer.byteLength(JSON.stringify(formattedTools), "utf8") : 0;
+    if (formattedTools) payload.tools = formattedTools;
     const promptCacheKey = options.promptCacheKey ?? this.promptCacheKey;
-    const isNeoProxy = /(?:localhost|127\.0\.0\.1):8787(?:\/|$)/.test(this.baseURL);
-    if (promptCacheKey && isNeoProxy) payload.prompt_cache_key = promptCacheKey;
 
-    const response = await this.fetchWithRetry(`${this.baseURL}/chat/completions`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": `Bearer ${this.apiKey}`,
-        "HTTP-Referer": "https://github.com/morpheus",
-        "X-Title": "Morpheus",
-        ...this.defaultHeaders,
-        ...(isNeoProxy ? { "X-Request-ID": requestId } : {}),
-        ...(effort ? { "X-Reasoning-Effort": effort } : {}),
-      },
-      body: JSON.stringify(payload),
-      signal: options.abortSignal,
-    }, () => { metrics.retryCount++; });
-    metrics.httpStatus = response.status;
+    /* Rotate across the pool: a throttled free tier cools down while the request
+     * that hit it is retried somewhere else, so one 429 no longer ends the turn. */
+    const maxRotations = this.pool ? Math.min(Math.max(this.pool.size, 1), 4) : 1;
+    let response: Response | undefined;
+    let errorText = "";
+    for (let attempt = 0; attempt < maxRotations; attempt++) {
+      const target = this.requestTarget();
+      const isNeoProxy = !this.isOpenCodeGo && /(?:localhost|127\.0\.0\.1):8787(?:\/|$)/.test(target.baseURL);
+      if (promptCacheKey && isNeoProxy) payload.prompt_cache_key = promptCacheKey;
+      else delete payload.prompt_cache_key;
+      if (formattedTools && options.parallelToolCalls !== null && !this.withoutParallelToolFlag.has(target.baseURL)) {
+        payload.parallel_tool_calls = options.parallelToolCalls ?? false;
+      } else {
+        delete payload.parallel_tool_calls;
+      }
+      const send = () => {
+        const body = JSON.stringify(payload);
+        metrics.bodyBytes = Buffer.byteLength(body, "utf8");
+        return this.fetchWithRetry(`${target.baseURL}/chat/completions`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Authorization": `Bearer ${target.apiKey}`,
+            "HTTP-Referer": "https://github.com/morpheus",
+            "X-Title": "Morpheus",
+            ...this.defaultHeaders,
+            ...(this.isOpenCodeGo ? buildOpenCodeHeaders(promptCacheKey || requestId) : {}),
+            ...(isNeoProxy ? { "X-Request-ID": requestId } : {}),
+            ...(effort ? { "X-Reasoning-Effort": effort } : {}),
+          },
+          body,
+          signal: options.abortSignal,
+        }, () => { metrics.retryCount++; });
+      };
+      try {
+        response = await send();
+        if (payload.parallel_tool_calls === true && [400, 422].includes(response.status)) {
+          errorText = await response.text();
+          if (isParallelToolOptionError(errorText)) {
+            this.withoutParallelToolFlag.add(target.baseURL);
+            delete payload.parallel_tool_calls;
+            errorText = "";
+            metrics.retryCount++;
+            response = await send();
+          }
+        }
+      } catch (error) {
+        if (!this.pool || !target.name) throw error;
+        this.pool.report(target.name, "network");
+        if (attempt + 1 >= maxRotations) throw error;
+        metrics.retryCount++;
+        continue;
+      }
+      metrics.httpStatus = response.status;
+      metrics.gatewayRequestId = response.headers.get("x-request-id") ?? undefined;
+      if (target.name) this.pool?.report(target.name, response.status);
+      if (response.ok || !this.pool || !shouldRotate(response.status)) break;
+      errorText = await response.text();
+      if (attempt + 1 >= maxRotations) break;
+      metrics.retryCount++;
+    }
 
+    if (!response) throw new Error("[Operator] No endpoint produced a response.");
     if (!response.ok) {
-      const errorText = await response.text();
+      if (!errorText) errorText = await response.text();
       throw new Error(`[Operator HTTP ${response.status}] ${errorText}`);
     }
 
@@ -427,7 +547,7 @@ export class Operator {
     let usageSeen = false;
 
     try {
-      while (true) {
+      stream: while (true) {
         const { done, value } = await reader.read();
         buffer += decoder.decode(value ?? new Uint8Array(), { stream: !done });
         if (done) {
@@ -443,18 +563,9 @@ export class Operator {
 
           const dataStr = trimmed.slice(5).trim();
           if (dataStr === "[DONE]") {
-            if (!usageSeen) yield { type: "usage", usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0, reported: false } };
-            if (lastFinishReason === "length") {
-              toolCallsByIndex.clear();
-            } else {
-              for (const event of flushAccumulatedToolCalls(toolCallsByIndex)) {
-                yield event;
-              }
-            }
-            if (!lastFinishReason) yield { type: "finish", finishReason: "stop" };
-            return;
+            if (!lastFinishReason && toolCallsByIndex.size === 0) lastFinishReason = "stop";
+            break stream;
           }
-
           let parsed: any;
           try {
             parsed = JSON.parse(dataStr);
@@ -471,6 +582,19 @@ export class Operator {
             throw new Error(`[Upstream Error] ${errorMsg}`);
           }
 
+          if (typeof parsed.x_neo_route === "string" && parsed.x_neo_route.trim()) {
+            const servedRoute = parsed.x_neo_route.trim();
+            const failoverFrom = Array.isArray(parsed.x_neo_failover_from)
+              ? parsed.x_neo_failover_from.filter((v: unknown): v is string => typeof v === "string")
+              : [];
+            metrics.servedRoute = servedRoute.slice(0, 256);
+            yield {
+              type: "route",
+              route: servedRoute,
+              ...(failoverFrom.length > 0 ? { failoverFrom } : {}),
+            };
+          }
+
           if (parsed.usage) {
             usageSeen = true;
             yield {
@@ -483,7 +607,7 @@ export class Operator {
                   parsed.usage.reported !== false &&
                   (typeof parsed.usage.prompt_tokens === "number" || typeof parsed.usage.completion_tokens === "number"),
                 cachedInputTokens:
-                  parsed.usage.cached_input_tokens ?? parsed.usage.prompt_tokens_details?.cached_tokens,
+                  parsed.usage.cached_input_tokens ?? parsed.usage.prompt_tokens_details?.cached_tokens ?? parsed.usage.prompt_cache_hit_tokens,
                 cacheCreationInputTokens: parsed.usage.cache_creation_input_tokens,
                 reasoningTokens:
                   parsed.usage.reasoning_tokens ?? parsed.usage.completion_tokens_details?.reasoning_tokens,
@@ -509,12 +633,21 @@ export class Operator {
               for (const tc of delta.tool_calls) {
                 const idx = tc.index ?? 0;
                 if (!toolCallsByIndex.has(idx)) {
+                  if (toolCallsByIndex.size >= MAX_TOOL_CALLS_PER_RESPONSE) {
+                    throw new Error(`[Operator] Stream exceeded the ${MAX_TOOL_CALLS_PER_RESPONSE} tool-call limit`);
+                  }
                   toolCallsByIndex.set(idx, { id: "", name: "", arguments: "" });
                 }
                 const current = toolCallsByIndex.get(idx)!;
                 if (tc.id) current.id = tc.id;
                 if (tc.function?.name) current.name += tc.function.name;
-                if (tc.function?.arguments) current.arguments += tc.function.arguments;
+                if (tc.function?.arguments) {
+                  current.arguments += tc.function.arguments;
+                  if (Buffer.byteLength(current.arguments, "utf8") > MAX_TOOL_ARGUMENT_BYTES) {
+                    toolCallsByIndex.delete(idx);
+                    throw new Error(`[Operator] Tool-call arguments exceeded ${MAX_TOOL_ARGUMENT_BYTES} bytes`);
+                  }
+                }
               }
             }
           }
@@ -523,29 +656,19 @@ export class Operator {
             lastFinishReason = choice.finish_reason;
           }
 
-          if (choice.finish_reason === "tool_calls" || choice.finish_reason === "function_call") {
-            for (const event of flushAccumulatedToolCalls(toolCallsByIndex)) {
-              yield event;
-            }
-          }
-          if (choice.finish_reason) {
-            yield { type: "finish", finishReason: choice.finish_reason };
-          }
         }
 
         if (done) break;
       }
 
-      if (toolCallsByIndex.size > 0) {
-        if (lastFinishReason === "length") {
-          toolCallsByIndex.clear();
-        } else {
-          for (const event of flushAccumulatedToolCalls(toolCallsByIndex)) {
-            yield event;
-          }
-        }
-      }
+      // A choice finish reason is provider completion metadata. EOF alone is not.
+      // Wait until the body ended cleanly so a later transport error cannot commit calls.
       if (!usageSeen) yield { type: "usage", usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0, reported: false } };
+      if (!lastFinishReason) throw new Error("[Operator] Stream ended before a terminal finish reason or [DONE] marker");
+      if (lastFinishReason === "tool_calls" || lastFinishReason === "function_call") {
+        yield* flushAccumulatedToolCalls(toolCallsByIndex);
+      }
+      yield { type: "finish", finishReason: lastFinishReason };
     } finally {
       reader.releaseLock();
     }
